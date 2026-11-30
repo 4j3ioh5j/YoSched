@@ -406,7 +406,8 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
   const fromDed = (r: Row) => r.from.includes("ded");
   const dedRows = shownRows.filter(fromDed);
   const rows = [...dedRows, ...shownRows.filter((r) => !fromDed(r))];
-  const dedCodes = [...new Set(dedRows.map((r) => (r.file?.kind === "shift" ? r.file.shiftTypeId : r.yosched)).filter((id): id is string => !!id && !!shiftTypes.find((s) => s.id === id)?.dedicatedColumn).map((id) => code(id)))].sort();
+  // The columns the rows came from (an older server sends no dedIds: no codes in the heading).
+  const dedCodes = [...new Set(dedRows.flatMap((r) => r.dedIds ?? []).map((id) => code(id)))].sort();
   const twoDateSheets = review ? review.headers.filter((h) => h.dateCols.length > 1) : [];
   // Card #624: nothing compared yet (a date column to choose): no Apply, no Download.
   const notCompared = review?.compared === false;

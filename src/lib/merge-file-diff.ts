@@ -31,6 +31,8 @@ export type DiffRow = {
   baseline: string | null | undefined;
   /** Where the file's value came from. */
   from: ("staff" | "ded")[];
+  /** Card #631: the dedicated columns (shift type ids) that listed them or took them off; absent when none. */
+  dedIds?: string[];
   at: CellPos[];
 };
 
@@ -187,6 +189,8 @@ export function diffSchedule(input: DiffInput): DiffResult {
       from.push("ded");
       for (const x of [...c.listed, ...c.removed]) for (const p of x.at) if (!at.some((q) => q.sheet === p.sheet && q.row === p.row && q.col === p.col)) at.push(p);
     }
+    const dedIds = from.includes("ded") ? [...new Set([...c.listed, ...c.removed].map((x) => x.shiftTypeId))].sort() : undefined;
+    const src = dedIds ? { from, dedIds, at } : { from, at };
 
     if (options.length === 0) {
       // A blank cell of their own (and nothing elsewhere): never imported. Empty on both sides
@@ -198,7 +202,7 @@ export function diffSchedule(input: DiffInput): DiffResult {
       continue;
     }
     if (options.length > 1) {
-      rows.push({ staffId, date, class: "in-file-conflict", yosched: y, file: null, fileOptions: options, baseline: b, from, at });
+      rows.push({ staffId, date, class: "in-file-conflict", yosched: y, file: null, fileOptions: options, baseline: b, ...src });
       continue;
     }
     const file = options[0];
@@ -208,7 +212,7 @@ export function diffSchedule(input: DiffInput): DiffResult {
       continue;
     }
     const cls: DiffClass = b === undefined ? "first-sync" : y === b ? "file-only" : f === b ? "yosched-only" : "conflict";
-    rows.push({ staffId, date, class: cls, yosched: y, file, baseline: b, from, at });
+    rows.push({ staffId, date, class: cls, yosched: y, file, baseline: b, ...src });
   }
   const order = (p: { date: string; staffId: string }, q: { date: string; staffId: string }) => p.date.localeCompare(q.date) || p.staffId.localeCompare(q.staffId);
   rows.sort(order);

@@ -130,6 +130,21 @@ describe("diffSchedule: staff columns not imported", () => {
   });
 });
 
+describe("diffSchedule: a row names the dedicated columns it came from", () => {
+  it("the column that listed them, never the shift they hold elsewhere (review #3725)", () => {
+    // a's own column says CARD, ICU lists a, YoSched has CARD: the row is ICU's, not CARD's.
+    const r = run({ staff: { [`a|${D}`]: code("card") }, ded: { [`icu|${D}`]: roster(["a"]) }, yosched: { [`a|${D}`]: "card" }, imports: ALL });
+    expect(r.rows).toHaveLength(1);
+    expect(r.rows[0].dedIds).toEqual(["icu"]);
+  });
+  it("a column that took someone off is named too; a staff-only row names none", () => {
+    const r = run({ staff: { [`c|${D}`]: code("or") }, ded: { [`icu|${D}`]: roster(["a"]) }, yosched: { [`b|${D}`]: "icu" }, imports: ALL });
+    const by = new Map(r.rows.map((x) => [x.staffId, x]));
+    expect(by.get("b")!.dedIds).toEqual(["icu"]);
+    expect(by.get("c")!.dedIds).toBeUndefined();
+  });
+});
+
 describe("diffSchedule: no switches given imports everything (older callers)", () => {
   it("is the same as everything ticked", () => {
     const o = { staff: { [`a|${D}`]: code("or") }, ded: { [`icu|${D}`]: roster(["a"]) } };
