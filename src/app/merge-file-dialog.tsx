@@ -9,6 +9,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useEscape } from "@/lib/use-escape";
+import { browserExportEnv, startDownloads, type ExportOutcome } from "@/lib/save-export";
 import { bulkPick, placedValue, type ReviewPick } from "@/lib/merge-review";
 import type { DiffRow } from "@/lib/merge-file-diff";
 
@@ -27,7 +28,7 @@ type Review = {
   countDiffs: { countId: string; date: string; file: number; yosched: number }[];
   live: { staffId: string; date: string; shiftTypeId: string; isLocked: boolean }[];
 };
-type Start = { range: { start: string; end: string } | null; files: { id: string; name: string }[]; today: string };
+type Start = { range: { start: string; end: string } | null; files: { id: string; name: string }[]; today: string; outputFormat?: "yosched" | "original" };
 type Person = { id: string; initials: string };
 type HistoryRun = { id: string; fileLabel: string; userName: string; fileName: string; rangeStart: string; rangeEnd: string; counts: { placed?: number; removed?: number }; undoState: string; createdAt: string };
 type ShiftLite = { id: string; code: string; dedicatedColumn?: boolean };
@@ -69,6 +70,15 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
   const [applyNote, setApplyNote] = useState<string | null>(null);
   const [newFileName, setNewFileName] = useState("");
   const [history, setHistory] = useState<HistoryRun[] | null>(null);
+  // Card #611 slice 6b-1: the merged file. Its own sequence and abort, so a late reply from an
+  // older request never starts a download; its links are freed on replacement and on close.
+  const [applied, setApplied] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [download, setDownload] = useState<ExportOutcome | null>(null);
+  const dlSeq = useRef(0);
+  const dlAbort = useRef<AbortController | null>(null);
+  const dlOutcome = useRef<ExportOutcome | null>(null);
+  useEffect(() => () => { dlAbort.current?.abort(); dlOutcome.current?.release(); }, []);
   const seq = useRef(0);
   const abort = useRef<AbortController | null>(null);
   const mounted = useRef(true);
@@ -98,6 +108,10 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
   const invalidate = useCallback(() => {
     seq.current++;
     abort.current?.abort();
+    dlSeq.current++;
+    dlAbort.current?.abort();
+    setDownloading(false);
+    setApplied(false);
     setBusy(false);
     setReview(null);
   }, []);
@@ -196,7 +210,12 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
       const r = await fetch("/api/schedule/merge/apply", { method: "POST", body: form });
       const b = await r.json().catch(() => null);
       if (!mounted.current) return;
-      if (r.ok) { window.location.reload(); return; } // the grid shows the merged schedule
+      if (r.ok) {
+        // No reload yet: the merged file can be downloaded first (the file and review stay here).
+        setApplied(true);
+        setApplyNote("Applied. Download the merged file now if you want it, then reload the schedule to see the changes.");
+        return;
+      }
       setError(b?.error ?? `The server answered ${r.status}.`);
       if (r.status === 409) invalidate(); // something changed: compare again
     } catch {
@@ -208,6 +227,39 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
       }
     } finally {
       if (mounted.current) setApplying(false);
+    }
+  }
+
+  async function downloadMerged() {
+    if (!file || !range.start || !range.end) return;
+    const my = ++dlSeq.current;
+    dlAbort.current?.abort();
+    const ac = new AbortController();
+    dlAbort.current = ac;
+    const form = new FormData();
+    form.set("file", file, file.name);
+    form.set("rangeStart", range.start);
+    form.set("rangeEnd", range.end);
+    form.set("fileId", fileId);
+    setDownloading(true);
+    setError(null);
+    try {
+      const r = await fetch("/api/schedule/merge/export", { method: "POST", body: form, signal: ac.signal });
+      if (my !== dlSeq.current || !mounted.current) return;
+      if (!r.ok) { const b = await r.json().catch(() => null); setError(b?.error ?? `The server answered ${r.status}.`); return; }
+      const cd = r.headers.get("content-disposition") ?? "";
+      const star = /filename\*=UTF-8''([^;]+)/i.exec(cd)?.[1];
+      const name = star ? decodeURIComponent(star) : /filename="([^"]+)"/i.exec(cd)?.[1] ?? "merged schedule";
+      const bytes = new Uint8Array(await r.arrayBuffer());
+      const next = startDownloads([{ name, mime: r.headers.get("content-type") ?? "application/octet-stream", bytes }], browserExportEnv(), () => my !== dlSeq.current || !mounted.current);
+      if (next.kind !== "downloads") return;
+      dlOutcome.current?.release();
+      dlOutcome.current = next;
+      setDownload(next);
+    } catch (e) {
+      if (my === dlSeq.current && mounted.current && !(e instanceof DOMException && e.name === "AbortError")) setError(e instanceof Error ? e.message : "The merged file could not be made.");
+    } finally {
+      if (my === dlSeq.current && mounted.current) setDownloading(false);
     }
   }
 
@@ -448,7 +500,7 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
             )}
             <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-800">
               <button type="button" className={`${BTN} bg-blue-600 text-white`}
-                disabled={applying || busy || hardStale || (plan.changes === 0 && !named) || plan.blocked > 0 || plan.asks > 0}
+                disabled={applied || applying || busy || hardStale || (plan.changes === 0 && !named) || plan.blocked > 0 || plan.asks > 0}
                 onClick={() => void apply()}>
                 {applying ? "Applying…" : plan.changes === 0 ? "Record that the file agrees" : `Apply ${plan.changes} change${plan.changes === 1 ? "" : "s"} to YoSched`}
               </button>
@@ -458,6 +510,18 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
                   : hardStale ? "Press Check again first." : "A backup version of each month is saved first, and the merge can be undone."}
               </span>
             </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} disabled={downloading || applying} onClick={() => void downloadMerged()}>
+                {downloading ? "Making the file…" : "Download the merged file"}
+              </button>
+              {applied && <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} onClick={() => window.location.reload()}>Reload the schedule</button>}
+              {download?.retry.map((f) => <a key={f.url} href={f.url} download={f.name} className="text-xs text-sky-400 underline">{f.name}</a>)}
+            </div>
+            <p className="text-xs text-slate-500">
+              The merged file holds YoSched&apos;s values as they are when you download it{applied ? ", this merge included" : ""}: whole months in YoSched&apos;s Excel layout, or the chosen days for a CSV (in the CSV&apos;s own format).
+              {start?.outputFormat === "original" && " Writing into your file's own layout comes in a later update; for now the file uses YoSched's layout."}
+              {" "}Downloading does not record that SharePoint was updated.
+            </p>
             <p className="text-xs text-slate-500">{named
               ? "Where YoSched and the file now agree, the agreed value is remembered for this file, so the next merge can tell a change on one side from a conflict."
               : "Give the file a name to remember what both sides agreed on; without one, the next merge starts fresh."}</p>

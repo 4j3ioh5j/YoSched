@@ -6,7 +6,7 @@ import { isWeekendDow } from "./scheduler-tuning";
 import { printExtraDate } from "./print-weekend";
 import { rowPrintShade, type DayShading } from "./day-shading";
 import { renderPrintTemplate, footerLine, formatDateColumn, formatDayColumn, ppLabelText, type PrintLayout, type PrintTemplateContext } from "./print-layout";
-import { isPastMonth, visibleStaffForMonth } from "./schedule-visibility";
+import { isPastMonthInZone, visibleStaffForMonth } from "./schedule-visibility";
 import { payPeriodLabel, periodLengthOf } from "./pay-periods";
 import { dedicatedColumnInitials } from "./dedicated-columns";
 import { countColumnTotals } from "./count-columns";
@@ -143,7 +143,7 @@ const isoOf = (y: number, m0: number, d: number) => `${y}-${pad2(m0 + 1)}-${pad2
  *  exactly as the printed month lists them (the same visible staff, rules and month scope). The
  *  weekend spill day is left to its own month. */
 export function listMembersForMonth(
-  input: Pick<ExportScheduleInput, "staff" | "assignments" | "shiftTypes" | "printColumnRules" | "printAggregateColumns" | "weekendStartDow">,
+  input: Pick<ExportScheduleInput, "staff" | "assignments" | "shiftTypes" | "printColumnRules" | "printAggregateColumns" | "weekendStartDow" | "zone">,
   year: number, month: number, now: Date,
 ): Map<string, Map<string, string[]>> {
   const daysIn = new Date(year, month + 1, 0).getDate();
@@ -155,7 +155,7 @@ export function listMembersForMonth(
   const cell = new Map<string, string>();
   for (const a of input.assignments) if (a.date >= first && a.date <= last) cell.set(`${a.staffId}:${a.date}`, a.shiftTypeId);
   const offIds = new Set(input.shiftTypes.filter((st) => st.isOffShift).map((st) => st.id));
-  const visible = visibleStaffForMonth([...input.staff], [...input.assignments], first, last, isPastMonth(year, month, now), false, offIds);
+  const visible = visibleStaffForMonth([...input.staff], [...input.assignments], first, last, isPastMonthInZone(year, month, now, input.zone), false, offIds);
   const model = printColumnsModel({
     visibleStaff: visible, dates, firstOfMonth: first, lastOfMonth: last,
     shiftTypeIdAt: (p, d) => cell.get(`${p}:${d}`),
@@ -187,7 +187,7 @@ export function buildPrintedMonth(input: ExportScheduleInput, year: number, mont
   const offIds = new Set(input.shiftTypes.filter((st) => st.isOffShift).map((st) => st.id));
   const shiftTypeIdAt = (p: string, d: string) => cell.get(`${p}:${d}`)?.shiftTypeId;
 
-  const visible = visibleStaffForMonth([...input.staff], [...input.assignments], first, last, isPastMonth(year, month, now), false, offIds);
+  const visible = visibleStaffForMonth([...input.staff], [...input.assignments], first, last, isPastMonthInZone(year, month, now, input.zone), false, offIds);
   const { hiddenIds, aggColumns } = computePrintColumns({
     visibleStaff: visible,
     dates,

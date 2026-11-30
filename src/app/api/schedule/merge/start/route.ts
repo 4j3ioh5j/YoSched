@@ -30,6 +30,7 @@ async function handleGET() {
     files,
     maxUploadMb: settings.maxUploadMb,
     hardRuleMode: settings.hardRuleMode,
+    outputFormat: settings.outputFormat,
   });
 }
 

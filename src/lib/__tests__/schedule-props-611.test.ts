@@ -38,7 +38,7 @@ describe("listMembersForMonth (who a list column holds, by id, as print lists th
   ];
   const shiftTypes = [{ id: "or", code: "OR", isOffShift: false, isLeave: false }, { id: "call", code: "CALL", isOffShift: false, isLeave: false }, { id: "x", code: "X", isOffShift: true, isLeave: false }];
   const base = {
-    staff, shiftTypes, printColumnRules: [], weekendStartDow: 6,
+    staff, shiftTypes, printColumnRules: [], weekendStartDow: 6, zone: "UTC",
     printAggregateColumns: aggregateColumnProps([{ ...AGG_ROWS[0] }]) as never,
   };
   it("a catch-all column lists everyone working that day with no column of their own; never a day off", () => {
@@ -63,5 +63,25 @@ describe("listMembersForMonth (who a list column holds, by id, as print lists th
     // October 2026 ends on a Saturday (the weekend's first day), so print adds Sunday Nov 1.
     const m = listMembersForMonth({ ...base, assignments: [{ staffId: "b", date: "2026-11-01", shiftTypeId: "or", code: "OR" }] }, 2026, 9, new Date(2026, 8, 1));
     expect([...(m.get("agg1")?.keys() ?? [])].includes("2026-11-01")).toBe(false);
+  });
+});
+
+// Card #611 slice 6b-1: the staff column order, extracted from src/app/page.tsx. GOLDEN values
+// captured by running the page's inline orderStaff(effectiveFte …) code before the extraction.
+import { orderedStaffRows, exportStaffProps } from "../schedule-props";
+import { STAFF_ROWS } from "./fixtures/schedule-props-rows";
+describe("staff column order (golden)", () => {
+  it("default order, with a fixed-hour person (no FTE %) and an inactive person", () => {
+    expect(exportStaffProps(STAFF_ROWS as never, null)).toEqual([
+      {"id":"b","initials":"BB","employmentTypeId":"et2","ftePercentage":null,"isActive":false},
+      {"id":"a","initials":"AA","employmentTypeId":"et1","ftePercentage":0.9,"isActive":true},
+      {"id":"c","initials":"CC","employmentTypeId":"et1","ftePercentage":0.5,"isActive":true},
+    ]);
+  });
+  it("manual order", () => {
+    expect(orderedStaffRows(STAFF_ROWS as never, [{ key: "manual", dir: "asc" }]).map((p: { id: string }) => p.id)).toEqual(["a", "b", "c"]);
+  });
+  it("alphabetical, descending", () => {
+    expect(orderedStaffRows(STAFF_ROWS as never, [{ key: "alphabetical", dir: "desc" }]).map((p: { id: string }) => p.id)).toEqual(["c", "b", "a"]);
   });
 });

@@ -26,6 +26,7 @@ import { printLayoutFrom } from "./print-layout";
 import { aggregateColumnProps, printRuleProps, printStaffProps } from "./schedule-props";
 import { listMembersForMonth } from "./print-month-model";
 import { readTuning } from "./scheduler-tuning";
+import { resolveZone } from "./time-zone";
 
 export type ReviewArgs = {
   fileName: string;
@@ -158,6 +159,7 @@ export function computeReview(a: ReviewArgs, sheets: readonly RawSheet[], fileHa
     printColumnRules: printRuleProps(snap.printRules) as never,
     printAggregateColumns: aggregateColumnProps(snap.printAggs) as never,
     weekendStartDow: readTuning(snap.prefs).weekendStartDow,
+    zone: resolveZone(snap.prefs?.timeZone ?? null),
   };
   const now = new Date();
   for (const ym of new Set(dates.map((d) => d.slice(0, 7)))) {

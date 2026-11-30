@@ -63,15 +63,27 @@ export async function runYearExport(
   } catch (e) {
     return outcome({ kind: "failed", message: `Export failed: ${errText(e)}. Nothing was saved.` });
   }
-  const retry = (["xlsx", "pdf"] as const).map((k) => ({
-    name: names[k],
-    url: env.createObjectURL(new Blob([files[k] as BlobPart], { type: MIME[k] })),
-  }));
+  return startDownloads(
+    (["xlsx", "pdf"] as const).map((k) => ({ name: names[k], mime: MIME[k], bytes: files[k] })),
+    env,
+  );
+}
+
+/** Card #611: start downloads of files already built, kept as retry links until release().
+ *  `isStale` is checked before anything starts: a reply that belongs to an older request never
+ *  starts a download and never allocates an object URL. */
+export function startDownloads(
+  files: readonly { name: string; mime: string; bytes: Uint8Array }[],
+  env: ExportEnv,
+  isStale?: () => boolean,
+): ExportOutcome {
+  if (isStale?.()) return outcome({ kind: "cancelled", message: "Cancelled: something changed while the file was being made." });
+  const retry = files.map((f) => ({ name: f.name, url: env.createObjectURL(new Blob([f.bytes as BlobPart], { type: f.mime })) }));
   for (const r of retry) env.startDownload(r.url, r.name);
   let released = false;
   return outcome({
     kind: "downloads",
-    message: "Downloads started. If a file did not arrive, use its link below.",
+    message: files.length > 1 ? "Downloads started. If a file did not arrive, use its link below." : "Download started. If the file did not arrive, use its link below.",
     retry,
     release: () => {
       if (released) return;

@@ -10,9 +10,8 @@ import { EditorPresenceBanner } from "./editor-presence-banner";
 import { getPageSession } from "@/lib/auth-guard";
 import { resolveUpdaterNames } from "@/lib/assignment-attribution";
 import { isRequestVisibleToViewer } from "@/lib/schedule-requests";
-import { printRuleProps, aggregateColumnProps } from "@/lib/schedule-props";
+import { printRuleProps, aggregateColumnProps, orderedStaffRows } from "@/lib/schedule-props";
 import { parseLiveScope } from "@/lib/live-scope";
-import { orderStaff, parseStaffOrderCriteria } from "@/lib/staff-order";
 import { parseSpecialColumnOrder } from "@/lib/special-columns";
 import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth";
@@ -122,10 +121,7 @@ export default async function Home() {
   // array; printVisibleStaffIds only filters it). Admin-configurable in Settings
   // → Staff column ordering; default = employment type → FTE% desc → alphabetical.
   // Card #71: order by the resolved FTE % (none for a type without an FTE %), not the stored value.
-  const orderedStaff = orderStaff(
-    staff.map((p) => ({ ...p, ftePercentage: effectiveFte(p, p.employmentType) })),
-    parseStaffOrderCriteria(schedPrefs?.staffColumnOrder),
-  );
+  const orderedStaff = orderedStaffRows(staff, schedPrefs?.staffColumnOrder);
 
   // ONE shift snapshot for the whole page: the assignments' shift fields and the equity
   // factors' codes are both derived from the shiftTypes list loaded above, never from a

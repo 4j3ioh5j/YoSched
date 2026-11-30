@@ -1,0 +1,44 @@
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import type { NextRequest } from "next/server";
+import { MERGE_SETTINGS_DEFAULTS } from "@/lib/merge-settings";
+
+// Card #611 slice 6b-1: POST /api/schedule/merge/export. "Who may merge" before the upload is
+// read; the reply is the file with its name; nothing is written.
+
+const h = vi.hoisted(() => ({ perms: ["schedule:edit"] as string[], bodyRead: false, calls: 0, writes: 0 }));
+vi.mock("@/lib/auth-guard", () => ({ getSession: async () => ({ error: null, session: { user: { id: "u1" } }, userId: "u1", permissions: h.perms, staffId: null }) }));
+vi.mock("@/lib/prisma", () => ({ prisma: { mergeSettings: { findUnique: async () => ({ ...MERGE_SETTINGS_DEFAULTS, id: "default", updatedAt: new Date(1) }) } } }));
+vi.mock("@/lib/merge-export-run", async (orig) => ({
+  ...(await orig<typeof import("@/lib/merge-export-run")>()),
+  runExport: async () => { h.calls++; return { ok: true, bytes: new Uint8Array([1, 2]), name: "MD merged 2026-11-30.xlsx", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }; },
+}));
+
+import { POST } from "../export/route";
+
+function upload(): NextRequest {
+  const form = new FormData();
+  form.set("rangeStart", "2026-12-01"); form.set("rangeEnd", "2026-12-31"); form.set("fileId", "");
+  form.set("file", new Blob([new Uint8Array(10)]), "MD.xlsx");
+  const r = new Request("http://x", { method: "POST", body: form });
+  const reader = r.body!.getReader();
+  const body = new ReadableStream<Uint8Array>({ async pull(c) { h.bodyRead = true; const { done, value } = await reader.read(); if (done) c.close(); else c.enqueue(value); } }, { highWaterMark: 0 });
+  return { headers: new Headers(r.headers), body } as unknown as NextRequest;
+}
+beforeEach(() => { h.perms = ["schedule:edit"]; h.bodyRead = false; h.calls = 0; });
+
+describe("POST /api/schedule/merge/export", () => {
+  it("returns the file with its name, type and no caching", async () => {
+    const r = await POST(upload());
+    expect(r.status).toBe(200);
+    expect(r.headers.get("content-type")).toContain("spreadsheetml");
+    expect(r.headers.get("content-disposition")).toContain("filename*=UTF-8''MD%20merged%202026-11-30.xlsx");
+    expect(r.headers.get("cache-control")).toBe("no-store");
+    expect(new Uint8Array(await r.arrayBuffer())).toEqual(new Uint8Array([1, 2]));
+  });
+  it("someone who may not merge gets 403 and the upload is never read", async () => {
+    h.perms = ["schedule:view"];
+    expect((await POST(upload())).status).toBe(403);
+    expect(h.bodyRead).toBe(false);
+    expect(h.calls).toBe(0);
+  });
+});

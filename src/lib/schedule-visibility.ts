@@ -1,3 +1,4 @@
+import { zonedCalendarDate } from "./time-zone";
 /**
  * Pure helpers deciding which staff get a column in the schedule grid for
  * the displayed month. Kept DB/React-free so they are unit-testable in isolation
@@ -49,4 +50,9 @@ export function visibleStaffForMonth<P extends VisStaff>(
   // staff who didn't actually work it — they only appear via a real assignment.
   if (showAll) return staff.filter((p) => p.isActive || scheduled.has(p.id));
   return staff.filter((p) => scheduled.has(p.id));
+}
+
+/** Card #611: isPastMonth judged in a time zone (the Settings zone), whatever this computer's is. */
+export function isPastMonthInZone(viewYear: number, viewMonth: number, now: Date, zone: string): boolean {
+  return isPastMonth(viewYear, viewMonth, zonedCalendarDate(now, zone));
 }
