@@ -25,6 +25,8 @@ const snap = (cells: { staffId: string; date: string; shiftTypeId: string }[]) =
   printStaff: [
     { id: "a", initials: "AA", employmentTypeId: "et1", isActive: true, ftePercentage: 1, fixedHoursPerPp: null, employmentType: { usesFtePercentage: true, allowsFixedHours: false, defaultFtePercentage: 1 } },
     { id: "b", initials: "BB", employmentTypeId: "et2", isActive: true, ftePercentage: 1, fixedHoursPerPp: null, employmentType: { usesFtePercentage: true, allowsFixedHours: false, defaultFtePercentage: 1 } },
+    { id: "c", initials: "CC", employmentTypeId: "et1", isActive: false, ftePercentage: 1, fixedHoursPerPp: null, employmentType: { usesFtePercentage: true, allowsFixedHours: false, defaultFtePercentage: 1 } },
+    { id: "d", initials: "DD", employmentTypeId: "et1", isActive: false, ftePercentage: 1, fixedHoursPerPp: null, employmentType: { usesFtePercentage: true, allowsFixedHours: false, defaultFtePercentage: 1 } },
   ],
   printRules: [{ enabled: true, mode: "include", employmentTypeIds: ["et1"], minFtePercentage: null, maxFtePercentage: null, conditions: [] }],
   printAggs: [{ id: "agg1", label: "OTHER", enabled: true, isOther: true, suppressMembers: true, employmentTypeIds: [], minFtePercentage: null, maxFtePercentage: null, conditions: [], conditionScope: "day", criteria: null, criteriaBase: null }],
@@ -104,7 +106,8 @@ describe("only the sheets in the range are read", () => {
 });
 
 describe("who needs a column of their own", () => {
-  // AA and BB have columns. CC and DD are inactive; DD works in the range, CC does not.
+  // AA and BB have columns. CC and DD are inactive; DD works in the range, CC does not. Card #629:
+  // March 2026 is a past month, so print shows only who worked it: DD, not CC.
   it("an inactive person with no work in the range is not listed; one who works there is", () => {
     const r = computeReview(args("2026-03-10"), year2026, "h", snap([{ staffId: "d", date: "2026-03-10", shiftTypeId: "or" }]), { defaults: true });
     if (!r.ok) throw new Error(r.error);

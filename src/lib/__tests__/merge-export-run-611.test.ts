@@ -11,7 +11,7 @@ vi.mock("../merge-context", () => ({ inReviewSnapshot: async (fn: (tx: unknown) 
 vi.mock("../merge-review-run", () => ({
   loadMergeData: async () => ({}),
   NOTHING_COMPARED: "Nothing was compared yet: choose the file's date column, then compare again.",
-  computeReview: (a: Record<string, unknown>) => { h.reviewArgs.push(a); return h.review ?? { ok: true, match: { sheets: [], datesSeen: ["2026-01-02"] } }; },
+  computeReview: (a: Record<string, unknown>) => { h.reviewArgs.push(a); return h.review ?? { ok: true, match: { sheets: [], datesSeen: ["2026-01-02"] }, initials: ["AA", "X"] }; },
 }));
 vi.mock("../merge-original", () => ({ buildOriginal: async (a: unknown) => { h.originalArgs.push(a); return { ok: true, bytes: new Uint8Array([9]), writes: [] }; } }));
 vi.mock("../export-input-db", async () => {
@@ -59,6 +59,7 @@ describe("runExport, the original layout (6b-2a)", () => {
     expect(r).toMatchObject({ name: "MD schedule merged 2026-11-30.csv", mime: CSV_MIME });
     expect(h.reviewArgs.at(-1)).toMatchObject({ fileId: "f1", columns: { AA: { kind: "staff", staffId: "a" } }, dateCols: { "MD schedule": 0 } });
     expect(h.originalArgs).toHaveLength(1);
+    expect((h.originalArgs[0] as { allInitials: string[] }).allInitials).toEqual(["AA", "X"]); // review #3695: the match's full roster
   });
 });
 

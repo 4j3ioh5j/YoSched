@@ -25,6 +25,9 @@ export type OriginalArgs = {
   range: { start: string; end: string };
   settings: MergeSettings;
   now: Date;
+  /** Everyone's initials, as the matcher had them (review #3695): the export roster leaves some
+   *  out, and an "X" that is someone's initials is that person, not nobody. */
+  allInitials: readonly string[];
 };
 
 
@@ -39,7 +42,6 @@ export function originalWrites(a: Omit<OriginalArgs, "bytes">): OriginalWrite[] 
   const shiftId = new Map(a.input.assignments.map((x) => [`${x.staffId}|${x.date}`, x.shiftTypeId] as const));
   const initials = new Map(a.input.staff.map((p) => [p.id, p.initials] as const));
   const printed = printedTextsByDate(a.input, a.range, a.now).byDate;
-  const allInitials = a.input.staff.map((p) => p.initials);
   const out: OriginalWrite[] = [];
   for (const s of a.match.sheets) {
     const raw = a.read.sheets.find((x) => x.name === s.name);
@@ -55,7 +57,7 @@ export function originalWrites(a: Omit<OriginalArgs, "bytes">): OriginalWrite[] 
           yo = printed.get(iso)?.get(`ded:${t.shiftTypeId}`) ?? "";
         }
         const file = cellText(raw.rows[row]?.[c.col]);
-        if (t.kind === "ded" && yo === "" && isNobodyText(file, a.input.shiftTypes, allInitials)) continue;
+        if (t.kind === "ded" && yo === "" && isNobodyText(file, a.input.shiftTypes, a.allInitials)) continue;
         if (file === "" && a.settings.exportBlankCells === "leave") continue;
         if (file === yo) continue;
         const value: CellValue = yo === "" ? { kind: "empty" } : { kind: "text", text: yo };

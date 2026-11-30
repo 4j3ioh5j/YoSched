@@ -42,6 +42,9 @@ export type MatchContext = {
   /** A saved layout's column targets. Its stored date column is NOT used here: a saved position
    *  goes wrong once the file's columns move (card #611 slice 4). */
   layout: { columns: Record<string, ColumnTarget>; dateCol?: number | null } | null;
+  /** Card #629: who needs a column of their own on a sheet of this month (print gives them one).
+   *  null, or absent, or a sheet whose month is unknown: `expected` decides instead. */
+  expectedFor?: (year: number, month0: number) => ReadonlySet<string> | null;
   /** This upload's choice of date column (0-based), by sheet name, for a sheet with two. */
   dateCols?: Readonly<Record<string, number>>;
   range: { start: string; end: string };
@@ -685,7 +688,9 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
       const cols = new Set(onlyInLists.flatMap((id) => [...named.get(id)!]));
       out.staffOnlyInLists.push({ sheet: sheet.name, staffIds: onlyInLists, headers: columns.filter((c) => cols.has(c.col)).map((c) => c.header) });
     }
-    const missing = ctx.staff.filter((s) => s.expected !== false && !withCol.has(s.id) && !named.has(s.id)).map((s) => s.id);
+    const printed = matched.year !== null && matched.month !== null ? ctx.expectedFor?.(matched.year, matched.month) ?? null : null;
+    const needsColumn = (s: MatchContext["staff"][number]) => (printed ? printed.has(s.id) : s.expected !== false);
+    const missing = ctx.staff.filter((s) => needsColumn(s) && !withCol.has(s.id) && !named.has(s.id)).map((s) => s.id);
     if (missing.length > 0) {
       out.staffWithoutColumn.push({ sheet: sheet.name, staffIds: missing });
       flags.push({ code: "staff-no-column", sheet: sheet.name, message: `"${sheet.name}" has no column for ${missing.map(staffName).join(", ")}.` });

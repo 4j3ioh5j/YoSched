@@ -59,7 +59,7 @@ export async function runExport(a: ExportArgs, now: Date = new Date()): Promise<
   const sentFor = (cells: SentCell[]): ExportSent | null => (named && a.fileId ? { fileId: a.fileId, layout: original ? "original" : "yosched", cells } : null);
 
   if (original) {
-    const built = await buildOriginal({ bytes: a.bytes, read, match: c.match, input, range: a.range, settings: a.settings, now });
+    const built = await buildOriginal({ bytes: a.bytes, read, match: c.match, input, range: a.range, settings: a.settings, now, allInitials: c.initials });
     if (!built.ok) return { ok: false, status: 400, error: built.error };
     if (built.bytes.length > limits.maxBytes) return { ok: false, status: 400, error: "The merged file would be too large to download." };
     const ext = read.kind === "csv" ? "csv" : "xlsx";

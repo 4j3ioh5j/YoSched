@@ -36,3 +36,26 @@ export function listsOnlyText(entries: readonly OnlyInLists[], sheetCount: numbe
   const headers = [...new Set(entries.flatMap((e) => e.headers))];
   return `Compared only where the file lists them (${headers.join(", ")}): ${noColumnText(entries, sheetCount, initials)}`;
 }
+
+/** Card #629: the saves that remember unmatched headers as other names for the people they were
+ *  matched to. One save per person (a save replaces that person's whole list, review #3703), each
+ *  naming the list the page loaded. A header that is already one of their names, or is their
+ *  initials, is left out. Headers compare as the matcher compares them (case and spaces ignored). */
+export function rememberAliasBodies(
+  choices: readonly { staffId: string; header: string }[],
+  staffAliases: Readonly<Record<string, readonly string[]>>,
+  initialsById: Readonly<Record<string, string>>,
+): { staffId: string; aliases: string[]; aliasesAtLoad: string[] }[] {
+  const norm = (s: string) => s.normalize("NFC").trim().replace(/\s+/g, " ").toUpperCase();
+  const out = new Map<string, { staffId: string; aliases: string[]; aliasesAtLoad: string[] }>();
+  for (const { staffId, header } of choices) {
+    const atLoad = [...(staffAliases[staffId] ?? [])];
+    const body = out.get(staffId) ?? { staffId, aliases: [...atLoad], aliasesAtLoad: atLoad };
+    const known = new Set([...body.aliases, initialsById[staffId] ?? ""].map(norm));
+    const h = header.trim();
+    if (h === "" || known.has(norm(h))) continue;
+    body.aliases.push(h);
+    out.set(staffId, body);
+  }
+  return [...out.values()];
+}

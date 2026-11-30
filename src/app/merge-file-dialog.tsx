@@ -12,7 +12,7 @@ import { useEscape } from "@/lib/use-escape";
 import { browserExportEnv, startDownloads, type ExportOutcome } from "@/lib/save-export";
 import { bulkPick, placedValue, type ReviewPick } from "@/lib/merge-review";
 import type { DiffRow } from "@/lib/merge-file-diff";
-import { groupUnmatched, listsOnlyText, noColumnText, type NoColumn, type OnlyInLists } from "@/lib/merge-dialog-text";
+import { groupUnmatched, listsOnlyText, noColumnText, rememberAliasBodies, type NoColumn, type OnlyInLists } from "@/lib/merge-dialog-text";
 
 type Warning = { kind: string; id: string; blocking: boolean; message: string };
 type Row = DiffRow & { pick: ReviewPick; version: string | null; locked: boolean; warnings: Warning[]; sent?: { exportId: string; exportedAt: string } | null };
@@ -25,6 +25,8 @@ type Review = {
   /** Card #627 (older servers omit these). */
   staffOnlyInLists?: OnlyInLists[];
   columnChoices?: { counts: { id: string; label: string }[]; lists: { id: string; label: string }[] };
+  staffAliases?: Record<string, string[]>;
+  mayRemember?: boolean;
   sheets?: { name: string }[];
   unmatched: { sheet: string; col: number; header: string; reason: string }[];
   listColumnsCompared: boolean;
@@ -66,6 +68,11 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
   const [columns, setColumns] = useState<Record<string, unknown>>({});
   const [dateCols, setDateCols] = useState<Record<string, number>>({});
   const [review, setReview] = useState<Review | null>(null);
+  // Card #629 (review #3703): the column picker outlives a cleared review, so choosing a column
+  // never hides the picker or its "Remember" boxes. It is reset with the file.
+  const [kept, setKept] = useState<Pick<Review, "unmatched" | "columnChoices" | "staffAliases" | "mayRemember"> | null>(null);
+  const [remember, setRemember] = useState<Record<string, boolean>>({});
+  const [rememberNote, setRememberNote] = useState<string | null>(null);
   const [picks, setPicks] = useState<Record<string, ReviewPick>>({});
   const [checkedPicks, setCheckedPicks] = useState<string>("");
   const [busy, setBusy] = useState(false);
@@ -144,6 +151,24 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
     setBusy(true);
     setError(null);
     try {
+      // Card #629: remember the ticked headers as other names first, one save per person.
+      const saves = kept?.mayRemember ? rememberAliasBodies(
+        Object.entries(columns).flatMap(([header, t]) => {
+          const tt = t as { kind?: string; staffId?: string };
+          return remember[header] && tt.kind === "staff" && tt.staffId ? [{ staffId: tt.staffId, header }] : [];
+        }),
+        kept.staffAliases ?? {}, Object.fromEntries(staff.map((p) => [p.id, p.initials])),
+      ) : [];
+      const refused: string[] = [];
+      for (const body of saves) {
+        const s = await fetch("/api/settings/file-merge/aliases", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: ac.signal });
+        if (!s.ok) refused.push(`${initials(body.staffId)}: ${(await s.json().catch(() => null))?.error ?? `the server answered ${s.status}`}`);
+      }
+      if (my !== seq.current || !mounted.current) return;
+      if (saves.length > 0) {
+        setRememberNote(refused.length ? `Not remembered: ${refused.join("; ")}` : null);
+        setRemember({});
+      }
       const r = await fetch("/api/schedule/merge/review", { method: "POST", body: form, signal: ac.signal });
       const b = await r.json().catch(() => null);
       if (my !== seq.current || !mounted.current) return; // a later change made this reply stale
@@ -152,6 +177,7 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
       const next: Record<string, ReviewPick> = {};
       for (const row of rv.rows) next[`${row.staffId}|${row.date}`] = row.pick;
       setReview(rv);
+      setKept({ unmatched: rv.unmatched, columnChoices: rv.columnChoices, staffAliases: rv.staffAliases, mayRemember: rv.mayRemember });
       setPicks(next);
       setCheckedPicks(JSON.stringify(next));
       applyKey.current = crypto.randomUUID();
@@ -165,6 +191,7 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
     }
   }
 
+  const pk = review ?? kept;
   const initials = useCallback((id: string) => staff.find((s) => s.id === id)?.initials ?? "?", [staff]);
   const code = useCallback((id: string | null) => (id ? shiftTypes.find((s) => s.id === id)?.code ?? "?" : "—"), [shiftTypes]);
 
@@ -388,7 +415,7 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
               <label className={`${BTN} bg-slate-700 text-slate-100 hover:bg-slate-600 cursor-pointer focus-within:ring-2 focus-within:ring-blue-500`}>
                 Select file
                 <input type="file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="sr-only"
-                  onChange={(e) => { invalidate(); setColumns({}); setDateCols({}); setFile(e.target.files?.[0] ?? null); }} />
+                  onChange={(e) => { invalidate(); setColumns({}); setDateCols({}); setKept(null); setRemember({}); setRememberNote(null); setFile(e.target.files?.[0] ?? null); }} />
               </label>
               <span className="text-xs text-slate-400 max-w-[16rem] truncate" title={file?.name}>{file ? file.name : "No file selected"}</span>
             </div>
@@ -439,6 +466,34 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
           )}
         </details>
 
+        {pk && pk.unmatched.length > 0 && (
+          <div className="text-sm text-slate-300 space-y-1">
+            <p className="text-amber-300">Columns YoSched could not match:</p>
+            {groupUnmatched(pk.unmatched).map((u) => (
+              <label key={u.header} className="flex items-center gap-2">
+                <span className="w-72 truncate" title={u.sheets.join(", ")}>&quot;{u.header}&quot; ({u.sheets.length === 1 ? u.sheets[0] : `${u.sheets.length} sheets`})</span>
+                <select className={INPUT} value={JSON.stringify(columns[u.header] ?? "")} onChange={(e) => { const v = JSON.parse(e.target.value); invalidate(); setColumns((c) => { const n = { ...c }; if (v === "") delete n[u.header]; else n[u.header] = v; return n; }); }}>
+                  <option value={JSON.stringify("")}>Leave unmatched</option>
+                  <option value={JSON.stringify({ kind: "ignore" })}>Ignore this column</option>
+                  {staff.map((s) => <option key={s.id} value={JSON.stringify({ kind: "staff", staffId: s.id })}>{s.initials}</option>)}
+                  {shiftTypes.filter((s) => s.dedicatedColumn).map((s) => <option key={s.id} value={JSON.stringify({ kind: "ded", shiftTypeId: s.id })}>{s.code} column</option>)}
+                  {(pk.columnChoices?.lists ?? []).map((c) => <option key={`agg-${c.id}`} value={JSON.stringify({ kind: "agg", aggId: c.id })}>{c.label} list column</option>)}
+                  {(pk.columnChoices?.counts ?? []).map((c) => <option key={`count-${c.id}`} value={JSON.stringify({ kind: "count", countId: c.id })}>{c.label} count column</option>)}
+                </select>
+                {pk.mayRemember && (columns[u.header] as { kind?: string } | undefined)?.kind === "staff" && (
+                  <span className="flex items-center gap-1 text-xs text-slate-400">
+                    <input type="checkbox" checked={!!remember[u.header]} onChange={(e) => { const on = e.target.checked; setRemember((m) => ({ ...m, [u.header]: on })); }} />
+                    Remember &quot;{u.header}&quot; as another name for {initials((columns[u.header] as { staffId: string }).staffId)}
+                  </span>
+                )}
+              </label>
+            ))}
+            <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} disabled={busy || Object.keys(columns).length === 0} onClick={() => void post(false)}>Compare with these columns</button>
+            <button type="button" className={`${BTN} bg-slate-700 text-slate-200 ml-2`} disabled={busy || Object.keys(columns).length === 0} onClick={() => void saveLayout()}>Save these columns as a layout</button>
+          </div>
+        )}
+        {rememberNote && <p className="text-xs text-amber-300">{rememberNote}</p>}
+
         {review && (
           <div className="space-y-3">
             {review.layout.source === "saved" && review.layout.why !== "one" && (
@@ -486,27 +541,6 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
               </label>
             ))}
             {twoDateSheets.length > 0 && <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} disabled={busy} onClick={() => void post(false)}>Compare again</button>}
-
-            {review.unmatched.length > 0 && (
-              <div className="text-sm text-slate-300 space-y-1">
-                <p className="text-amber-300">Columns YoSched could not match:</p>
-                {groupUnmatched(review.unmatched).map((u) => (
-                  <label key={u.header} className="flex items-center gap-2">
-                    <span className="w-72 truncate" title={u.sheets.join(", ")}>&quot;{u.header}&quot; ({u.sheets.length === 1 ? u.sheets[0] : `${u.sheets.length} sheets`})</span>
-                    <select className={INPUT} value={JSON.stringify(columns[u.header] ?? "")} onChange={(e) => { const v = JSON.parse(e.target.value); invalidate(); setColumns((c) => { const n = { ...c }; if (v === "") delete n[u.header]; else n[u.header] = v; return n; }); }}>
-                      <option value={JSON.stringify("")}>Leave unmatched</option>
-                      <option value={JSON.stringify({ kind: "ignore" })}>Ignore this column</option>
-                      {staff.map((s) => <option key={s.id} value={JSON.stringify({ kind: "staff", staffId: s.id })}>{s.initials}</option>)}
-                      {shiftTypes.filter((s) => s.dedicatedColumn).map((s) => <option key={s.id} value={JSON.stringify({ kind: "ded", shiftTypeId: s.id })}>{s.code} column</option>)}
-                      {(review.columnChoices?.lists ?? []).map((c) => <option key={`agg-${c.id}`} value={JSON.stringify({ kind: "agg", aggId: c.id })}>{c.label} list column</option>)}
-                      {(review.columnChoices?.counts ?? []).map((c) => <option key={`count-${c.id}`} value={JSON.stringify({ kind: "count", countId: c.id })}>{c.label} count column</option>)}
-                    </select>
-                  </label>
-                ))}
-                <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} disabled={busy || Object.keys(columns).length === 0} onClick={() => void post(false)}>Compare with these columns</button>
-                <button type="button" className={`${BTN} bg-slate-700 text-slate-200 ml-2`} disabled={busy || Object.keys(columns).length === 0} onClick={() => void saveLayout()}>Save these columns as a layout</button>
-              </div>
-            )}
 
             {review.flags.length > 0 && (
               <details className="text-xs text-slate-400">

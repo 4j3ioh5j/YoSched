@@ -46,7 +46,7 @@ async function readBack(bytes: Uint8Array): Promise<MatchResult> {
 describe("buildOriginal, Excel", () => {
   it("YoSched's values land in the matched cells; a nonblank cell YoSched has empty is cleared", async () => {
     const u = await upload();
-    const out = await buildOriginal({ ...u, input: now(), range: RANGE, settings: settings(), now: NOW });
+    const out = await buildOriginal({ ...u, input: now(), range: RANGE, settings: settings(), now: NOW, allInitials: ctx().staff.map((s) => s.initials) });
     if (!out.ok) throw new Error(out.error);
     const m = await readBack(out.bytes);
     expect(m.staffCells.get("a|2026-01-02")?.value).toMatchObject({ shiftTypeId: "call" });
@@ -54,7 +54,7 @@ describe("buildOriginal, Excel", () => {
   });
   it("every part but the edited worksheet keeps its exact bytes (styles, workbook, shared strings)", async () => {
     const u = await upload();
-    const out = await buildOriginal({ ...u, input: now(), range: RANGE, settings: settings(), now: NOW });
+    const out = await buildOriginal({ ...u, input: now(), range: RANGE, settings: settings(), now: NOW, allInitials: ctx().staff.map((s) => s.initials) });
     if (!out.ok) throw new Error(out.error);
     const before = unzipSync(u.bytes);
     const after = unzipSync(out.bytes);
@@ -64,7 +64,7 @@ describe("buildOriginal, Excel", () => {
   });
   it("nothing to change → the file comes back with no part changed", async () => {
     const u = await upload();
-    const out = await buildOriginal({ ...u, input: input(), range: RANGE, settings: settings(), now: NOW });
+    const out = await buildOriginal({ ...u, input: input(), range: RANGE, settings: settings(), now: NOW, allInitials: ctx().staff.map((s) => s.initials) });
     if (!out.ok) throw new Error(out.error);
     const before = unzipSync(u.bytes);
     const after = unzipSync(out.bytes);
@@ -75,15 +75,15 @@ describe("buildOriginal, Excel", () => {
     const u = await upload();
     const yo = input({ assignments: [...input().assignments, { staffId: "a", date: "2026-01-06", shiftTypeId: "or", code: "OR" }] });
     expect(u.match.staffCells.get("a|2026-01-06")?.text ?? "").toBe("");
-    const leave = await buildOriginal({ ...u, input: yo, range: RANGE, settings: settings({ exportBlankCells: "leave" }), now: NOW });
-    const fill = await buildOriginal({ ...u, input: yo, range: RANGE, settings: settings({ exportBlankCells: "fill" }), now: NOW });
+    const leave = await buildOriginal({ ...u, input: yo, range: RANGE, settings: settings({ exportBlankCells: "leave" }), now: NOW, allInitials: ctx().staff.map((s) => s.initials) });
+    const fill = await buildOriginal({ ...u, input: yo, range: RANGE, settings: settings({ exportBlankCells: "fill" }), now: NOW, allInitials: ctx().staff.map((s) => s.initials) });
     if (!leave.ok || !fill.ok) throw new Error("refused");
     expect((await readBack(leave.bytes)).staffCells.get("a|2026-01-06")?.text ?? "").toBe("");
     expect((await readBack(fill.bytes)).staffCells.get("a|2026-01-06")?.value).toMatchObject({ shiftTypeId: "or" });
   });
   it("a count column is left as the file has it (card #627: worked out by YoSched, never written)", async () => {
     const u = await upload();
-    const out = await buildOriginal({ ...u, input: now(), range: RANGE, settings: settings(), now: NOW });
+    const out = await buildOriginal({ ...u, input: now(), range: RANGE, settings: settings(), now: NOW, allInitials: ctx().staff.map((s) => s.initials) });
     if (!out.ok) throw new Error(out.error);
     const m = await readBack(out.bytes);
     // Jan 2: A's ORL became CALL, so YoSched's # (OR and ORL) is now 1, but the file keeps its 2.
@@ -100,7 +100,7 @@ describe("buildOriginal, CSV", () => {
     const read = await readScheduleFile("MD.csv", enc.bytes, DEFAULT_READ_LIMITS);
     if (!read.ok) throw new Error(read.error);
     const match = matchScheduleFile(read.sheets, ctx());
-    const out = await buildOriginal({ bytes: enc.bytes, read, match, input: now(), range: RANGE, settings: settings(), now: NOW });
+    const out = await buildOriginal({ bytes: enc.bytes, read, match, input: now(), range: RANGE, settings: settings(), now: NOW, allInitials: ctx().staff.map((s) => s.initials) });
     if (!out.ok) throw new Error(out.error);
     const back = detectCsvFormat(out.bytes);
     expect(back).toMatchObject({ delimiter: ";", lineEnding: "\n", bom: true, trailingNewline: false });
@@ -117,7 +117,7 @@ describe("buildOriginal writes the cells the review matched (#3646)", () => {
     if (!read.ok) throw new Error(read.error);
     const sheet = read.sheets[0].name;
     const match = matchScheduleFile(read.sheets, { ...ctx(), dateCols: { [sheet]: 1 }, layout: { columns: { "DR A": { kind: "staff", staffId: "a" } } } });
-    const out = await buildOriginal({ bytes: enc.bytes, read, match, input: now(), range: RANGE, settings: settings(), now: NOW });
+    const out = await buildOriginal({ bytes: enc.bytes, read, match, input: now(), range: RANGE, settings: settings(), now: NOW, allInitials: ctx().staff.map((s) => s.initials) });
     if (!out.ok) throw new Error(out.error);
     expect(parseCsv(detectCsvFormat(out.bytes).text, ",")).toEqual([["DATE", "DATE", "Dr A"], ["12-01", "2026-01-02", "CALL"], ["12-02", "2026-01-03", ""]]);
   });

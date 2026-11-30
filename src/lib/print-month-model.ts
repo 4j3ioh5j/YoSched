@@ -139,13 +139,10 @@ const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const pad2 = (n: number) => (n < 10 ? "0" + n : String(n));
 const isoOf = (y: number, m0: number, d: number) => `${y}-${pad2(m0 + 1)}-${pad2(d)}`;
 
-/** Card #611: who each list (aggregate) column holds on each of a month's own days, by staff id,
- *  exactly as the printed month lists them (the same visible staff, rules and month scope). The
- *  weekend spill day is left to its own month. */
-export function listMembersForMonth(
-  input: Pick<ExportScheduleInput, "staff" | "assignments" | "shiftTypes" | "printColumnRules" | "printAggregateColumns" | "weekendStartDow" | "zone">,
-  year: number, month: number, now: Date,
-): Map<string, Map<string, string[]>> {
+type MonthInput = Pick<ExportScheduleInput, "staff" | "assignments" | "shiftTypes" | "printColumnRules" | "printAggregateColumns" | "weekendStartDow" | "zone">;
+
+/** One printed month's staff and column model, as print builds it (the spill day included). */
+function monthModel(input: MonthInput, year: number, month: number, now: Date) {
   const daysIn = new Date(year, month + 1, 0).getDate();
   const dates = Array.from({ length: daysIn }, (_, k) => isoOf(year, month, k + 1));
   const extra = printExtraDate(dates[daysIn - 1], input.weekendStartDow);
@@ -161,6 +158,21 @@ export function listMembersForMonth(
     shiftTypeIdAt: (p, d) => cell.get(`${p}:${d}`),
     shiftTypes: input.shiftTypes, printColumnRules: input.printColumnRules, printAggregateColumns: input.printAggregateColumns,
   });
+  return { daysIn, dates, visible, model };
+}
+
+/** Card #629: who the printed month gives a column of their own (shown, and not hidden by a print
+ *  rule or taken into a list column). A merge file is the Print view, so only they need a column. */
+export function printedStaffIdsForMonth(input: MonthInput, year: number, month: number, now: Date): Set<string> {
+  const { visible, model } = monthModel(input, year, month, now);
+  return new Set(visible.filter((p) => !model.hiddenIds.has(p.id)).map((p) => p.id));
+}
+
+/** Card #611: who each list (aggregate) column holds on each of a month's own days, by staff id,
+ *  exactly as the printed month lists them (the same visible staff, rules and month scope). The
+ *  weekend spill day is left to its own month. */
+export function listMembersForMonth(input: MonthInput, year: number, month: number, now: Date): Map<string, Map<string, string[]>> {
+  const { daysIn, dates, model } = monthModel(input, year, month, now);
   const out = new Map<string, Map<string, string[]>>();
   for (const c of model.columns) {
     if (!c.id) continue;

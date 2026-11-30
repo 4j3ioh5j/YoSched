@@ -150,7 +150,8 @@ const snap = (cells: { staffId: string; date: string; shiftTypeId: string }[]) =
   cells: cells.map((c) => ({ id: c.staffId + c.date, ...c, date: new Date(`${c.date}T00:00:00Z`), isLocked: false, source: "manual", autoMonth: null, autoShiftTypeId: null, notes: null, updatedBy: null, updatedAt: new Date(1) })),
   auto: { staff: [], shiftTypes: [], payPeriods: [], holidays: [], staffOverrides: [], schedulingPreferences: {}, followRules: [], scheduleRequests: [], staffingRequirements: [], requiredFollowers: [] },
   caps: { capOf: () => null, dayFull: () => null },
-  printStaff: [],
+  // Card #629: who print gives a column (no print rules: every active person in a future month).
+  printStaff: STAFF.map((p) => ({ id: p.id, initials: p.initials, employmentTypeId: "et1", isActive: true, ftePercentage: 1, fixedHoursPerPp: null, employmentType: { usesFtePercentage: true, allowsFixedHours: false, defaultFtePercentage: 1 } })),
   printRules: [],
   printAggs: [],
 }) as unknown as MergeData;
@@ -206,7 +207,7 @@ describe("the merged file leaves list and count columns as the file has them", (
   const writes = (rows: unknown[][]) => {
     const read = { ok: true as const, kind: "csv" as const, sheets: [{ name: "MD", rows: rows as RawSheet["rows"] }] } as never;
     const match = matchScheduleFile((read as { sheets: RawSheet[] }).sheets, mctx());
-    return originalWrites({ read, match, input: input(), range: R, settings: { ...MERGE_SETTINGS_DEFAULTS, outputFormat: "original" as const }, now: NOW });
+    return originalWrites({ read, match, input: input(), range: R, settings: { ...MERGE_SETTINGS_DEFAULTS, outputFormat: "original" as const }, now: NOW, allInitials: mctx().staff.map((s) => s.initials) });
   };
   const head = ["DATE", "AA", "ICU", "OTHER", "#"];
   it("a list cell and a count cell that differ from YoSched are not written", () => {

@@ -24,7 +24,7 @@ import { pinHardLegality } from "./scenario";
 import { countColumnTotals } from "./count-columns";
 import { printLayoutFrom } from "./print-layout";
 import { aggregateColumnProps, printRuleProps, printStaffProps } from "./schedule-props";
-import { listMembersForMonth } from "./print-month-model";
+import { listMembersForMonth, printedStaffIdsForMonth } from "./print-month-model";
 import { readTuning } from "./scheduler-tuning";
 import { resolveZone } from "./time-zone";
 
@@ -37,6 +37,8 @@ export type ReviewArgs = {
   dateCols?: Record<string, number>;
   picks?: Record<string, ReviewPick>;
   settings: MergeSettings;
+  /** Card #629: the person may edit Settings, so the window offers "Remember this name". */
+  mayRemember?: boolean;
 };
 export type ReviewResult = { ok: true; review: Record<string, unknown> } | { ok: false; status: number; error: string };
 export type Warning = (HardWarning | SoftWarning) & { id: string };
@@ -123,6 +125,8 @@ export type Computed =
     equal: { staffId: string; date: string; shiftTypeId: string | null }[];
     /** The file as matched (slice 6b-2a writes the merged file into the same cells). */
     match: MatchResult;
+    /** Everyone's initials, as the match read them (the merged file's "X" check uses the same). */
+    initials: string[];
   };
 
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -147,6 +151,36 @@ export function outsideRangeError(range: { start: string; end: string }, outside
 
 /** The review, from the read file and one snapshot. `defaults` false: only the posted picks
  *  count (apply never adds a pick the user did not make). */
+/** The print input for the loaded cells: list columns and "who has a column" both use it. */
+function printInputFrom(snap: MergeData) {
+  return {
+    staff: printStaffProps(snap.printStaff as never),
+    assignments: snap.cells.map((c) => ({ staffId: c.staffId, date: day(c.date), shiftTypeId: c.shiftTypeId, code: "" })),
+    shiftTypes: snap.shiftTypes.map((st) => ({ id: st.id, code: st.code, isOffShift: st.isOffShift, isLeave: st.isLeave })),
+    printColumnRules: printRuleProps(snap.printRules) as never,
+    printAggregateColumns: aggregateColumnProps(snap.printAggs) as never,
+    weekendStartDow: readTuning(snap.prefs).weekendStartDow,
+    zone: resolveZone(snap.prefs?.timeZone ?? null),
+  };
+}
+
+/** Card #629: who needs a column of their own on a sheet of a month: those print gives one. A
+ *  month whose days (and print's spill day) are not all inside the loaded span gives null, so the
+ *  matcher falls back to its older rule rather than judge a month from part of its cells. */
+export function reviewExpectedFor(snap: MergeData, span: { start: string; end: string }, now: Date): (year: number, month0: number) => ReadonlySet<string> | null {
+  const input = printInputFrom(snap);
+  const memo = new Map<string, ReadonlySet<string> | null>();
+  return (year, month0) => {
+    const k = `${year}-${month0}`;
+    if (!memo.has(k)) {
+      const first = new Date(Date.UTC(year, month0, 1)).toISOString().slice(0, 10);
+      const spill = new Date(Date.UTC(year, month0 + 1, 1)).toISOString().slice(0, 10);
+      memo.set(k, first >= span.start && spill <= span.end ? printedStaffIdsForMonth(input, year, month0, now) : null);
+    }
+    return memo.get(k)!;
+  };
+}
+
 export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fileHash: string, snap: MergeData, opts: { defaults: boolean }): Computed {
   const matchSettings = matchSettingsFrom(a.settings, printLayoutFrom(snap.prefs).dateColumnFormat);
   // Card #624: only the sheets that can hold a date in the range are read; a file with none says
@@ -176,7 +210,11 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
 
   // Card #624: only people who are active, or who work in the range, are expected to have a column.
   const worksInRange = new Set(snap.cells.filter((c) => day(c.date) >= a.range.start && day(c.date) <= a.range.end).map((c) => c.staffId));
+  const now = new Date();
+  // The months loadMergeData always loads whole (pay periods only widen it further).
+  const span = liveSpan(a.range, []);
   const match = matchScheduleFile(sheets, {
+    expectedFor: reviewExpectedFor(snap, span, now),
     staff: staffWithAliases(snap.staff, snap.aliases).map((s) => ({ ...s, expected: (s as { isActive?: boolean }).isActive !== false || worksInRange.has(s.id) })),
     shiftTypes: snap.shiftTypes,
     aggColumns: snap.aggColumns,
@@ -203,16 +241,7 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
 
   // List columns: who each one holds on each day, as print lists them (whole months, by id).
   const yoschedAgg = new Map<string, string[]>();
-  const printInput = {
-    staff: printStaffProps(snap.printStaff as never),
-    assignments: [...live.values()].map((c) => ({ staffId: c.staffId, date: day(c.date), shiftTypeId: c.shiftTypeId, code: "" })),
-    shiftTypes: snap.shiftTypes.map((st) => ({ id: st.id, code: st.code, isOffShift: st.isOffShift, isLeave: st.isLeave })),
-    printColumnRules: printRuleProps(snap.printRules) as never,
-    printAggregateColumns: aggregateColumnProps(snap.printAggs) as never,
-    weekendStartDow: readTuning(snap.prefs).weekendStartDow,
-    zone: resolveZone(snap.prefs?.timeZone ?? null),
-  };
-  const now = new Date();
+  const printInput = printInputFrom(snap);
   for (const ym of new Set(dates.map((d) => d.slice(0, 7)))) {
     const byCol = listMembersForMonth(printInput, Number(ym.slice(0, 4)), Number(ym.slice(5, 7)) - 1, now);
     for (const [aggId, byDate] of byCol) for (const [d, ids] of byDate) if (inRange(d)) yoschedAgg.set(`${aggId}|${d}`, ids);
@@ -254,6 +283,10 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
     flags: match.flags,
     staffWithoutColumn: match.staffWithoutColumn,
     staffOnlyInLists: match.staffOnlyInLists,
+    // Card #629: each person's other names (the "Remember" saves name the list they replace), and
+    // whether this person may save them (Settings editors only).
+    staffAliases: snap.aliases.reduce<Record<string, string[]>>((o, x) => ((o[x.staffId] ??= []).push(x.alias), o), {}),
+    mayRemember: a.mayRemember === true,
     // Card #627: the count and list columns an unmatched header can be matched to.
     columnChoices: { counts: snap.countColumns.map((c) => ({ id: c.id, label: c.label })), lists: snap.aggColumns.map((c) => ({ id: c.id, label: c.label })) },
     unmatched,
@@ -272,7 +305,7 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
     })),
     countDiffs: diff.countDiffs,
   };
-  return { ok: true, review, rows: diff.rows, picks, warnings, live, equal: diff.equal.filter((e) => inRange(e.date)), match };
+  return { ok: true, review, rows: diff.rows, picks, warnings, live, equal: diff.equal.filter((e) => inRange(e.date)), match, initials: snap.staff.map((p) => p.initials) };
 }
 
 export async function runReview(a: ReviewArgs): Promise<ReviewResult> {
