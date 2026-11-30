@@ -66,8 +66,29 @@ export async function readScheduleFile(name: string, bytes: Uint8Array, limits: 
 type ZipScan = { ok: true } | { ok: false; code: "unzipped-too-large" | "macros" | "corrupt" | "too-many-sheets" | "too-many-rows" | "too-many-cells"; error: string };
 
 const WORKSHEET = /^xl\/worksheets\/[^/]+\.xml$/i;
-const SHEET_TAG = /<(row|c|mergeCell)\b([^<>]*)>/g;
+// An element's open tag, with any namespace prefix; quoted values may hold ">" (never "<").
+const SHEET_TAG = /<(?:[A-Za-z_][\w.-]*:)?(row|c|mergeCell)(?=[\s/>])((?:[^<>"']|"[^"]*"|'[^']*')*)>/g;
+// Whether a "<" starts a tag that is complete in this text.
+const WHOLE_TAG = /<(?:[^<>"']|"[^"]*"|'[^']*')*>/y;
+const ATTR = /([A-Za-z_][\w.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
 const MAX_TAG = 16384; // an open tag longer than this is not a worksheet we can read
+
+const XML_ENTITIES: Record<string, string> = { lt: "<", gt: ">", amp: "&", quot: '"', apos: "'" };
+
+/** An attribute's value as an XML parser reads it: character and entity references decoded. */
+function decodeXml(v: string): string {
+  return v.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (all, ref: string) => {
+    if (ref[0] !== "#") return XML_ENTITIES[ref] ?? all;
+    const n = ref[1] === "x" || ref[1] === "X" ? parseInt(ref.slice(2), 16) : Number(ref.slice(1));
+    return Number.isInteger(n) && n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : all;
+  });
+}
+
+/** One unprefixed attribute of an open tag, decoded, or undefined. */
+function attr(tag: string, name: string): string | undefined {
+  for (const m of tag.matchAll(ATTR)) if (m[1] === name) return decodeXml(m[2] ?? m[3]).trim();
+  return undefined;
+}
 
 /** "AB12" → { col: 28, row: 12 } (1-based). */
 function cellRef(ref: string): { col: number; row: number } | null {
@@ -94,12 +115,17 @@ class SheetCounter {
   merged = 0;
   feed(chunk: string): boolean {
     const text = this.tail + chunk;
+    // Carry an open tag that is not complete yet (a ">" inside its quoted value doesn't end it).
     const lt = text.lastIndexOf("<");
-    const cut = lt >= 0 && text.indexOf(">", lt) < 0 ? lt : text.length;
+    let cut = text.length;
+    if (lt >= 0) {
+      WHOLE_TAG.lastIndex = lt;
+      if (!WHOLE_TAG.test(text)) cut = lt;
+    }
     this.tail = text.slice(cut);
     if (this.tail.length > MAX_TAG) return false;
     for (const m of text.slice(0, cut).matchAll(SHEET_TAG)) {
-      const ref = /\b(?:r|ref)="([^"]*)"/.exec(m[2])?.[1];
+      const ref = attr(m[2], m[1] === "mergeCell" ? "ref" : "r");
       if (m[1] === "row") {
         this.width += this.rowWidth;
         this.rowWidth = 0;

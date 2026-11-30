@@ -133,3 +133,49 @@ describe("the matcher never guesses", () => {
     expect(m.staffCells.has("a|2026-01-01")).toBe(false);
   });
 });
+
+// Review round 3 (#3549): every valid way to write an attribute is read, not only r="…".
+describe("the preflight reads attributes the way an XML parser does", () => {
+  const sheetZip = (body: string) =>
+    zipSync({
+      "[Content_Types].xml": strToU8("<x/>"),
+      "xl/worksheets/sheet1.xml": strToU8(`<?xml version="1.0"?><worksheet><sheetData>${body}</sheetData></worksheet>`),
+    }, { level: 0 });
+  const cap = { ...limits(), maxCells: 100 };
+
+  it("single quotes", () => {
+    expect(scanZip(sheetZip(`<row r='1'><c r='ZZ1'><v>1</v></c></row>`), cap)).toMatchObject({ ok: false, code: "too-many-cells" });
+    expect(scanZip(sheetZip(`<row r='500'><c r='A500'/></row>`), { ...limits(), maxRows: 100 })).toMatchObject({ ok: false, code: "too-many-rows" });
+  });
+
+  it("spaces around the equals sign", () => {
+    expect(scanZip(sheetZip(`<row r = "1"><c r =\n'ZZ1'><v>1</v></c></row>`), cap)).toMatchObject({ ok: false, code: "too-many-cells" });
+  });
+
+  it("character references in the value", () => {
+    expect(scanZip(sheetZip(`<row r="1"><c r="&#90;&#x5A;1"><v>1</v></c></row>`), cap)).toMatchObject({ ok: false, code: "too-many-cells" });
+  });
+
+  it("a merged range written any of those ways", () => {
+    const body = `<row r="1"><c r="A1"/></row>`;
+    for (const merge of [`<mergeCell ref='A1:Z50'/>`, `<mergeCell ref = "A1:Z50"/>`, `<mergeCell ref="A1&#58;Z50"/>`]) {
+      const bytes = sheetZip(`${body}</sheetData><mergeCells count="1">${merge}</mergeCells><sheetData>`);
+      expect(scanZip(bytes, cap), merge).toMatchObject({ ok: false, code: "too-many-cells" });
+    }
+  });
+
+  it("a namespace prefix on the element, and a > inside another quoted value", () => {
+    expect(scanZip(sheetZip(`<x:row r="1"><x:c r="ZZ1"/></x:row>`), cap)).toMatchObject({ ok: false, code: "too-many-cells" });
+    expect(scanZip(sheetZip(`<row r="1"><c s="a>b" r="ZZ1"/></row>`), cap)).toMatchObject({ ok: false, code: "too-many-cells" });
+  });
+
+  it("tags split across inflated chunks are still counted whole", () => {
+    // Small slices (256 bytes) of a stored entry: many tags straddle a chunk boundary.
+    let body = "";
+    for (let r = 1; r <= 60; r++) body += `<row r = '${r}'><c s="q>q" r = '&#90;&#90;${r}'/></row>`;
+    const small = { ...limits(), maxUnzippedBytes: 512 * 1024 };
+    expect(scanZip(sheetZip(body), { ...small, maxCells: 60 * 702 - 1 })).toMatchObject({ ok: false, code: "too-many-cells" });
+    expect(scanZip(sheetZip(body), { ...small, maxRows: 59 })).toMatchObject({ ok: false, code: "too-many-rows" });
+    expect(scanZip(sheetZip(body), { ...small, maxCells: 60 * 702 })).toEqual({ ok: true });
+  });
+});
