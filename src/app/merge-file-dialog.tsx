@@ -84,7 +84,8 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
   const mounted = useRef(true);
   useEffect(() => () => { mounted.current = false; abort.current?.abort(); }, []);
 
-  const close = () => { abort.current?.abort(); onClose(); };
+  // After an Apply the grid on the page is out of date: closing reloads it.
+  const close = () => { abort.current?.abort(); if (applied) { window.location.reload(); return; } onClose(); };
   useEscape(close);
 
   useEffect(() => {
@@ -190,6 +191,9 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
 
   async function apply() {
     if (!review || !file || applying || hardStale) return;
+    // A merged file still being made, or already downloaded, would lack this merge: drop them.
+    dlSeq.current++; dlAbort.current?.abort(); dlOutcome.current?.release(); dlOutcome.current = null; setDownload(null);
+    setDownloading(false);
     const form = new FormData();
     form.set("file", file, file.name);
     form.set("rangeStart", range.start);

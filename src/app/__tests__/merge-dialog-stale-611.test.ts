@@ -24,3 +24,15 @@ describe("the merge dialog drops stale replies", () => {
     expect(setters).toBe(3); // setPick, setAll, and the reply handler in post()
   });
 });
+
+// Review #3637: Apply cancels a merged-file download still in flight (it would lack the merge)
+// and drops the old links; closing after Apply reloads, so the grid is never stale.
+describe("the merge dialog after Apply", () => {
+  it("Apply cancels pending downloads and old links before it starts", () => {
+    const a = body("async function apply(", "\n  }\n");
+    expect(a).toMatch(/dlSeq\.current\+\+;\s*dlAbort\.current\?\.abort\(\);\s*dlOutcome\.current\?\.release\(\);\s*dlOutcome\.current = null;\s*setDownload\(null\);/);
+  });
+  it("closing after Apply reloads the schedule", () => {
+    expect(body("const close = ", ";\n")).toMatch(/if \(applied\) \{ window\.location\.reload\(\); return; \}/);
+  });
+});

@@ -8,6 +8,7 @@
  */
 import { buildPrintedMonth, type ExportScheduleInput, type PrintedMonth } from "./print-month-model";
 import { exportYearXlsx, XLSX_DATE_HEADER, XLSX_DAY_HEADER } from "./export-xlsx";
+import { readScheduleFile } from "./merge-file-read";
 
 export type ExportLimits = { maxSheets: number; maxRows: number; maxCells: number; maxBytes: number };
 export type Built = { ok: true; bytes: Uint8Array } | { ok: false; error: string };
@@ -43,6 +44,10 @@ export async function buildYoSchedXlsx(input: ExportScheduleInput, months: reado
   if (cells > limits.maxCells) return { ok: false, error: `The merged file would have about ${cells} cells; the File merge limit is ${limits.maxCells}.` };
   const bytes = await exportYearXlsx(printed);
   if (bytes.length > limits.maxBytes) return { ok: false, error: "The merged file would be too large to download. Choose fewer months." };
+  // The real rows (title, header, footer, strip included): the file must pass the same limits a
+  // later upload of it will meet, so check it with the reader itself.
+  const back = await readScheduleFile("merged.xlsx", bytes, { maxBytes: limits.maxBytes, maxUnzippedBytes: limits.maxBytes * 10, maxSheets: limits.maxSheets, maxRows: limits.maxRows, maxCells: limits.maxCells });
+  if (!back.ok) return { ok: false, error: `The merged file would be larger than the File merge limits (${back.error}) Choose fewer months, or raise the limits in Settings.` };
   return { ok: true, bytes };
 }
 

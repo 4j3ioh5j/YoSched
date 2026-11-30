@@ -73,3 +73,11 @@ describe("CSV, YoSched format", () => {
     expect(rows.slice(1).map((r) => r[0])).toEqual(["2025-12-31", "2026-01-01"]);
   });
 });
+
+// Review #3637: the row limit counts every row the workbook really has (title, header, footer).
+describe("Excel limits count the real worksheet rows", () => {
+  it("a 31-day month with a 33-row limit is refused (its title and footer rows count too)", async () => {
+    const r = await buildYoSchedXlsx(input(), monthsTouched({ start: "2026-01-01", end: "2026-01-31" }), NOW, { ...LIMITS, maxRows: 33 });
+    expect(r.ok).toBe(false);
+  });
+});

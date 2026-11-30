@@ -77,7 +77,7 @@ export function startDownloads(
   env: ExportEnv,
   isStale?: () => boolean,
 ): ExportOutcome {
-  if (isStale?.()) return outcome({ kind: "cancelled", message: "Cancelled: something changed while the file was being made." });
+  if (isStale?.()) return outcome({ kind: "cancelled", message: "Canceled: something changed while the file was being made." });
   const retry = files.map((f) => ({ name: f.name, url: env.createObjectURL(new Blob([f.bytes as BlobPart], { type: f.mime })) }));
   for (const r of retry) env.startDownload(r.url, r.name);
   let released = false;
