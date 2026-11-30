@@ -1,13 +1,15 @@
 /**
  * Card #611 slice 6b-2a: the merged file in the upload's OWN layout. YoSched's values (as print
  * shows them) are written into exactly the cells the review matched: a person's column gets the
- * shift code; a dedicated, list or count column gets print's text for that column on that date.
+ * shift code; a dedicated column gets print's text for that column on that date. List and count
+ * columns are worked out by YoSched: the review shows where they differ, but they are never written
+ * (card #627). An off code ("X") in a dedicated cell where YoSched has nobody is kept.
  * A cell blank in the upload is filled only when the setting says "fill"; a nonblank cell always
  * gets YoSched's value (cleared when YoSched has none). Nothing else changes: Excel is patched at
  * the XML level (xlsx-patch.ts), a CSV keeps its own format, columns and other cells.
  */
 import type { ExportScheduleInput } from "./print-month-model";
-import { cellText, type MatchResult } from "./merge-file-match";
+import { cellText, isNobodyText, type MatchResult } from "./merge-file-match";
 import { detectCsvFormat, parseCsv, readScheduleFile, type ReadResult } from "./merge-file-read";
 import { printedTextsByDate } from "./merge-export";
 import { patchXlsx, colLetters, type CellWrite, type CellValue } from "./xlsx-patch";
@@ -37,6 +39,7 @@ export function originalWrites(a: Omit<OriginalArgs, "bytes">): OriginalWrite[] 
   const shiftId = new Map(a.input.assignments.map((x) => [`${x.staffId}|${x.date}`, x.shiftTypeId] as const));
   const initials = new Map(a.input.staff.map((p) => [p.id, p.initials] as const));
   const printed = printedTextsByDate(a.input, a.range, a.now).byDate;
+  const allInitials = a.input.staff.map((p) => p.initials);
   const out: OriginalWrite[] = [];
   for (const s of a.match.sheets) {
     const raw = a.read.sheets.find((x) => x.name === s.name);
@@ -45,17 +48,17 @@ export function originalWrites(a: Omit<OriginalArgs, "bytes">): OriginalWrite[] 
       if (iso < a.range.start || iso > a.range.end) continue;
       for (const c of s.columns) {
         const t = c.target;
-        if (!t || t.kind === "ignore") continue;
+        if (!t || t.kind === "ignore" || t.kind === "agg" || t.kind === "count") continue;
         let yo: string;
         if (t.kind === "staff") yo = initials.has(t.staffId) ? code.get(`${t.staffId}|${iso}`) ?? "" : "";
         else {
-          const key = t.kind === "ded" ? `ded:${t.shiftTypeId}` : t.kind === "agg" ? `agg:${t.aggId}` : `count:${t.countId}`;
-          yo = printed.get(iso)?.get(key) ?? "";
+          yo = printed.get(iso)?.get(`ded:${t.shiftTypeId}`) ?? "";
         }
         const file = cellText(raw.rows[row]?.[c.col]);
+        if (t.kind === "ded" && yo === "" && isNobodyText(file, a.input.shiftTypes, allInitials)) continue;
         if (file === "" && a.settings.exportBlankCells === "leave") continue;
         if (file === yo) continue;
-        const value: CellValue = yo === "" ? { kind: "empty" } : t.kind === "count" && /^\d+(\.\d+)?$/.test(yo) ? { kind: "number", n: Number(yo) } : { kind: "text", text: yo };
+        const value: CellValue = yo === "" ? { kind: "empty" } : { kind: "text", text: yo };
         const person = t.kind === "staff" ? t.staffId : null;
         out.push({ sheet: s.name, row, col: c.col, value, text: yo, staffId: person, date: iso, shiftTypeId: person && yo !== "" ? shiftId.get(`${person}|${iso}`) ?? null : null });
       }

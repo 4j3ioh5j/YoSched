@@ -81,13 +81,14 @@ describe("buildOriginal, Excel", () => {
     expect((await readBack(leave.bytes)).staffCells.get("a|2026-01-06")?.text ?? "").toBe("");
     expect((await readBack(fill.bytes)).staffCells.get("a|2026-01-06")?.value).toMatchObject({ shiftTypeId: "or" });
   });
-  it("a count column is written as a number", async () => {
+  it("a count column is left as the file has it (card #627: worked out by YoSched, never written)", async () => {
     const u = await upload();
     const out = await buildOriginal({ ...u, input: now(), range: RANGE, settings: settings(), now: NOW });
     if (!out.ok) throw new Error(out.error);
     const m = await readBack(out.bytes);
-    // Jan 2: A's ORL became CALL, so the # column (OR and ORL) drops from 2 to 1 (C's OR).
-    expect(m.countCells.get("c1|2026-01-02")?.value).toBe(1);
+    // Jan 2: A's ORL became CALL, so YoSched's # (OR and ORL) is now 1, but the file keeps its 2.
+    expect(u.match.countCells.get("c1|2026-01-02")?.value).toBe(2);
+    expect(m.countCells.get("c1|2026-01-02")?.value).toBe(2);
   });
 });
 

@@ -27,3 +27,12 @@ export function groupUnmatched(list: readonly Unmatched[]): { header: string; sh
   }
   return [...out.values()];
 }
+
+export type OnlyInLists = { sheet: string; staffIds: string[]; headers: string[] };
+
+/** Card #627: "Compared only where the file lists them (CARD, OTHER): CW, JM", or "" for none. */
+export function listsOnlyText(entries: readonly OnlyInLists[], sheetCount: number, initials: (id: string) => string): string {
+  if (entries.length === 0) return "";
+  const headers = [...new Set(entries.flatMap((e) => e.headers))];
+  return `Compared only where the file lists them (${headers.join(", ")}): ${noColumnText(entries, sheetCount, initials)}`;
+}

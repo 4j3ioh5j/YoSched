@@ -33,7 +33,8 @@ export type MatchSettings = {
 export type MatchContext = {
   /** `expected` false: this person needs no column of their own (inactive, no work in the range). */
   staff: readonly { id: string; initials: string; name: string; aliases: readonly string[]; expected?: boolean }[];
-  shiftTypes: readonly { id: string; code: string; dedicatedColumn: boolean }[];
+  /** `isOffShift` (card #627): its code alone in a dedicated or list cell means nobody. */
+  shiftTypes: readonly { id: string; code: string; dedicatedColumn: boolean; isOffShift?: boolean }[];
   aggColumns: readonly { id: string; label: string }[];
   countColumns: readonly { id: string; label: string }[];
   settings: MatchSettings;
@@ -116,8 +117,20 @@ export type MatchResult = {
   countCells: Map<string, CountCell>;
   datesSeen: string[];
   staffWithoutColumn: { sheet: string; staffIds: string[] }[];
+  /** Card #627: people with no column of their own whom the sheet names in its dedicated or list
+   *  columns (on dates in the range): compared only there. `headers` in column order. */
+  staffOnlyInLists: { sheet: string; staffIds: string[]; headers: string[] }[];
   flags: MergeFlag[];
 };
+
+/** Card #627: a dedicated or list cell that holds only an off-shift code ("X"), and is no one's
+ *  initials, says nobody is on that column that day. */
+export function isNobodyText(text: string, shiftTypes: readonly { code: string; isOffShift?: boolean }[], initials: readonly string[]): boolean {
+  const t = text.trim().toUpperCase();
+  if (t === "") return false;
+  if (initials.some((i) => i.trim().toUpperCase() === t)) return false;
+  return shiftTypes.some((s) => s.isOffShift === true && s.code.trim().toUpperCase() === t);
+}
 
 export function defaultMatchSettings(dateColumnFormat: DateColumnFormat): MatchSettings {
   return {
@@ -456,6 +469,7 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
     countCells: new Map(),
     datesSeen: [],
     staffWithoutColumn: [],
+    staffOnlyInLists: [],
     flags,
   };
   const staffCopies = new Map<string, Copy<StaffCell>>();
@@ -468,6 +482,7 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
   const dayHeads = new Set(ctx.settings.dayHeaders.map(normalizeHeader));
   const orders = [...new Set(ctx.settings.dateColumnFormats.map((f) => (f.startsWith("M") ? ("MD" as const) : ("DM" as const))))];
   const entryStaff = ctx.staff.map((s) => ({ id: s.id, initials: s.initials }));
+  const entryInitials = entryStaff.map((s) => s.initials);
   const shiftByCode = new Map(ctx.shiftTypes.map((s) => [s.code.trim(), s]));
   const staffName = (id: string) => ctx.staff.find((s) => s.id === id)?.initials ?? id;
 
@@ -558,6 +573,13 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
     const mapped = columns.filter((c) => c.target && c.target.kind !== "ignore") as (MatchedColumn & { target: ColumnTarget })[];
 
     const seenHere = new Set<string>();
+    // Card #627: the last row with a date; blank-date rows under it are a footer, read silently past.
+    let lastDated = -1;
+    for (let r = headerRow + 1; r < rows.length; r++) {
+      const k = parseDate(rows[r]?.[dateCol], { year, month }, orders, ctx.range).kind;
+      if (k === "ok" || k === "outside-range") lastDated = r;
+    }
+    const named = new Map<string, Set<number>>(); // staff id → the list/dedicated columns naming them
     for (let r = headerRow + 1; r < rows.length; r++) {
       const row = rows[r] ?? [];
       if (dateHeads.has(normalizeHeader(cellText(row[dateCol])))) continue; // a repeated header row
@@ -565,8 +587,10 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
       const p = parseDate(row[dateCol], { year, month }, orders, ctx.range);
       const dateAt = pos(r, dateCol);
       if (p.kind === "none" || p.kind === "ambiguous") {
-        if (hasData) {
-          const text = cellText(row[dateCol]);
+        const text = cellText(row[dateCol]);
+        if (hasData && text.trim() === "") {
+          if (lastDated < 0 || r < lastDated) flags.push({ code: "bad-date", sheet: sheet.name, ...dateAt, message: `Row ${r + 1} on "${sheet.name}" has no date; it was not read.` });
+        } else if (hasData) {
           flags.push({
             code: "bad-date",
             sheet: sheet.name,
@@ -628,9 +652,13 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
           );
         } else if (t.kind === "ded" || t.kind === "agg") {
           const res = resolveInitials(text, entryStaff);
+          const nobody = res.resolved.length === 0 && isNobodyText(text, ctx.shiftTypes, entryInitials);
+          if (nobody) res.unknown = [];
           const staffIds = res.resolved.map((s) => s.id);
+          for (const id of staffIds) (named.get(id) ?? named.set(id, new Set()).get(id)!).add(c.col);
           if (res.unknown.length > 0) flags.push({ code: "unknown-initials", sheet: sheet.name, ...at, date: iso, message: `${res.unknown.join(", ")} in ${at.cell} on "${sheet.name}" ${res.unknown.length === 1 ? "is" : "are"} no one's initials.` });
-          const canon = [...staffIds].sort().join(",") + "|" + res.unknown.map((u) => u.toUpperCase()).sort().join(",");
+          // Blank (no information) and nobody ("X") are different copies (review #3691).
+          const canon = text.trim() === "" ? "blank" : nobody ? "nobody" : [...staffIds].sort().join(",") + "|" + res.unknown.map((u) => u.toUpperCase()).sort().join(",");
           const id = t.kind === "ded" ? t.shiftTypeId : t.aggId;
           const map = t.kind === "ded" ? out.dedCells : out.aggCells;
           const copies = t.kind === "ded" ? dedCopies : aggCopies;
@@ -652,7 +680,12 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
 
     // Staff with no column on this sheet: their cells say nothing here.
     const withCol = new Set(mapped.flatMap((c) => (c.target.kind === "staff" ? [c.target.staffId] : [])));
-    const missing = ctx.staff.filter((s) => s.expected !== false && !withCol.has(s.id)).map((s) => s.id);
+    const onlyInLists = ctx.staff.filter((s) => !withCol.has(s.id) && named.has(s.id)).map((s) => s.id).sort();
+    if (onlyInLists.length > 0) {
+      const cols = new Set(onlyInLists.flatMap((id) => [...named.get(id)!]));
+      out.staffOnlyInLists.push({ sheet: sheet.name, staffIds: onlyInLists, headers: columns.filter((c) => cols.has(c.col)).map((c) => c.header) });
+    }
+    const missing = ctx.staff.filter((s) => s.expected !== false && !withCol.has(s.id) && !named.has(s.id)).map((s) => s.id);
     if (missing.length > 0) {
       out.staffWithoutColumn.push({ sheet: sheet.name, staffIds: missing });
       flags.push({ code: "staff-no-column", sheet: sheet.name, message: `"${sheet.name}" has no column for ${missing.map(staffName).join(", ")}.` });

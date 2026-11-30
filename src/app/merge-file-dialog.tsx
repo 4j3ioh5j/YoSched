@@ -12,7 +12,7 @@ import { useEscape } from "@/lib/use-escape";
 import { browserExportEnv, startDownloads, type ExportOutcome } from "@/lib/save-export";
 import { bulkPick, placedValue, type ReviewPick } from "@/lib/merge-review";
 import type { DiffRow } from "@/lib/merge-file-diff";
-import { groupUnmatched, noColumnText, type NoColumn } from "@/lib/merge-dialog-text";
+import { groupUnmatched, listsOnlyText, noColumnText, type NoColumn, type OnlyInLists } from "@/lib/merge-dialog-text";
 
 type Warning = { kind: string; id: string; blocking: boolean; message: string };
 type Row = DiffRow & { pick: ReviewPick; version: string | null; locked: boolean; warnings: Warning[]; sent?: { exportId: string; exportedAt: string } | null };
@@ -22,6 +22,9 @@ type Review = {
   headers: { sheet: string; headerRow: number; headers: string[]; dateCols: number[] }[];
   flags: { code: string; message: string }[];
   staffWithoutColumn: NoColumn[];
+  /** Card #627 (older servers omit these). */
+  staffOnlyInLists?: OnlyInLists[];
+  columnChoices?: { counts: { id: string; label: string }[]; lists: { id: string; label: string }[] };
   sheets?: { name: string }[];
   unmatched: { sheet: string; col: number; header: string; reason: string }[];
   listColumnsCompared: boolean;
@@ -460,7 +463,7 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
             )}
             {(review.listDiffs?.length ?? 0) > 0 && (
               <details className="text-xs text-slate-400">
-                <summary className="cursor-pointer text-amber-300">{review.listDiffs!.length} list-column cell{review.listDiffs!.length === 1 ? "" : "s"} differ from YoSched (shown only; list columns are never merged)</summary>
+                <summary className="cursor-pointer text-amber-300">{review.listDiffs!.length} list-column cell{review.listDiffs!.length === 1 ? "" : "s"} differ from YoSched (shown only; list columns are never merged or written to the merged file)</summary>
                 <ul className="list-disc pl-5 mt-1 space-y-0.5">
                   {review.listDiffs!.map((d, i) => (
                     <li key={i}>{d.date}: the file has &quot;{d.text}&quot;
@@ -495,6 +498,8 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
                       <option value={JSON.stringify({ kind: "ignore" })}>Ignore this column</option>
                       {staff.map((s) => <option key={s.id} value={JSON.stringify({ kind: "staff", staffId: s.id })}>{s.initials}</option>)}
                       {shiftTypes.filter((s) => s.dedicatedColumn).map((s) => <option key={s.id} value={JSON.stringify({ kind: "ded", shiftTypeId: s.id })}>{s.code} column</option>)}
+                      {(review.columnChoices?.lists ?? []).map((c) => <option key={`agg-${c.id}`} value={JSON.stringify({ kind: "agg", aggId: c.id })}>{c.label} list column</option>)}
+                      {(review.columnChoices?.counts ?? []).map((c) => <option key={`count-${c.id}`} value={JSON.stringify({ kind: "count", countId: c.id })}>{c.label} count column</option>)}
                     </select>
                   </label>
                 ))}
@@ -510,6 +515,7 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
               </details>
             )}
             {review.staffWithoutColumn.length > 0 && <p className="text-xs text-slate-400">No column of their own in the file: {noColumnText(review.staffWithoutColumn, review.sheets?.length ?? 0, initials)}.</p>}
+            {(review.staffOnlyInLists?.length ?? 0) > 0 && <p className="text-xs text-slate-400">{listsOnlyText(review.staffOnlyInLists!, review.sheets?.length ?? 0, initials)}.</p>}
 
             <div className="flex flex-wrap items-center gap-2 text-sm text-slate-300">
               <span>{review.rows.length} difference{review.rows.length === 1 ? "" : "s"}</span>
@@ -568,7 +574,7 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
               </tbody>
             </table>
             {review.countDiffs.length > 0 && (
-              <p className="text-xs text-slate-400">{review.countDiffs.length} count{review.countDiffs.length === 1 ? "" : "s"} in the file differ from YoSched&apos;s; counts are worked out again from the schedule, never imported.</p>
+              <p className="text-xs text-slate-400">{review.countDiffs.length} count{review.countDiffs.length === 1 ? "" : "s"} in the file differ from YoSched&apos;s; counts are worked out again from the schedule, never imported or written to the merged file.</p>
             )}
             <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-800">
               <button type="button" className={`${BTN} bg-blue-600 text-white`}

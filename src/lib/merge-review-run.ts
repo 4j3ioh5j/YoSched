@@ -253,6 +253,9 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
     sheets: match.sheets.map((s) => ({ name: s.name, year: s.year, month: s.month, headerRow: s.headerRow, dateCol: s.dateCol, dayCol: s.dayCol })),
     flags: match.flags,
     staffWithoutColumn: match.staffWithoutColumn,
+    staffOnlyInLists: match.staffOnlyInLists,
+    // Card #627: the count and list columns an unmatched header can be matched to.
+    columnChoices: { counts: snap.countColumns.map((c) => ({ id: c.id, label: c.label })), lists: snap.aggColumns.map((c) => ({ id: c.id, label: c.label })) },
     unmatched,
     listColumnsCompared: true,
     // Card #624: false while a sheet waits for its date column: the window disables Apply and Download.
