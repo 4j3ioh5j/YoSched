@@ -102,6 +102,9 @@ export type MatchedSheet = {
   dateCol: number;
   dayCol: number | null;
   columns: MatchedColumn[];
+  /** Card #611 slice 6b-2a: every row (0-based) read as a date in the range, blank rows included,
+   *  so the merged file can be written into the same cells. */
+  dateRows: { row: number; iso: string }[];
 };
 
 export type MatchResult = {
@@ -162,7 +165,7 @@ function scalarText(v: RawScalar | undefined): string {
   return v.date;
 }
 
-function cellText(c: RawCell | undefined): string {
+export function cellText(c: RawCell | undefined): string {
   return isFormula(c) ? scalarText(c.result) : scalarText(c);
 }
 
@@ -516,7 +519,8 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
     }
     const win = month !== null && year !== null ? sheetWindow(year, month) : null;
 
-    out.sheets.push({ name: sheet.name, year, month, headerRow, dateCol, dayCol, columns });
+    const matched: MatchedSheet = { name: sheet.name, year, month, headerRow, dateCol, dayCol, columns, dateRows: [] };
+    out.sheets.push(matched);
     const mapped = columns.filter((c) => c.target && c.target.kind !== "ignore") as (MatchedColumn & { target: ColumnTarget })[];
 
     const seenHere = new Set<string>();
@@ -553,6 +557,7 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
       }
       seenHere.add(iso);
       seen.add(iso);
+      matched.dateRows.push({ row: r, iso });
       if (dayCol !== null) {
         const dayText = cellText(row[dayCol]).toUpperCase();
         if (dayText !== "" && dayText.slice(0, 3) !== DAYS3[dowOf(iso)]) {

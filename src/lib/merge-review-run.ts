@@ -12,7 +12,7 @@ import { getPayPeriods } from "./pay-periods-server";
 import { buildAutoScheduleInput, coveringRange, type PayPeriodLike } from "./build-auto-schedule-input";
 import { loadDayCaps } from "./day-cap-db";
 import { readScheduleFile, type RawSheet } from "./merge-file-read";
-import { findHeaders, matchScheduleFile, type ColumnTarget } from "./merge-file-match";
+import { findHeaders, matchScheduleFile, type ColumnTarget, type MatchResult } from "./merge-file-match";
 import { diffSchedule, type DiffRow } from "./merge-file-diff";
 import { parseLayout } from "./merge-layouts";
 import { defaultPick, matchSettingsFrom, readLimitsFrom, type MergeSettings } from "./merge-settings";
@@ -103,6 +103,8 @@ export type Computed =
     live: Map<string, LiveRow>;
     /** Cells where both sides already agree (the agreed value may move forward to them). */
     equal: { staffId: string; date: string; shiftTypeId: string | null }[];
+    /** The file as matched (slice 6b-2a writes the merged file into the same cells). */
+    match: MatchResult;
   };
 
 /** The review, from the read file and one snapshot. `defaults` false: only the posted picks
@@ -198,7 +200,7 @@ export function computeReview(a: ReviewArgs, sheets: readonly RawSheet[], fileHa
     }),
     countDiffs: diff.countDiffs,
   };
-  return { ok: true, review, rows: diff.rows, picks, warnings, live, equal: diff.equal.filter((e) => inRange(e.date)) };
+  return { ok: true, review, rows: diff.rows, picks, warnings, live, equal: diff.equal.filter((e) => inRange(e.date)), match };
 }
 
 export async function runReview(a: ReviewArgs): Promise<ReviewResult> {

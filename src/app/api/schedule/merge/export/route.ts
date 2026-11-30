@@ -10,7 +10,7 @@ async function handlePOST(req: NextRequest) {
   const f = await readMergeForm(req);
   if (!f.ok) return f.response;
   const v = f.value;
-  const r = await runExport({ fileName: v.fileName, bytes: v.bytes, range: v.range, settings: v.settings });
+  const r = await runExport({ fileName: v.fileName, bytes: v.bytes, range: v.range, settings: v.settings, fileId: v.fileId, columns: v.columns, dateCols: v.dateCols });
   if (!r.ok) return bad(r.error, r.status);
   return new Response(r.bytes as unknown as BodyInit, {
     status: 200,

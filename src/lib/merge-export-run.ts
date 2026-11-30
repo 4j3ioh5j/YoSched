@@ -1,6 +1,7 @@
 /**
- * Card #611 slice 6b-1: build the merged file for an upload, from YoSched as it is now, in
- * YoSched's own format: Excel for an Excel upload, CSV (in the upload's own CSV format) for a CSV.
+ * Card #611 slices 6b-1 and 6b-2a: build the merged file for an upload, from YoSched as it is now:
+ * in YoSched's own format (Excel for an Excel upload, CSV in the upload's own CSV format for a CSV),
+ * or, when Settings say "the original file's layout", written into the upload itself.
  * Read only: one repeatable-read snapshot; nothing is written, no agreed value moves, and nothing
  * here says the file was saved anywhere (that is for the user to confirm, slice 6b-2).
  */
@@ -11,12 +12,18 @@ import { loadExportInput } from "./export-input-db";
 import { buildYoSchedCsvRows, buildYoSchedXlsx, monthsTouched, printedSpan } from "./merge-export";
 import { encodeCsv } from "./merge-csv-write";
 import { wallClock } from "./time-zone";
+import { computeReview, loadMergeData } from "./merge-review-run";
+import { buildOriginal } from "./merge-original";
 
 const MB = 1024 * 1024;
 export const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 export const CSV_MIME = "text/csv";
 
-export type ExportArgs = { fileName: string; bytes: Uint8Array; range: { start: string; end: string }; settings: MergeSettings };
+export type ExportArgs = {
+  fileName: string; bytes: Uint8Array; range: { start: string; end: string }; settings: MergeSettings;
+  /** The review's own choices, so the original layout is written into the cells the user reviewed. */
+  fileId?: string | null; columns?: Record<string, unknown>; dateCols?: Record<string, number>;
+};
 export type ExportOut = { ok: true; bytes: Uint8Array; name: string; mime: string } | { ok: false; status: number; error: string };
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -27,12 +34,26 @@ export async function runExport(a: ExportArgs, now: Date = new Date()): Promise<
   const months = monthsTouched(a.range);
   const printed = printedSpan(months);
   const span = { start: printed.start < a.range.start ? printed.start : a.range.start, end: printed.end > a.range.end ? printed.end : a.range.end };
-  const input = await inReviewSnapshot((tx) => loadExportInput(tx, span));
+  const original = a.settings.outputFormat === "original";
+  const { input, data } = await inReviewSnapshot(async (tx) => ({
+    input: await loadExportInput(tx, span),
+    // The original layout needs the file matched exactly as the review matches it.
+    data: original ? await loadMergeData(tx, { range: a.range, fileId: a.fileId ?? null }, await tx.payPeriod.findMany({ orderBy: { startDate: "asc" } })) : null,
+  }));
   // One clock, in the Settings zone, for the file name (and, inside print, the footer and "past month").
   const w = wallClock(now, input.zone);
   const base = mergeFileName(a.settings.fileNamePattern, a.fileName, `${w.year}-${pad(w.month)}-${pad(w.day)}`);
   const limits = { maxSheets: a.settings.maxSheets, maxRows: a.settings.maxRows, maxCells: a.settings.maxCells, maxBytes: a.settings.maxUploadMb * 4 * MB };
 
+  if (original && data) {
+    const c = computeReview({ fileName: a.fileName, bytes: a.bytes, range: a.range, fileId: a.fileId ?? null, columns: a.columns, dateCols: a.dateCols, settings: a.settings }, read.sheets, "", data, { defaults: true });
+    if (!c.ok) return { ok: false, status: c.status, error: c.error };
+    const built = await buildOriginal({ bytes: a.bytes, read, match: c.match, input, range: a.range, settings: a.settings, now });
+    if (!built.ok) return { ok: false, status: 400, error: built.error };
+    if (built.bytes.length > limits.maxBytes) return { ok: false, status: 400, error: "The merged file would be too large to download." };
+    const ext = read.kind === "csv" ? "csv" : "xlsx";
+    return { ok: true, bytes: built.bytes, name: `${base}.${ext}`, mime: ext === "csv" ? CSV_MIME : XLSX_MIME };
+  }
   if (read.kind === "csv") {
     const rows = buildYoSchedCsvRows(input, a.range, now);
     if (rows.length > limits.maxRows || rows.length * (rows[0]?.length ?? 0) > limits.maxCells) {

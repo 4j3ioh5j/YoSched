@@ -248,6 +248,9 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
     form.set("rangeStart", range.start);
     form.set("rangeEnd", range.end);
     form.set("fileId", fileId);
+    // The review's own column and date-column choices: the file is written into the reviewed cells.
+    if (Object.keys(columns).length) form.set("columns", JSON.stringify(columns));
+    if (Object.keys(dateCols).length) form.set("dateCols", JSON.stringify(dateCols));
     setDownloading(true);
     setError(null);
     try {
@@ -525,8 +528,10 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
               {download?.retry.map((f) => <a key={f.url} href={f.url} download={f.name} className="text-xs text-sky-400 underline">{f.name}</a>)}
             </div>
             <p className="text-xs text-slate-500">
-              The merged file holds YoSched&apos;s values as they are when you download it{applied ? ", this merge included" : ""}: whole months in YoSched&apos;s Excel layout, or the chosen days for a CSV (in the CSV&apos;s own format).
-              {start?.outputFormat === "original" && " Writing into your file's own layout comes in a later update; for now the file uses YoSched's layout."}
+              The merged file holds YoSched&apos;s values as they are when you download it{applied ? ", this merge included" : ""}
+              {start?.outputFormat === "original"
+                ? ", written into your own file: only the matched cells change; everything else stays as it was (in a CSV, only quote marks may differ)."
+                : ": whole months in YoSched's Excel layout, or the chosen days for a CSV (in the CSV's own format)."}
               {" "}Downloading does not record that SharePoint was updated.
             </p>
             <p className="text-xs text-slate-500">{named

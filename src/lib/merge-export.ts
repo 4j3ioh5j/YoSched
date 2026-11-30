@@ -51,8 +51,9 @@ export async function buildYoSchedXlsx(input: ExportScheduleInput, months: reado
   return { ok: true, bytes };
 }
 
-/** One header plus one row per date of the range, over every month's columns. */
-export function buildYoSchedCsvRows(input: ExportScheduleInput, range: { start: string; end: string }, now: Date): string[][] {
+/** What print shows on each date of the range, by column key (a person by `staff:<initials>`,
+ *  a special column by its own key), over every month's columns in first-seen order. */
+export function printedTextsByDate(input: ExportScheduleInput, range: { start: string; end: string }, now: Date) {
   const keys: string[] = [];
   const labels = new Map<string, string>();
   const byDate = new Map<string, Map<string, string>>();
@@ -72,6 +73,12 @@ export function buildYoSchedCsvRows(input: ExportScheduleInput, range: { start: 
       dayText.set(r.iso, r.dayText ?? DAY_NAMES[r.dow]);
     }
   }
+  return { keys, labels, byDate, dayText };
+}
+
+/** One header plus one row per date of the range, over every month's columns. */
+export function buildYoSchedCsvRows(input: ExportScheduleInput, range: { start: string; end: string }, now: Date): string[][] {
+  const { keys, labels, byDate, dayText } = printedTextsByDate(input, range, now);
   const out: string[][] = [[XLSX_DATE_HEADER, XLSX_DAY_HEADER, ...keys.map((k) => labels.get(k)!)]];
   for (const iso of [...byDate.keys()].sort()) {
     const vals = byDate.get(iso)!;
