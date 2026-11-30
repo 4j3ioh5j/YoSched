@@ -70,7 +70,9 @@ const WORKSHEET = /^xl\/worksheets\/[^/]+\.xml$/i;
 const SHEET_TAG = /<(?:[A-Za-z_][\w.-]*:)?(row|c|mergeCell)(?=[\s/>])((?:[^<>"']|"[^"]*"|'[^']*')*)>/g;
 // Whether a "<" starts a tag that is complete in this text.
 const WHOLE_TAG = /<(?:[^<>"']|"[^"]*"|'[^']*')*>/y;
-const ATTR = /([A-Za-z_][\w.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+// One attribute at a time from the start of the tag: the whole name (any letters, a prefix
+// included) up to "=", then a quoted value. Never a name's tail ("é:r" is not "r").
+const ATTR = /\s+([^\s=<>"'/]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/y;
 const MAX_TAG = 16384; // an open tag longer than this is not a worksheet we can read
 
 const XML_ENTITIES: Record<string, string> = { lt: "<", gt: ">", amp: "&", quot: '"', apos: "'" };
@@ -86,7 +88,8 @@ function decodeXml(v: string): string {
 
 /** One unprefixed attribute of an open tag, decoded, or undefined. */
 function attr(tag: string, name: string): string | undefined {
-  for (const m of tag.matchAll(ATTR)) if (m[1] === name) return decodeXml(m[2] ?? m[3]).trim();
+  ATTR.lastIndex = 0;
+  for (let m = ATTR.exec(tag); m; m = ATTR.exec(tag)) if (m[1] === name) return decodeXml(m[2] ?? m[3]).trim();
   return undefined;
 }
 

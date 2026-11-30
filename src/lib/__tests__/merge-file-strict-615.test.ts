@@ -169,6 +169,15 @@ describe("the preflight reads attributes the way an XML parser does", () => {
     expect(scanZip(sheetZip(`<row r="1"><c s="a>b" r="ZZ1"/></row>`), cap)).toMatchObject({ ok: false, code: "too-many-cells" });
   });
 
+  // Review round 4 (#3551): a prefixed attribute ending in "r" is not the cell reference.
+  it("an attribute name is read whole, never by its last letters", () => {
+    for (const c of [`<c é:r="A1" r="ZZ1"/>`, `<c x:r="A1" r="ZZ1"/>`, `<c xr="A1" r="ZZ1"/>`, `<c é:r='A1' r = 'ZZ1'/>`]) {
+      expect(scanZip(sheetZip(`<row r="1">${c}</row>`), cap), c).toMatchObject({ ok: false, code: "too-many-cells" });
+    }
+    expect(scanZip(sheetZip(`<row x:r="9000" r="1"><c r="A1"/></row>`), { ...limits(), maxRows: 100 })).toEqual({ ok: true });
+    expect(scanZip(sheetZip(`<row r="1"><c r="A1"/></row></sheetData><mergeCells><mergeCell é:ref="A1:A2" ref="A1:Z50"/></mergeCells><sheetData>`), cap)).toMatchObject({ ok: false, code: "too-many-cells" });
+  });
+
   it("tags split across inflated chunks are still counted whole", () => {
     // Small slices (256 bytes) of a stored entry: many tags straddle a chunk boundary.
     let body = "";
