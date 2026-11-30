@@ -18,7 +18,9 @@ const days = (start: string, end: string) => {
 export function serverCheckFns(auto: AutoScheduleInput): Pick<SoftCheckInput, "cellCheck" | "dayCheck" | "hoursCheck" | "periodOf"> {
   type CStaff = Parameters<typeof checkCellWarnings>[0]["staff"];
   type CShift = Parameters<typeof checkCellWarnings>[0]["shiftTypeMap"] extends Map<string, infer S> ? S : never;
-  const staff = auto.staff as unknown as CStaff[];
+  // The auto-schedule input writes "no FTE %" as 0 (build-auto-schedule-input.ts). The grid's
+  // checks expect null there, so a fixed-hour person is held to their fixed hours, not to zero.
+  const staff = auto.staff.map((p) => ({ ...p, ftePercentage: p.ftePercentage === 0 ? null : p.ftePercentage })) as unknown as CStaff[];
   const staffById = new Map(staff.map((s) => [s.id, s] as const));
   const shiftTypeMap = new Map(auto.shiftTypes.map((s) => [s.id, s as unknown as CShift] as const));
   const holidaySet = new Set(auto.holidays.map((h) => h.date));
