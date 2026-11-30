@@ -97,10 +97,20 @@ describe("diffSchedule: blank file cells are never imported", () => {
     }
   });
 
-  it("blank on both sides is nothing", () => {
+  it("blank on both sides gives no row and is agreed empty", () => {
     const r = run({ staff: { [`a|${D}`]: blank() } });
     expect(r.rows).toEqual([]);
-    expect(r.equal).toEqual([]);
+    expect(r.equal).toEqual([{ staffId: "a", date: D, shiftTypeId: null }]);
+  });
+
+  // Review #3556: an agreed-empty cell must move the baseline, or a later file edit looks like YoSched's.
+  it("two runs: OR agreed, then both sides emptied, then the file adds OR again: file-only", () => {
+    const baseline: Record<string, string | null> = { [`a|${D}`]: "or" };
+    const first = run({ staff: { [`a|${D}`]: blank() }, baseline });
+    for (const e of first.equal) baseline[`${e.staffId}|${e.date}`] = e.shiftTypeId;
+    expect(baseline[`a|${D}`]).toBeNull();
+    const second = run({ staff: { [`a|${D}`]: code("or") }, baseline });
+    expect(brief(second.rows)).toEqual([["a", D, "file-only", null, shift("or")]]);
   });
 
   it("unreadable cells are skipped: an unknown code, and copies of one date that differ", () => {
@@ -262,7 +272,9 @@ describe("diffSchedule: our own export, read back", () => {
     expect(d.countDiffs).toEqual([]);
     expect(d.listDiffs).toEqual([]);
     // Every shift the file shows is agreed; B (no column: no January work) is not mentioned.
-    expect(d.equal.map((e) => `${e.staffId} ${e.date} ${e.shiftTypeId}`)).toEqual([
+    expect(d.equal.some((e) => e.staffId === "b")).toBe(false);
+    expect(d.equal.find((e) => e.staffId === "a" && e.date === "2026-01-10")).toEqual({ staffId: "a", date: "2026-01-10", shiftTypeId: null });
+    expect(d.equal.filter((e) => e.shiftTypeId !== null).map((e) => `${e.staffId} ${e.date} ${e.shiftTypeId}`)).toEqual([
       "a 2026-01-01 hol",
       "a 2026-01-02 orl",
       "c 2026-01-02 or",

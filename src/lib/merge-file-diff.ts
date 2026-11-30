@@ -62,8 +62,9 @@ export type DiffInput = {
 
 export type DiffResult = {
   rows: DiffRow[];
-  /** Cells where both sides hold the same shift (the baseline may move forward to these). */
-  equal: { staffId: string; date: string; shiftTypeId: string }[];
+  /** Cells where both sides agree (the baseline moves forward to these): the same shift, or
+   *  null when both are empty (a blank file cell where YoSched has nothing). Nothing is imported. */
+  equal: { staffId: string; date: string; shiftTypeId: string | null }[];
   listDiffs: ListDiff[];
   countDiffs: CountDiff[];
 };
@@ -151,8 +152,12 @@ export function diffSchedule(input: DiffInput): DiffResult {
     }
 
     if (options.length === 0) {
-      // A blank cell of their own (and nothing elsewhere): never imported.
-      if (c.own?.kind === "blank" && y !== null) rows.push({ staffId, date, class: "file-blank", yosched: y, file: null, baseline: b, from: [], at });
+      // A blank cell of their own (and nothing elsewhere): never imported. Empty on both sides
+      // is agreed empty, so a later change on either side is classed against it.
+      if (c.own?.kind === "blank") {
+        if (y !== null) rows.push({ staffId, date, class: "file-blank", yosched: y, file: null, baseline: b, from: [], at });
+        else equal.push({ staffId, date, shiftTypeId: null });
+      }
       continue;
     }
     if (options.length > 1) {
@@ -162,7 +167,7 @@ export function diffSchedule(input: DiffInput): DiffResult {
     const file = options[0];
     const f = file.kind === "shift" ? file.shiftTypeId : null;
     if (f === y) {
-      if (f !== null) equal.push({ staffId, date, shiftTypeId: f });
+      equal.push({ staffId, date, shiftTypeId: f });
       continue;
     }
     const cls: DiffClass = b === undefined ? "first-sync" : y === b ? "file-only" : f === b ? "yosched-only" : "conflict";
