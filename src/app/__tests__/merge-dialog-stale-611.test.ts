@@ -32,7 +32,10 @@ describe("the merge dialog after Apply", () => {
     const a = body("async function apply(", "\n  }\n");
     expect(a).toMatch(/dlSeq\.current\+\+;\s*dlAbort\.current\?\.abort\(\);\s*dlOutcome\.current\?\.release\(\);\s*dlOutcome\.current = null;\s*setDownload\(null\);/);
   });
-  it("closing after Apply reloads the schedule", () => {
-    expect(body("const close = ", ";\n")).toMatch(/if \(applied\) \{ window\.location\.reload\(\); return; \}/);
+  it("closing after Apply reloads the schedule, even after the dates or file changed since (#3640)", () => {
+    expect(body("const close = ", ";\n")).toMatch(/if \(scheduleChanged\.current\) \{ window\.location\.reload\(\); return; \}/);
+    expect(body("if (r.ok) {", "return;")).toMatch(/scheduleChanged\.current = true;/);
+    // invalidate() (a date, file or mapping change) must never clear it.
+    expect(body("const invalidate = useCallback", "}, [])")).not.toMatch(/scheduleChanged/);
   });
 });

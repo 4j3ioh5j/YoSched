@@ -73,6 +73,8 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
   // Card #611 slice 6b-1: the merged file. Its own sequence and abort, so a late reply from an
   // older request never starts a download; its links are freed on replacement and on close.
   const [applied, setApplied] = useState(false);
+  // Set once any Apply (or Undo) changed the schedule; never cleared, so closing always reloads.
+  const scheduleChanged = useRef(false);
   const [downloading, setDownloading] = useState(false);
   const [download, setDownload] = useState<ExportOutcome | null>(null);
   const dlSeq = useRef(0);
@@ -85,7 +87,7 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
   useEffect(() => () => { mounted.current = false; abort.current?.abort(); }, []);
 
   // After an Apply the grid on the page is out of date: closing reloads it.
-  const close = () => { abort.current?.abort(); if (applied) { window.location.reload(); return; } onClose(); };
+  const close = () => { abort.current?.abort(); if (scheduleChanged.current) { window.location.reload(); return; } onClose(); };
   useEscape(close);
 
   useEffect(() => {
@@ -217,6 +219,7 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
       if (r.ok) {
         // No reload yet: the merged file can be downloaded first (the file and review stay here).
         setApplied(true);
+        scheduleChanged.current = true;
         setApplyNote("Applied. Download the merged file now if you want it, then reload the schedule to see the changes.");
         return;
       }
