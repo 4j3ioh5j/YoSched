@@ -269,7 +269,7 @@ function FilesBlock({ files, layouts, off, write, setFiles }: {
               <button type="button" className={BTN_DANGER} disabled={off} onClick={() => {
                 if (!window.confirm(`Forget "${f.name}"? Its ${f.agreedCount} agreed values are deleted, so its next merge asks about every difference. Its merge history stays.`)) return;
                 void write(
-                  () => call(`/api/settings/file-merge/files/${encodeURIComponent(f.id)}`, "DELETE"),
+                  () => call(`/api/settings/file-merge/files/${encodeURIComponent(f.id)}`, "DELETE", { updatedAtAtLoad: f.updatedAt }),
                   () => setFiles((all) => all.filter((x) => x.id !== f.id)),
                 );
               }}>Forget</button>
@@ -306,7 +306,7 @@ function LayoutsBlock({ layouts, off, write, setLayouts, setFiles }: {
             <button type="button" className={BTN_DANGER} disabled={off} onClick={() => {
               if (!window.confirm(`Delete the layout "${l.name}"? Files that use it keep their agreed values.`)) return;
               void write(
-                () => call(`/api/settings/file-merge/layouts/${encodeURIComponent(l.id)}`, "DELETE"),
+                () => call(`/api/settings/file-merge/layouts/${encodeURIComponent(l.id)}`, "DELETE", { updatedAtAtLoad: l.updatedAt }),
                 () => {
                   setLayouts((all) => all.filter((x) => x.id !== l.id));
                   setFiles((all) => all.map((f) => (f.layoutId === l.id ? { ...f, layoutId: null } : f)));

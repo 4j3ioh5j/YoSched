@@ -223,10 +223,17 @@ describe("/api/settings/file-merge/layouts", () => {
   it("deleting a layout leaves the files that used it, without a layout", async () => {
     const l = (await json(await layoutsRoute.POST(req(layoutBody)))).layout as Row;
     await filesRoute.POST(req({ name: "Shared MD schedule", layoutId: l.id }));
-    const r = await layoutRoute.DELETE(req(), ctx(l.id as string));
+    const r = await layoutRoute.DELETE(req({ updatedAtAtLoad: l.updatedAt }), ctx(l.id as string));
     expect(r.status).toBe(200);
     expect(db.t.merge_layouts).toHaveLength(0);
     expect(db.t.merge_files[0].layoutId).toBeNull();
+  });
+  it("deleting from a page loaded before an edit is refused (409); a delete must name its version", async () => {
+    const l = (await json(await layoutsRoute.POST(req(layoutBody)))).layout as Row;
+    await layoutRoute.PUT(req({ ...layoutBody, name: "MD v2", updatedAtAtLoad: l.updatedAt }), ctx(l.id as string));
+    expect((await layoutRoute.DELETE(req({ updatedAtAtLoad: l.updatedAt }), ctx(l.id as string))).status).toBe(409);
+    expect((await layoutRoute.DELETE(req(), ctx(l.id as string))).status).toBe(400);
+    expect(db.t.merge_layouts).toHaveLength(1);
   });
   it("every change needs settings:edit", async () => {
     db.perms = ["settings:view"];
@@ -269,9 +276,24 @@ describe("/api/settings/file-merge/files", () => {
   it("forgetting a file deletes its agreed values with it", async () => {
     const f = (await json(await filesRoute.POST(req({ name: "F", layoutId: null })))).file as Row;
     db.t.merge_baselines = [{ id: "b1", fileId: f.id, staffId: "s1", date: new Date(0), value: "d" }, { id: "b2", fileId: "other", staffId: "s1", date: new Date(0), value: "d" }];
-    expect((await fileRoute.DELETE(req(), ctx(f.id as string))).status).toBe(200);
+    expect((await fileRoute.DELETE(req({ updatedAtAtLoad: f.updatedAt }), ctx(f.id as string))).status).toBe(200);
     expect(db.t.merge_files).toHaveLength(0);
     expect(db.t.merge_baselines.map((b) => b.id)).toEqual(["b2"]);
+  });
+  it("forgetting from a page loaded before a rename is refused (409); the file and its values stay", async () => {
+    const f = (await json(await filesRoute.POST(req({ name: "F", layoutId: null })))).file as Row;
+    await fileRoute.PUT(req({ name: "G", layoutId: null, updatedAtAtLoad: f.updatedAt }), ctx(f.id as string));
+    db.t.merge_baselines = [{ id: "b1", fileId: f.id, staffId: "s1", date: new Date(0), value: "d" }];
+    expect((await fileRoute.DELETE(req({ updatedAtAtLoad: f.updatedAt }), ctx(f.id as string))).status).toBe(409);
+    expect(db.t.merge_files).toHaveLength(1);
+    expect(db.t.merge_baselines).toHaveLength(1);
+  });
+  it("a delete must name the version it loaded (400); one already gone is fine", async () => {
+    const f = (await json(await filesRoute.POST(req({ name: "F", layoutId: null })))).file as Row;
+    expect((await fileRoute.DELETE(req(), ctx(f.id as string))).status).toBe(400);
+    expect((await fileRoute.DELETE(req({ updatedAtAtLoad: null }), ctx(f.id as string))).status).toBe(400);
+    expect(db.t.merge_files).toHaveLength(1);
+    expect((await fileRoute.DELETE(req({ updatedAtAtLoad: f.updatedAt }), ctx("gone"))).status).toBe(200);
   });
   it("every change needs settings:edit", async () => {
     db.perms = ["settings:view"];

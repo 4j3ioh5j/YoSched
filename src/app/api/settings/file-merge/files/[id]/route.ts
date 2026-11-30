@@ -42,11 +42,16 @@ async function handlePUT(req: NextRequest, { params }: Ctx) {
   return NextResponse.json({ file: fileOut(row) });
 }
 
-async function handleDELETE(_req: NextRequest, { params }: Ctx) {
+async function handleDELETE(req: NextRequest, { params }: Ctx) {
   const { error } = await getSession("settings:edit");
   if (error) return error;
   const { id } = await params;
-  await prisma.mergeFile.deleteMany({ where: { id } });
+  // A delete names the version the page loaded, like an edit: a page loaded before someone
+  // else's change must not delete what it never saw.
+  const atLoad = parseStamp((await readBody(req))?.updatedAtAtLoad);
+  if (!atLoad.ok || atLoad.value === null) return bad("Reload the page and try again (the page did not say which version it loaded).");
+  const { count } = await prisma.mergeFile.deleteMany({ where: { id, updatedAt: atLoad.value } });
+  if (count === 0 && (await prisma.mergeFile.findUnique({ where: { id }, select: { id: true } }))) return stale("this file");
   return NextResponse.json({ ok: true });
 }
 
