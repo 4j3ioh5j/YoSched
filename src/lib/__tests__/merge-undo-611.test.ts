@@ -1,0 +1,86 @@
+import { describe, it, expect, beforeEach, vi } from "vitest";
+
+// Card #611 slice 5: Undo a merge. Every day of the affected months is locked first; the run can
+// be undone once; a cell goes back only when it is EXACTLY as the merge left it (shift, lock,
+// provenance, notes, who and when): a notes-only edit, or an edit away and back, leaves it alone.
+
+type Row = Record<string, unknown>;
+const h = vi.hoisted(() => ({ log: [] as string[], run: null as Row | null, cells: [] as Row[], current: new Map<string, Row>() }));
+
+vi.mock("../versions-db", () => ({ saveBackupVersions: async (_t: unknown, months: { year: number; month: number }[]) => { h.log.push(`backup:${months.map((m) => `${m.year}-${m.month}`).join(",")}`); } }));
+vi.mock("../day-cap-db", async (orig) => ({
+  ...(await orig<typeof import("../day-cap-db")>()),
+  lockDayCaps: async (_t: unknown, dates: string[]) => { h.log.push(`lock:${dates[0]}..${dates[dates.length - 1]}`); },
+}));
+vi.mock("../prisma", () => {
+  const key = (s: string, d: Date) => `${s}|${d.toISOString().slice(0, 10)}`;
+  const tx = {
+    mergeRun: {
+      findUnique: async () => (h.run ? { ...h.run, cells: h.cells } : null),
+      updateMany: async (a: { where: Row; data: Row }) => {
+        if (!h.run || h.run.undoState !== a.where.undoState) return { count: 0 };
+        h.log.push(`run:${a.data.undoState}`);
+        Object.assign(h.run, a.data);
+        return { count: 1 };
+      },
+    },
+    assignment: {
+      findMany: async () => [...h.current.values()],
+      deleteMany: async (a: { where: { staffId: string; date: Date; isLocked: boolean } }) => { h.log.push(`delete:${a.where.staffId}`); h.current.delete(key(a.where.staffId, a.where.date)); return { count: 1 }; },
+      upsert: async (a: { where: { staffId_date: { staffId: string; date: Date } }; update: Row; create: Row }) => { h.log.push(`restore:${a.where.staffId_date.staffId}`); return {}; },
+    },
+  };
+  return { prisma: { ...tx, $transaction: async (fn: (t: unknown) => Promise<unknown>) => fn(tx) } };
+});
+
+import { undoMerge } from "../merge-undo";
+
+const D = new Date("2026-12-05T00:00:00Z");
+const after = { shiftTypeId: "or", isLocked: false, source: "imported", autoMonth: null, autoShiftTypeId: null, notes: null, updatedBy: "u1", updatedAt: new Date(9).toISOString() };
+const before = { shiftTypeId: "call", isLocked: false, source: "manual", autoMonth: null, autoShiftTypeId: null, notes: "keep", updatedBy: "u0", updatedAt: new Date(5).toISOString() };
+const liveAs = (staffId: string, s: typeof after, over: Row = {}) => ({ staffId, date: D, ...s, updatedAt: new Date(s.updatedAt), ...over });
+
+beforeEach(() => {
+  h.log = [];
+  h.run = { id: "run1", undoState: "none" };
+  h.cells = [
+    // JSON from the database: keys in another order than the code writes them.
+    { staffId: "a", date: D, before, after: Object.fromEntries(Object.entries(after).reverse()) },
+    { staffId: "b", date: D, before: null, after },
+  ];
+  h.current = new Map([["a|2026-12-05", liveAs("a", after)], ["b|2026-12-05", liveAs("b", after)]]);
+});
+
+describe("undoMerge", () => {
+  it("every cell as the merge left it → all go back; locks, then the run, then the backup, then writes", async () => {
+    const r = await undoMerge("run1", { id: "u2" });
+    expect(r).toMatchObject({ ok: true, state: "full", leftAlone: [] });
+    expect(h.log).toEqual(["lock:2026-12-01..2026-12-31", "run:full", "backup:2026-11", "restore:a", "delete:b"]);
+  });
+  it("a notes-only edit since the merge → that cell is left alone and listed", async () => {
+    h.current.set("a|2026-12-05", liveAs("a", after, { notes: "added later" }));
+    const r = await undoMerge("run1", { id: "u2" });
+    expect(r).toMatchObject({ ok: true, state: "partial", leftAlone: [{ staffId: "a", date: "2026-12-05" }] });
+    expect(h.log).not.toContain("restore:a");
+    expect(h.log).toContain("delete:b");
+  });
+  it("an edit away and back (same shift, a newer time) → left alone", async () => {
+    h.current.set("a|2026-12-05", liveAs("a", after, { updatedAt: new Date(20) }));
+    const r = await undoMerge("run1", { id: "u2" });
+    expect(r).toMatchObject({ state: "partial", leftAlone: [{ staffId: "a" }] });
+  });
+  it("a cell deleted or locked since → left alone", async () => {
+    h.current.delete("a|2026-12-05");
+    h.current.set("b|2026-12-05", liveAs("b", after, { isLocked: true }));
+    const r = await undoMerge("run1", { id: "u2" });
+    expect(r).toMatchObject({ state: "partial" });
+    expect((r as { leftAlone: unknown[] }).leftAlone).toHaveLength(2);
+    expect(h.log.filter((l) => l.startsWith("restore") || l.startsWith("delete"))).toEqual([]);
+  });
+  it("a second Undo → 409; an unknown run → 404", async () => {
+    await undoMerge("run1", { id: "u2" });
+    expect(await undoMerge("run1", { id: "u2" })).toMatchObject({ ok: false, status: 409 });
+    h.run = null;
+    expect(await undoMerge("nope", { id: "u2" })).toMatchObject({ ok: false, status: 404 });
+  });
+});

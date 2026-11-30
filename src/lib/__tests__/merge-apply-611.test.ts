@@ -1,0 +1,146 @@
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { MERGE_SETTINGS_DEFAULTS } from "../merge-settings";
+import type { DiffRow } from "../merge-file-diff";
+
+// Card #611 slice 5: applying a merge. Locks first, then a fresh comparison; every pick must
+// still be there, carry the version shown and place the value shown; blocking or unseen warnings
+// refuse; a backup version comes before the writes; the run records full before/after; a retry
+// with the same key returns the same run.
+
+type Row = Record<string, unknown>;
+const h = vi.hoisted(() => ({
+  log: [] as string[],
+  rows: [] as unknown[],
+  live: new Map<string, unknown>(),
+  warnings: new Map<string, unknown[]>(),
+  file: null as unknown,
+  runs: [] as Row[],
+  runCells: [] as Row[],
+  assignments: [] as Row[],
+}));
+
+vi.mock("../merge-file-read", async (orig) => ({ ...(await orig<typeof import("../merge-file-read")>()), readScheduleFile: async () => ({ ok: true, sheets: [] }) }));
+vi.mock("../pay-periods-server", () => ({ getPayPeriods: async () => { h.log.push("payPeriods"); return []; } }));
+vi.mock("../versions-db", () => ({ saveBackupVersions: async (_tx: unknown, months: { year: number; month: number }[]) => { h.log.push(`backup:${months.map((m) => `${m.year}-${m.month}`).join(",")}`); } }));
+vi.mock("../day-cap-db", async (orig) => ({
+  ...(await orig<typeof import("../day-cap-db")>()),
+  lockDayCaps: async (_tx: unknown, dates: string[]) => { h.log.push(`lock:${dates[0]}..${dates[dates.length - 1]}:${dates.length}`); },
+}));
+vi.mock("../merge-review-run", async (orig) => ({
+  ...(await orig<typeof import("../merge-review-run")>()),
+  loadMergeData: async () => { h.log.push("read"); return { file: h.file }; },
+  computeReview: () => ({ ok: true, review: {}, rows: h.rows, picks: new Map(), warnings: h.warnings, live: h.live }),
+}));
+vi.mock("../prisma", () => {
+  const tx = {
+    mergeRun: {
+      findUnique: async (a: { where: { applyKey: string } }) => {
+        const r = h.runs.find((x) => x.applyKey === a.where.applyKey);
+        return r ? { id: r.id, cells: h.runCells.filter((c) => c.runId === r.id) } : null;
+      },
+      create: async (a: { data: Row }) => { h.log.push("run"); const r = { id: `run${h.runs.length + 1}`, ...a.data }; h.runs.push(r); return { id: r.id }; },
+      deleteMany: async () => { h.log.push("prune"); return { count: 0 }; },
+    },
+    mergeRunCell: { createMany: async (a: { data: Row[] }) => { h.log.push("cells"); h.runCells.push(...a.data); return { count: a.data.length }; } },
+    mergeFile: { create: async (a: { data: Row }) => { h.log.push(`file:${a.data.name}`); return { id: "newfile" }; } },
+    assignment: {
+      upsert: async (a: { where: { staffId_date: { staffId: string; date: Date } }; update: Row; create: Row }) => {
+        h.log.push(`upsert:${a.where.staffId_date.staffId}`);
+        const row = { id: "x", ...a.create, ...a.update, isLocked: false, autoMonth: null, autoShiftTypeId: a.update.autoShiftTypeId ?? null, notes: null, updatedAt: new Date(9) };
+        h.assignments.push(row);
+        return row;
+      },
+      deleteMany: async (a: { where: Row }) => { h.log.push(`delete:${a.where.staffId}:locked=${a.where.isLocked}`); return { count: 1 }; },
+    },
+  };
+  return { prisma: { ...tx, $transaction: async (fn: (t: unknown) => Promise<unknown>) => fn(tx) } };
+});
+
+import { applyMerge, monthDays, type ApplyArgs } from "../merge-apply";
+
+const row = (staffId: string, date: string, over: Partial<DiffRow> = {}): DiffRow => ({ staffId, date, class: "file-only", yosched: null, file: { kind: "shift", shiftTypeId: "or" }, baseline: null, from: "staff", at: [], ...over } as DiffRow);
+const liveCell = (shiftTypeId: string, updatedAt: number, over: Row = {}) => ({ id: "c", staffId: "a", date: new Date("2026-12-05T00:00:00Z"), shiftTypeId, isLocked: false, source: "manual", autoMonth: null, autoShiftTypeId: null, notes: "keep", updatedBy: "u0", updatedAt: new Date(updatedAt), ...over });
+const args = (over: Partial<ApplyArgs> = {}): ApplyArgs => ({
+  fileName: "MD.xlsx", bytes: new Uint8Array([1]), range: { start: "2026-12-01", end: "2026-12-31" }, fileId: null, settings: MERGE_SETTINGS_DEFAULTS,
+  picks: { "a|2026-12-05": "file" }, versions: { "a|2026-12-05": null }, expect: { "a|2026-12-05": "or" }, seenWarnings: [],
+  applyKey: "k1", newFileName: null, user: { id: "u1", name: "The owner" }, ...over,
+});
+
+beforeEach(() => {
+  h.log = []; h.rows = [row("a", "2026-12-05")]; h.live = new Map(); h.warnings = new Map(); h.file = null;
+  h.runs = []; h.runCells = []; h.assignments = [];
+});
+
+describe("monthDays", () => {
+  it("covers every day of every month the span touches", () => {
+    const m = monthDays("2026-11-30", "2027-01-01");
+    expect(m.months).toEqual([{ year: 2026, month: 10 }, { year: 2026, month: 11 }, { year: 2027, month: 0 }]);
+    expect(m.dates[0]).toBe("2026-11-01");
+    expect(m.dates[m.dates.length - 1]).toBe("2027-01-31");
+    expect(m.dates).toHaveLength(30 + 31 + 31);
+  });
+});
+
+describe("applyMerge", () => {
+  it("locks whole months first, then reads, then backs up, then writes, then records the run", async () => {
+    const r = await applyMerge(args());
+    expect(r).toMatchObject({ ok: true, replay: false });
+    expect(h.log).toEqual(["payPeriods", "lock:2026-11-01..2027-01-31:92", "read", "backup:2026-11", "upsert:a", "run", "cells", "prune"]);
+    expect(h.assignments[0]).toMatchObject({ shiftTypeId: "or", source: "imported", updatedBy: "u1" });
+  });
+  it("records the full cell before and after (notes and provenance included)", async () => {
+    h.live = new Map([["a|2026-12-05", liveCell("call", 5, { source: "auto" })]]);
+    h.rows = [row("a", "2026-12-05", { yosched: "call", class: "conflict" })];
+    await applyMerge(args({ versions: { "a|2026-12-05": new Date(5).toISOString() } }));
+    expect(h.runCells[0].before).toMatchObject({ shiftTypeId: "call", source: "auto", notes: "keep", updatedBy: "u0", updatedAt: new Date(5).toISOString() });
+    expect(h.runCells[0].after).toMatchObject({ shiftTypeId: "or", source: "imported", updatedAt: new Date(9).toISOString() });
+    expect(h.assignments[0].autoShiftTypeId).toBe("call"); // the auto baseline is kept, as every writer does
+  });
+  it("a cell changed since the review → 409, nothing written", async () => {
+    h.live = new Map([["a|2026-12-05", liveCell("call", 7)]]);
+    const r = await applyMerge(args({ versions: { "a|2026-12-05": new Date(5).toISOString() } }));
+    expect(r).toMatchObject({ ok: false, status: 409, stale: ["a|2026-12-05"] });
+    expect(h.log).not.toContain("backup:2026-11");
+    expect(h.log.some((l) => l.startsWith("upsert") || l.startsWith("delete"))).toBe(false);
+  });
+  it("a pick with no version shown → 400 (never treated as 'no cell')", async () => {
+    const r = await applyMerge(args({ versions: {} }));
+    expect(r).toMatchObject({ ok: false, status: 400 });
+  });
+  it("a pick whose row is gone, or whose value changed, → 409 review again", async () => {
+    h.rows = [];
+    expect(await applyMerge(args())).toMatchObject({ ok: false, status: 409, vanished: ["a|2026-12-05"] });
+    h.rows = [row("a", "2026-12-05", { file: { kind: "shift", shiftTypeId: "call" } })];
+    expect(await applyMerge(args())).toMatchObject({ ok: false, status: 409, vanished: ["a|2026-12-05"] });
+  });
+  it("only the posted picks apply; nothing picked → 400", async () => {
+    expect(await applyMerge(args({ picks: {} }))).toMatchObject({ ok: false, status: 400 });
+    expect(await applyMerge(args({ picks: { "a|2026-12-05": "yosched" } }))).toMatchObject({ ok: false, status: 400 });
+  });
+  it("a blocking warning refuses; a warning the page did not show refuses", async () => {
+    h.warnings = new Map([["a|2026-12-05", [{ kind: "locked", id: "locked|a|x", blocking: true, message: "AA is locked." }]]]);
+    expect(await applyMerge(args())).toMatchObject({ ok: false, status: 409 });
+    h.warnings = new Map([["a|2026-12-05", [{ kind: "staffing", id: "staffing|2026-12-05|short", blocking: false, message: "short" }]]]);
+    expect(await applyMerge(args())).toMatchObject({ ok: false, status: 409, unseen: ["staffing|2026-12-05|short"] });
+    expect(await applyMerge(args({ seenWarnings: ["staffing|2026-12-05|short"] }))).toMatchObject({ ok: true });
+  });
+  it("a removal deletes only an unlocked cell", async () => {
+    h.live = new Map([["a|2026-12-05", liveCell("call", 5)]]);
+    h.rows = [row("a", "2026-12-05", { yosched: "call", file: { kind: "none" }, class: "conflict" })];
+    await applyMerge(args({ versions: { "a|2026-12-05": new Date(5).toISOString() }, expect: { "a|2026-12-05": null } }));
+    expect(h.log).toContain("delete:a:locked=false");
+    expect(h.runCells[0].after).toBeUndefined();
+  });
+  it("a retry with the same key returns the same run and merges nothing twice", async () => {
+    const first = await applyMerge(args());
+    h.log = [];
+    const again = await applyMerge(args());
+    expect(again).toMatchObject({ ok: true, replay: true, runId: (first as { runId: string }).runId });
+    expect(h.log.filter((l) => l.startsWith("upsert"))).toEqual([]);
+  });
+  it("a new file name creates the file identity in the same transaction", async () => {
+    await applyMerge(args({ newFileName: "Shared MD schedule" }));
+    expect(h.log).toContain("file:Shared MD schedule");
+    expect(h.runs[0]).toMatchObject({ fileId: "newfile", fileLabel: "Shared MD schedule" });
+  });
+});

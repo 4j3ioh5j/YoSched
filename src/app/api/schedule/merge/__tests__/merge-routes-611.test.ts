@@ -40,6 +40,7 @@ vi.mock("@/lib/merge-review-run", () => ({
 
 import { GET as startGET } from "../start/route";
 import { POST as reviewPOST } from "../review/route";
+import { FORM_FIELDS_MAX } from "@/lib/merge-form";
 
 const MB = 1024 * 1024;
 function upload(fields: Record<string, string>, file?: { name: string; bytes: number }, headers: Record<string, string> = {}): NextRequest {
@@ -102,10 +103,10 @@ describe("POST /api/schedule/merge/review", () => {
     expect(h.bodyRead).toBe(false);
     expect(h.runs).toHaveLength(0);
   });
-  // The cap is the file setting plus a fixed allowance for the form's other fields (2 MB).
+  // The cap is the file setting plus a fixed allowance for the form's other fields.
   it("a declared size over the cap is refused (413) before the upload is read", async () => {
     h.settings = { ...MERGE_SETTINGS_DEFAULTS, maxUploadMb: 1 };
-    const r = await reviewPOST(upload(ok, { name: "MD.xlsx", bytes: 10 }, { "content-length": String(1 * MB + 2 * MB + 1) }));
+    const r = await reviewPOST(upload(ok, { name: "MD.xlsx", bytes: 10 }, { "content-length": String(1 * MB + FORM_FIELDS_MAX + 1) }));
     expect(r.status).toBe(413);
     expect(h.bodyRead).toBe(false);
   });

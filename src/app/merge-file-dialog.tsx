@@ -7,13 +7,13 @@
  * (applying the picks comes next). Every reply is bound to the request that asked for it; a
  * change to the file, dates, file name, mapping or picks makes a pending reply stale.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useEscape } from "@/lib/use-escape";
-import { bulkPick, placedValue, type ReviewPick, type HardWarning } from "@/lib/merge-review";
+import { bulkPick, placedValue, type ReviewPick } from "@/lib/merge-review";
 import type { DiffRow } from "@/lib/merge-file-diff";
-import { newWarnings, type GridCell } from "./merge-soft-warnings";
 
-type Row = DiffRow & { pick: ReviewPick; version: string | null; locked: boolean; warnings: HardWarning[] };
+type Warning = { kind: string; id: string; blocking: boolean; message: string };
+type Row = DiffRow & { pick: ReviewPick; version: string | null; locked: boolean; warnings: Warning[] };
 type Review = {
   fileHash: string;
   layout: { source: string; why?: string; name?: string | null; sheets?: string[] | null };
@@ -28,6 +28,7 @@ type Review = {
 };
 type Start = { range: { start: string; end: string } | null; files: { id: string; name: string }[]; today: string };
 type Person = { id: string; initials: string };
+type HistoryRun = { id: string; fileLabel: string; userName: string; fileName: string; rangeStart: string; rangeEnd: string; counts: { placed?: number; removed?: number }; undoState: string; createdAt: string };
 type ShiftLite = { id: string; code: string; dedicatedColumn?: boolean };
 
 const CLASS_LABELS: Record<DiffRow["class"], string> = {
@@ -43,12 +44,10 @@ const BTN = "px-3 py-1.5 text-xs rounded disabled:opacity-40";
 const pickId = (p: ReviewPick) => (typeof p === "object" ? `option:${p.option}` : p);
 const pickFrom = (v: string): ReviewPick => (v.startsWith("option:") ? { option: Number(v.slice(7)) } : (v as ReviewPick));
 
-export function MergeFileDialog({ onClose, staff, shiftTypes, checkCell }: {
+export function MergeFileDialog({ onClose, staff, shiftTypes }: {
   onClose: () => void;
   staff: readonly Person[];
   shiftTypes: readonly ShiftLite[];
-  /** The grid's own cell checks (checkCellWarnings), as messages, for a proposed grid. */
-  checkCell: (staffId: string, date: string, map: ReadonlyMap<string, GridCell>) => string[];
 }) {
   const [start, setStart] = useState<Start | null>(null);
   const [file, setFile] = useState<File | null>(null);
@@ -62,6 +61,13 @@ export function MergeFileDialog({ onClose, staff, shiftTypes, checkCell }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [classFilter, setClassFilter] = useState<string>("");
+  // Card #611 slice 5: Apply. One key per review: Apply sent twice (a retry after a lost reply)
+  // gets the same merge, never a second one.
+  const applyKey = useRef("");
+  const [applying, setApplying] = useState(false);
+  const [applyNote, setApplyNote] = useState<string | null>(null);
+  const [newFileName, setNewFileName] = useState("");
+  const [history, setHistory] = useState<HistoryRun[] | null>(null);
   const seq = useRef(0);
   const abort = useRef<AbortController | null>(null);
   const mounted = useRef(true);
@@ -122,6 +128,8 @@ export function MergeFileDialog({ onClose, staff, shiftTypes, checkCell }: {
       setReview(rv);
       setPicks(next);
       setCheckedPicks(JSON.stringify(next));
+      applyKey.current = crypto.randomUUID();
+      setApplyNote(null);
     } catch (e) {
       if (my === seq.current && mounted.current && !(e instanceof DOMException && e.name === "AbortError")) {
         setError(e instanceof Error ? e.message : "The review failed.");
@@ -134,18 +142,102 @@ export function MergeFileDialog({ onClose, staff, shiftTypes, checkCell }: {
   const initials = useCallback((id: string) => staff.find((s) => s.id === id)?.initials ?? "?", [staff]);
   const code = useCallback((id: string | null) => (id ? shiftTypes.find((s) => s.id === id)?.code ?? "?" : "—"), [shiftTypes]);
 
-  // The everyday warnings, on the whole proposed schedule, recomputed on every pick change.
-  const soft = useMemo(() => {
-    if (!review) return new Map<string, string[]>();
-    const live = new Map<string, GridCell>(review.live.map((c) => [`${c.staffId}:${c.date}`, { shiftTypeId: c.shiftTypeId, code: code(c.shiftTypeId) }]));
-    const changes = review.rows.flatMap((r) => {
-      const p = placedValue(r, picks[`${r.staffId}|${r.date}`] ?? "ask");
-      return p.change ? [{ staffId: r.staffId, date: r.date, shiftTypeId: p.shiftTypeId }] : [];
-    });
-    return newWarnings(live, changes, checkCell, (id) => code(id));
-  }, [review, picks, checkCell, code]);
-
   const hardStale = review !== null && JSON.stringify(picks) !== checkedPicks;
+
+  const loadHistory = async () => {
+    try {
+      const r = await fetch("/api/schedule/merge/runs");
+      const b = await r.json().catch(() => null);
+      if (mounted.current) { if (r.ok) setHistory(b.runs as HistoryRun[]); else setError(b?.error ?? `The server answered ${r.status}.`); }
+    } catch (e) { if (mounted.current) setError(e instanceof Error ? e.message : "Could not load the history."); }
+  };
+
+  /** What Apply would write, and what blocks it. */
+  const plan = (() => {
+    if (!review) return { changes: 0, blocked: 0, asks: 0, versions: {} as Record<string, string | null>, expect: {} as Record<string, string | null> };
+    const versions: Record<string, string | null> = {};
+    const expect: Record<string, string | null> = {};
+    let blocked = 0; let asks = 0;
+    for (const r of review.rows) {
+      const k = `${r.staffId}|${r.date}`;
+      const p = picks[k] ?? "ask";
+      if (p === "ask") asks++;
+      const v = placedValue(r, p);
+      if (!v.change) continue;
+      versions[k] = r.version;
+      expect[k] = v.shiftTypeId;
+      if (r.warnings.some((w) => w.blocking)) blocked++;
+    }
+    return { changes: Object.keys(versions).length, blocked, asks, versions, expect };
+  })();
+
+  async function apply() {
+    if (!review || !file || applying || hardStale) return;
+    const form = new FormData();
+    form.set("file", file, file.name);
+    form.set("rangeStart", range.start);
+    form.set("rangeEnd", range.end);
+    form.set("fileId", fileId);
+    if (Object.keys(columns).length) form.set("columns", JSON.stringify(columns));
+    if (Object.keys(dateCols).length) form.set("dateCols", JSON.stringify(dateCols));
+    form.set("picks", JSON.stringify(picks));
+    form.set("versions", JSON.stringify(plan.versions));
+    form.set("expect", JSON.stringify(plan.expect));
+    form.set("seenWarnings", JSON.stringify(review.rows.flatMap((r) => r.warnings.map((w) => w.id))));
+    form.set("applyKey", applyKey.current);
+    if (fileId === "" && newFileName.trim()) form.set("newFileName", newFileName.trim());
+    setApplying(true);
+    setError(null);
+    setApplyNote(null);
+    try {
+      const r = await fetch("/api/schedule/merge/apply", { method: "POST", body: form });
+      const b = await r.json().catch(() => null);
+      if (!mounted.current) return;
+      if (r.ok) { window.location.reload(); return; } // the grid shows the merged schedule
+      setError(b?.error ?? `The server answered ${r.status}.`);
+      if (r.status === 409) invalidate(); // something changed: compare again
+    } catch {
+      // The reply was lost: the merge may or may not have been saved. Apply again is safe (the same
+      // key never merges twice), and the history shows what happened.
+      if (mounted.current) {
+        setApplyNote("YoSched could not tell whether the merge was saved. Check the history below; Apply again is safe and never merges twice.");
+        void loadHistory();
+      }
+    } finally {
+      if (mounted.current) setApplying(false);
+    }
+  }
+
+  async function undo(run: HistoryRun) {
+    if (!window.confirm(`Undo the merge of ${run.fileLabel} (${run.rangeStart} to ${run.rangeEnd})? Cells changed since the merge are left as they are.`)) return;
+    setApplying(true);
+    setError(null);
+    try {
+      const r = await fetch(`/api/schedule/merge/runs/${encodeURIComponent(run.id)}/undo`, { method: "POST" });
+      const b = await r.json().catch(() => null);
+      if (!mounted.current) return;
+      if (!r.ok) { setError(b?.error ?? `The server answered ${r.status}.`); void loadHistory(); return; }
+      if (b.leftAlone?.length) window.alert(`${b.leftAlone.length} cell${b.leftAlone.length === 1 ? " was" : "s were"} changed after the merge and left as they are.`);
+      window.location.reload();
+    } catch (e) {
+      if (mounted.current) { setError(e instanceof Error ? e.message : "Undo failed."); void loadHistory(); }
+    } finally {
+      if (mounted.current) setApplying(false);
+    }
+  }
+
+  async function saveLayout() {
+    if (!review) return;
+    const name = window.prompt("A name for this column layout:")?.trim();
+    if (!name) return;
+    const head = review.headers.find((h) => h.headerRow >= 0);
+    const r = await fetch("/api/settings/file-merge/layouts", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, headers: head?.headers ?? [], columns, dateCol: null, csvDelimiter: null, csvEncoding: null }),
+    });
+    const b = await r.json().catch(() => null);
+    if (mounted.current) setApplyNote(r.ok ? `Saved the layout "${name}".` : (b?.error ?? `The server answered ${r.status}.`));
+  }
   /** A pick change makes a pending Check again stale: its reply would overwrite newer picks. */
   const cancelCheck = () => { seq.current++; abort.current?.abort(); setBusy(false); };
   const setPick = (row: Row, p: ReviewPick) => { cancelCheck(); setPicks((all) => ({ ...all, [`${row.staffId}|${row.date}`]: p })); };
@@ -191,11 +283,39 @@ export function MergeFileDialog({ onClose, staff, shiftTypes, checkCell }: {
               {(start?.files ?? []).map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
             </select>
           </label>
+          {fileId === "" && (
+            <label className="flex flex-col gap-1">Name it, to merge with it again (optional)
+              <input type="text" className={INPUT} maxLength={80} value={newFileName} placeholder="Shared MD schedule" onChange={(e) => setNewFileName(e.target.value)} />
+            </label>
+          )}
           <button type="button" className={`${BTN} bg-blue-600 text-white`} disabled={!file || !range.start || !range.end || busy} onClick={() => void post(false)}>
             {busy ? "Reading…" : "Compare"}
           </button>
         </div>
         {error && <p className="text-sm text-red-400">{error}</p>}
+        {applyNote && <p className="text-sm text-amber-300">{applyNote}</p>}
+
+        <details className="text-sm text-slate-300" onToggle={(e) => { if ((e.target as HTMLDetailsElement).open && history === null) void loadHistory(); }}>
+          <summary className="cursor-pointer text-slate-400">Merge history</summary>
+          {history === null ? <p className="text-xs text-slate-500 mt-1">Loading…</p> : history.length === 0 ? <p className="text-xs text-slate-500 mt-1">No merges yet.</p> : (
+            <table className="w-full text-xs mt-1">
+              <tbody>
+                {history.map((h) => (
+                  <tr key={h.id} className="border-t border-slate-800">
+                    <td className="p-1">{new Date(h.createdAt).toLocaleString(undefined, { hour12: false })}</td>
+                    <td className="p-1">{h.fileLabel}</td>
+                    <td className="p-1">{h.rangeStart} to {h.rangeEnd}</td>
+                    <td className="p-1">{h.userName}</td>
+                    <td className="p-1">{(h.counts.placed ?? 0) + (h.counts.removed ?? 0)} cells</td>
+                    <td className="p-1">{h.undoState === "none"
+                      ? <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} disabled={applying} onClick={() => void undo(h)}>Undo</button>
+                      : h.undoState === "full" ? "Undone" : "Partly undone"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </details>
 
         {review && (
           <div className="space-y-3">
@@ -208,7 +328,6 @@ export function MergeFileDialog({ onClose, staff, shiftTypes, checkCell }: {
             )}
             {review.layout.why === "one" && <p className="text-xs text-slate-400">Using the saved layout &quot;{review.layout.name}&quot;.</p>}
             {!review.listColumnsCompared && <p className="text-xs text-slate-500">List columns are not compared yet; they are never merged.</p>}
-            <p className="text-xs text-slate-500">Not checked yet in this preview: day staffing, pay-period hours and shift counts. They will be checked before anything is applied.</p>
 
             {twoDateSheets.map((h) => (
               <label key={h.sheet} className="flex items-center gap-2 text-sm text-amber-300">
@@ -236,6 +355,7 @@ export function MergeFileDialog({ onClose, staff, shiftTypes, checkCell }: {
                   </label>
                 ))}
                 <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} disabled={busy || Object.keys(columns).length === 0} onClick={() => void post(false)}>Compare with these columns</button>
+                <button type="button" className={`${BTN} bg-slate-700 text-slate-200 ml-2`} disabled={busy || Object.keys(columns).length === 0} onClick={() => void saveLayout()}>Save these columns as a layout</button>
               </div>
             )}
 
@@ -260,7 +380,7 @@ export function MergeFileDialog({ onClose, staff, shiftTypes, checkCell }: {
                 </button>
               ))}
               <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} disabled={!hardStale || busy} onClick={() => void post(true)}>Check again</button>
-              {hardStale && <span className="text-xs text-amber-400">Picks changed: press Check again to recheck locks, eligibility, day limits and followers.</span>}
+              {hardStale && <span className="text-xs text-amber-400">Picks changed: press Check again to recheck the warnings.</span>}
             </div>
 
             <table className="w-full text-xs text-slate-300 border-collapse">
@@ -296,7 +416,6 @@ export function MergeFileDialog({ onClose, staff, shiftTypes, checkCell }: {
                       </td>
                       <td className="p-1">
                         {r.warnings.map((w, i) => <div key={`h${i}`} className={w.blocking ? "text-red-400" : hardStale ? "text-slate-500" : "text-amber-300"}>{w.message}</div>)}
-                        {(soft.get(k) ?? []).map((m, i) => <div key={`s${i}`} className="text-amber-200">{m}</div>)}
                       </td>
                     </tr>
                   );
@@ -306,7 +425,19 @@ export function MergeFileDialog({ onClose, staff, shiftTypes, checkCell }: {
             {review.countDiffs.length > 0 && (
               <p className="text-xs text-slate-400">{review.countDiffs.length} count{review.countDiffs.length === 1 ? "" : "s"} in the file differ from YoSched&apos;s; counts are worked out again from the schedule, never imported.</p>
             )}
-            <p className="text-xs text-slate-500">Applying the picks comes in the next update.</p>
+            <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-800">
+              <button type="button" className={`${BTN} bg-blue-600 text-white`}
+                disabled={applying || busy || hardStale || plan.changes === 0 || plan.blocked > 0 || plan.asks > 0}
+                onClick={() => void apply()}>
+                {applying ? "Applying…" : `Apply ${plan.changes} change${plan.changes === 1 ? "" : "s"} to YoSched`}
+              </button>
+              <span className="text-xs text-slate-400">
+                {plan.asks > 0 ? `${plan.asks} difference${plan.asks === 1 ? " still needs" : "s still need"} a pick.`
+                  : plan.blocked > 0 ? `${plan.blocked} pick${plan.blocked === 1 ? " is" : "s are"} blocked; choose YoSched's or skip.`
+                  : hardStale ? "Press Check again first." : "A backup version of each month is saved first, and the merge can be undone."}
+              </span>
+            </div>
+            <p className="text-xs text-slate-500">Merging does not record agreed values yet: the next merge with this file starts as a first merge again.</p>
           </div>
         )}
       </div>

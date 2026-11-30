@@ -1124,6 +1124,8 @@ model MergeRun {
   counts     Json
   undoState  String         @default("none")
   undoneAt   DateTime?
+  /// Card #611 slice 5: the key the page sent with Apply; a retry with the same key gets this run.
+  applyKey   String?        @unique
   createdAt  DateTime       @default(now())
   cells      MergeRunCell[]
 

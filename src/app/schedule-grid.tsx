@@ -5670,12 +5670,6 @@ export function ScheduleGrid({
           onClose={() => setShowMerge(false)}
           staff={staff}
           shiftTypes={shiftTypes}
-          checkCell={(staffId, date, map) => {
-            const p = staff.find((x) => x.id === staffId);
-            const cell = map.get(`${staffId}:${date}`);
-            if (!p || !cell) return [];
-            return checkCellWarnings({ staffId, date, shiftTypeId: cell.shiftTypeId, staff: p, shiftTypeMap, assignmentMap: map, allStaff: staff, holidaySet, followRuleMap, scheduleRequests: approvedRequests.filter((r) => r.staffId === staffId) }).map((w) => w.message);
-          }}
         />
       )}
 
