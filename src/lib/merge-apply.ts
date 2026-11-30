@@ -16,7 +16,7 @@ import { getPayPeriods } from "./pay-periods-server";
 import { readScheduleFile } from "./merge-file-read";
 import { readLimitsFrom } from "./merge-settings";
 import { placedValue, type ReviewPick } from "./merge-review";
-import { computeReview, loadMergeData, liveSpan, type LiveRow, type ReviewArgs } from "./merge-review-run";
+import { computeReview, NOTHING_COMPARED, loadMergeData, liveSpan, type LiveRow, type ReviewArgs } from "./merge-review-run";
 import { DAY_CAP_TX, dateKeysBetween, lockDayCaps } from "./day-cap-db";
 import { saveBackupVersions } from "./versions-db";
 import { resolveAutoOverride } from "./assignment-attribution";
@@ -80,6 +80,7 @@ export async function applyMerge(a: ApplyArgs): Promise<ApplyOk | ApplyFail> {
       if (a.fileId && !snap.file) throw new MergeRefused({ ok: false, status: 409, error: "That file was forgotten in Settings. Choose the file again." });
       const c = computeReview(a, read.sheets, fileHash, snap, { defaults: false });
       if (!c.ok) throw new MergeRefused(c);
+      if (c.match.datesSeen.length === 0) throw new MergeRefused({ ok: false, status: 400, error: NOTHING_COMPARED });
 
       const rowByKey = new Map<string, (typeof c.rows)[number]>(c.rows.map((r) => [`${r.staffId}|${r.date}`, r]));
       const vanished: string[] = [];

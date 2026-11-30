@@ -9,6 +9,7 @@ import type { DiffRow } from "../merge-file-diff";
 
 type Row = Record<string, unknown>;
 const h = vi.hoisted(() => ({
+  datesSeen: ["2026-12-05"] as string[],
   log: [] as string[],
   rows: [] as unknown[],
   live: new Map<string, unknown>(),
@@ -33,7 +34,7 @@ vi.mock("../day-cap-db", async (orig) => ({
 vi.mock("../merge-review-run", async (orig) => ({
   ...(await orig<typeof import("../merge-review-run")>()),
   loadMergeData: async () => { h.log.push("read"); return { file: h.file, baselines: h.baselines.map((b) => ({ ...b })) }; },
-  computeReview: () => ({ ok: true, review: {}, rows: h.rows, picks: new Map(), warnings: h.warnings, live: h.live, equal: h.equal }),
+  computeReview: () => ({ ok: true, review: {}, rows: h.rows, picks: new Map(), warnings: h.warnings, live: h.live, equal: h.equal, match: { datesSeen: h.datesSeen } }),
 }));
 vi.mock("../prisma", () => {
   const tx = {
@@ -79,6 +80,7 @@ const args = (over: Partial<ApplyArgs> = {}): ApplyArgs => ({
 });
 
 beforeEach(() => {
+  h.datesSeen = ["2026-12-05"];
   h.log = []; h.rows = [row("a", "2026-12-05")]; h.live = new Map(); h.warnings = new Map(); h.file = null;
   h.runs = []; h.runCells = []; h.assignments = []; h.periods = []; h.equal = []; h.baselines = []; h.journal = [];
 });
@@ -208,6 +210,14 @@ describe("applyMerge", () => {
     });
     it("nothing to change and nothing to record → 400", async () => {
       expect(await applyMerge(args({ picks: {} }))).toMatchObject({ ok: false, status: 400 });
+    });
+    // Card #624: a review that compared no date (a date column still to choose) records nothing.
+    it("nothing compared → 400, even for a named file that would record agreement", async () => {
+      h.datesSeen = [];
+      h.file = { id: "f1" } as never;
+      const r = await applyMerge(args({ picks: {}, fileId: "f1" } as never));
+      expect(r).toMatchObject({ ok: false, status: 400, error: "Nothing was compared yet: choose the file's date column, then compare again." });
+      expect(h.log.some((l) => l.startsWith("backup") || l.startsWith("write"))).toBe(false);
     });
   });
 });

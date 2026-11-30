@@ -31,7 +31,8 @@ export type MatchSettings = {
 };
 
 export type MatchContext = {
-  staff: readonly { id: string; initials: string; name: string; aliases: readonly string[] }[];
+  /** `expected` false: this person needs no column of their own (inactive, no work in the range). */
+  staff: readonly { id: string; initials: string; name: string; aliases: readonly string[]; expected?: boolean }[];
   shiftTypes: readonly { id: string; code: string; dedicatedColumn: boolean }[];
   aggColumns: readonly { id: string; label: string }[];
   countColumns: readonly { id: string; label: string }[];
@@ -366,6 +367,69 @@ function addCopy<T extends { text: string; at: CellPos[]; differs?: string[] }>(
 
 // ---------------------------------------------------------------- the matcher
 
+/** A sheet's month (0-based) and year: from its name (the Settings pattern), else from most of its
+ *  real dates; null when neither says. A name without a year takes it from the sheet's dates, else
+ *  from the only range year holding that month. */
+function sheetMonth(sheet: RawSheet, headerRow: number, dateCol: number | null, settings: MatchSettings, range: { start: string; end: string }): { year: number | null; month: number | null } {
+  const rows = sheet.rows;
+  const tally = new Map<string, number>();
+  if (dateCol !== null) {
+    for (let r = headerRow + 1; r < rows.length; r++) {
+      const v = scalarOf(rows[r]?.[dateCol]);
+      if (v !== null && typeof v === "object") tally.set(v.date.slice(0, 7), (tally.get(v.date.slice(0, 7)) ?? 0) + 1);
+    }
+  }
+  const top = [...tally.entries()].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0]))[0]?.[0] ?? null;
+  const named = monthFromName(sheet.name, settings.sheetNamePattern);
+  if (named) {
+    const month = named.month;
+    let year = named.year;
+    if (year === null) {
+      const fromDates = [...tally.keys()].find((k) => Number(k.slice(5, 7)) - 1 === month);
+      if (fromDates) year = Number(fromDates.slice(0, 4));
+      else {
+        // Only a single range year holding this month settles it; with two, the year is unknown
+        // and each row's date must settle it on its own (or be flagged as ambiguous).
+        const fits: number[] = [];
+        for (let y = Number(range.start.slice(0, 4)); y <= Number(range.end.slice(0, 4)); y++) {
+          const w = { start: isoOf(y, month + 1, 1), end: isoOf(y, month + 1, daysInMonth(y, month)) };
+          if (w.start <= range.end && w.end >= range.start) fits.push(y);
+        }
+        if (fits.length === 1) year = fits[0];
+      }
+    }
+    return year === null ? { year: null, month: null } : { year, month };
+  }
+  if (top) return { year: Number(top.slice(0, 4)), month: Number(top.slice(5, 7)) - 1 };
+  return { year: null, month: null };
+}
+
+export type SheetOutside = { name: string; year: number; month: number };
+
+/** Card #624: the sheets that can hold a date in the range. A sheet is left out only when its month
+ *  is known and its dates (the month, plus a week either side) all fall outside the range; a sheet
+ *  with no header, two date columns not yet chosen, or no known month is kept (it is flagged when
+ *  matched). */
+export function sheetsForRange(sheets: readonly RawSheet[], settings: MatchSettings, range: { start: string; end: string }, chosenDateCols?: Readonly<Record<string, number>>): { keep: RawSheet[]; outside: SheetOutside[] } {
+  const found = findHeaders(sheets, settings);
+  const keep: RawSheet[] = [];
+  const outside: SheetOutside[] = [];
+  sheets.forEach((sheet, i) => {
+    const h = found[i];
+    if (h.headerRow < 0) return void keep.push(sheet);
+    const chosen = chosenDateCols?.[sheet.name];
+    // Two date columns, none chosen yet: kept, so the review can show the choice.
+    if (h.dateCols.length > 1 && (chosen === undefined || !h.dateCols.includes(chosen))) return void keep.push(sheet);
+    const dateCol = h.dateCols.length === 1 ? h.dateCols[0] : chosen!;
+    const { year, month } = sheetMonth(sheet, h.headerRow, dateCol, settings, range);
+    if (year === null || month === null) return void keep.push(sheet);
+    const win = sheetWindow(year, month);
+    if (win.start <= range.end && win.end >= range.start) keep.push(sheet);
+    else outside.push({ name: sheet.name, year, month });
+  });
+  return { keep, outside };
+}
+
 export type SheetHeaders = { sheet: string; headerRow: number; headers: string[]; dateCols: number[] };
 
 /** Each sheet's header row (the first row near the top with a date header) and its date
@@ -486,37 +550,7 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
     }
 
     // The sheet's month: from its name, else from most of its real dates.
-    let year: number | null = null;
-    let month: number | null = null;
-    const named = monthFromName(sheet.name, ctx.settings.sheetNamePattern);
-    const tally = new Map<string, number>();
-    for (let r = headerRow + 1; r < rows.length; r++) {
-      const v = scalarOf(rows[r]?.[dateCol]);
-      if (v !== null && typeof v === "object") tally.set(v.date.slice(0, 7), (tally.get(v.date.slice(0, 7)) ?? 0) + 1);
-    }
-    const top = [...tally.entries()].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0]))[0]?.[0] ?? null;
-    if (named) {
-      month = named.month;
-      year = named.year;
-      if (year === null) {
-        const fromDates = [...tally.keys()].find((k) => Number(k.slice(5, 7)) - 1 === month);
-        if (fromDates) year = Number(fromDates.slice(0, 4));
-        else {
-          // Only a single range year holding this month settles it; with two, the year is unknown
-          // and each row's date must settle it on its own (or be flagged as ambiguous).
-          const fits: number[] = [];
-          for (let y = Number(ctx.range.start.slice(0, 4)); y <= Number(ctx.range.end.slice(0, 4)); y++) {
-            const w = { start: isoOf(y, month + 1, 1), end: isoOf(y, month + 1, daysInMonth(y, month)) };
-            if (w.start <= ctx.range.end && w.end >= ctx.range.start) fits.push(y);
-          }
-          if (fits.length === 1) year = fits[0];
-        }
-        if (year === null) month = null;
-      }
-    } else if (top) {
-      year = Number(top.slice(0, 4));
-      month = Number(top.slice(5, 7)) - 1;
-    }
+    const { year, month } = sheetMonth(sheet, headerRow, dateCol, ctx.settings, ctx.range);
     const win = month !== null && year !== null ? sheetWindow(year, month) : null;
 
     const matched: MatchedSheet = { name: sheet.name, year, month, headerRow, dateCol, dayCol, columns, dateRows: [] };
@@ -618,7 +652,7 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
 
     // Staff with no column on this sheet: their cells say nothing here.
     const withCol = new Set(mapped.flatMap((c) => (c.target.kind === "staff" ? [c.target.staffId] : [])));
-    const missing = ctx.staff.filter((s) => !withCol.has(s.id)).map((s) => s.id);
+    const missing = ctx.staff.filter((s) => s.expected !== false && !withCol.has(s.id)).map((s) => s.id);
     if (missing.length > 0) {
       out.staffWithoutColumn.push({ sheet: sheet.name, staffIds: missing });
       flags.push({ code: "staff-no-column", sheet: sheet.name, message: `"${sheet.name}" has no column for ${missing.map(staffName).join(", ")}.` });

@@ -12,7 +12,7 @@ import { getPayPeriods } from "./pay-periods-server";
 import { buildAutoScheduleInput, coveringRange, type PayPeriodLike } from "./build-auto-schedule-input";
 import { loadDayCaps } from "./day-cap-db";
 import { readScheduleFile, type RawSheet } from "./merge-file-read";
-import { findHeaders, matchScheduleFile, type ColumnTarget, type MatchResult } from "./merge-file-match";
+import { findHeaders, matchScheduleFile, sheetsForRange, type ColumnTarget, type MatchResult, type SheetOutside } from "./merge-file-match";
 import { diffSchedule, type DiffRow } from "./merge-file-diff";
 import { parseLayout } from "./merge-layouts";
 import { defaultPick, matchSettingsFrom, readLimitsFrom, type MergeSettings } from "./merge-settings";
@@ -73,7 +73,7 @@ export async function loadMergeData(tx: Prisma.TransactionClient, a: Pick<Review
   ]);
   const [prefs, staff, aliases, shiftTypes, aggColumns, countColumns, layouts, baselines, file, cells] = await Promise.all([
     tx.schedulingPreferences.findFirst(),
-    tx.staff.findMany({ select: { id: true, initials: true, name: true }, orderBy: { initials: "asc" } }),
+    tx.staff.findMany({ select: { id: true, initials: true, name: true, isActive: true }, orderBy: { initials: "asc" } }),
     tx.mergeStaffAlias.findMany({ select: { staffId: true, alias: true } }),
     tx.shiftType.findMany({ select: { id: true, code: true, dedicatedColumn: true, isOffShift: true, isLeave: true } }),
     tx.printAggregateColumn.findMany({ select: { id: true, label: true } }),
@@ -125,10 +125,35 @@ export type Computed =
     match: MatchResult;
   };
 
+const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const dayWords = (iso: string) => `${MONTH_NAMES[Number(iso.slice(5, 7)) - 1].slice(0, 3)} ${Number(iso.slice(8, 10))}, ${iso.slice(0, 4)}`;
+/** "Feb 1, 2027" or "Feb 1, 2027 to Mar 3, 2027". */
+export function rangeWords(r: { start: string; end: string }): string {
+  return r.start === r.end ? dayWords(r.start) : `${dayWords(r.start)} to ${dayWords(r.end)}`;
+}
+/** Card #624: Apply and the merged file refuse a review that compared no date (a sheet still
+ *  waiting for its date column to be chosen). */
+export const NOTHING_COMPARED = "Nothing was compared yet: choose the file's date column, then compare again.";
+
+/** Card #624: the error for a file none of whose sheets is in the chosen dates. */
+export function outsideRangeError(range: { start: string; end: string }, outside: readonly SheetOutside[]): string {
+  const head = `None of this file's sheets is in the chosen dates (${rangeWords(range)}).`;
+  if (outside.length === 0) return `${head} Check the dates.`;
+  const keys = outside.map((o) => o.year * 12 + o.month).sort((x, y) => x - y);
+  const words = (k: number) => `${MONTH_NAMES[k % 12]} ${Math.floor(k / 12)}`;
+  const covers = keys[0] === keys[keys.length - 1] ? words(keys[0]) : `${words(keys[0])} to ${words(keys[keys.length - 1])}`;
+  return `${head} The file covers ${covers}. Choose dates inside it, or choose the file for those dates.`;
+}
+
 /** The review, from the read file and one snapshot. `defaults` false: only the posted picks
  *  count (apply never adds a pick the user did not make). */
-export function computeReview(a: ReviewArgs, sheets: readonly RawSheet[], fileHash: string, snap: MergeData, opts: { defaults: boolean }): Computed {
+export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fileHash: string, snap: MergeData, opts: { defaults: boolean }): Computed {
   const matchSettings = matchSettingsFrom(a.settings, printLayoutFrom(snap.prefs).dateColumnFormat);
+  // Card #624: only the sheets that can hold a date in the range are read; a file with none says
+  // so, and nothing can be compared, recorded or downloaded from it.
+  const fit = sheetsForRange(allSheets, matchSettings, a.range, a.dateCols);
+  if (fit.keep.length === 0) return { ok: false, status: 400, error: outsideRangeError(a.range, fit.outside) };
+  const sheets = fit.keep;
   const headers = findHeaders(sheets, matchSettings);
   const targets = {
     staffIds: snap.staff.map((s) => s.id),
@@ -149,8 +174,10 @@ export function computeReview(a: ReviewArgs, sheets: readonly RawSheet[], fileHa
     layoutInfo = { source: "saved", why: c.why, id: c.layout?.id ?? null, name: c.layout?.name ?? null, sheets: c.sheets ?? null };
   }
 
+  // Card #624: only people who are active, or who work in the range, are expected to have a column.
+  const worksInRange = new Set(snap.cells.filter((c) => day(c.date) >= a.range.start && day(c.date) <= a.range.end).map((c) => c.staffId));
   const match = matchScheduleFile(sheets, {
-    staff: staffWithAliases(snap.staff, snap.aliases),
+    staff: staffWithAliases(snap.staff, snap.aliases).map((s) => ({ ...s, expected: (s as { isActive?: boolean }).isActive !== false || worksInRange.has(s.id) })),
     shiftTypes: snap.shiftTypes,
     aggColumns: snap.aggColumns,
     countColumns: snap.countColumns,
@@ -159,6 +186,10 @@ export function computeReview(a: ReviewArgs, sheets: readonly RawSheet[], fileHa
     dateCols: a.dateCols,
     range: a.range,
   });
+  // A sheet still waiting for its date column to be chosen is not an error: the review shows the choice.
+  if (match.datesSeen.length === 0 && !match.flags.some((f) => f.code === "ambiguous-date-column")) {
+    return { ok: false, status: 400, error: `The file has no dated rows in the chosen dates (${rangeWords(a.range)}), so there is nothing to compare. Check the dates, or the file's date column.` };
+  }
 
   const dates = datesIn(a.range.start, a.range.end);
   const live = new Map<string, LiveRow>(snap.cells.map((c) => [`${c.staffId}|${day(c.date)}`, c]));
@@ -224,6 +255,8 @@ export function computeReview(a: ReviewArgs, sheets: readonly RawSheet[], fileHa
     staffWithoutColumn: match.staffWithoutColumn,
     unmatched,
     listColumnsCompared: true,
+    // Card #624: false while a sheet waits for its date column: the window disables Apply and Download.
+    compared: match.datesSeen.length > 0,
     listDiffs: diff.listDiffs,
     rows: diff.rows.map((r) => {
       const k = `${r.staffId}|${r.date}`;

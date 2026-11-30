@@ -12,7 +12,7 @@ import { loadExportInput } from "./export-input-db";
 import { buildYoSchedCsvRows, buildYoSchedXlsx, monthsTouched, printedSpan } from "./merge-export";
 import { encodeCsv } from "./merge-csv-write";
 import { wallClock } from "./time-zone";
-import { computeReview, loadMergeData } from "./merge-review-run";
+import { computeReview, NOTHING_COMPARED, loadMergeData } from "./merge-review-run";
 import { buildOriginal } from "./merge-original";
 import { sentCellsOriginal, sentCellsYoSched, type SentCell } from "./merge-sent";
 
@@ -42,28 +42,30 @@ export async function runExport(a: ExportArgs, now: Date = new Date()): Promise<
   const named = !!a.fileId;
   const { input, data } = await inReviewSnapshot(async (tx) => ({
     input: await loadExportInput(tx, span),
-    // The original layout needs the file matched exactly as the review matches it, and a named file
-    // needs it too, to record what this download holds differently (slice 6b-2b).
-    data: original || named ? await loadMergeData(tx, { range: a.range, fileId: a.fileId ?? null }, await tx.payPeriod.findMany({ orderBy: { startDate: "asc" } }), { exportDays: a.settings.fileDays }) : null,
+    // Every download is matched exactly as the review matches it (card #624: a file outside the
+    // chosen dates is refused on every path); the original layout writes into those cells, and a
+    // named file records what this download holds differently (slice 6b-2b).
+    data: await loadMergeData(tx, { range: a.range, fileId: a.fileId ?? null }, await tx.payPeriod.findMany({ orderBy: { startDate: "asc" } }), { exportDays: a.settings.fileDays }),
   }));
   // One clock, in the Settings zone, for the file name (and, inside print, the footer and "past month").
   const w = wallClock(now, input.zone);
   const base = mergeFileName(a.settings.fileNamePattern, a.fileName, `${w.year}-${pad(w.month)}-${pad(w.day)}`);
   const limits = { maxSheets: a.settings.maxSheets, maxRows: a.settings.maxRows, maxCells: a.settings.maxCells, maxBytes: a.settings.maxUploadMb * 4 * MB, upload: readLimitsFrom(a.settings) };
 
-  const revisions = new Map<string, string | null>((data?.baselines ?? []).map((b) => [`${b.staffId}|${b.date.toISOString().slice(0, 10)}`, b.revision ?? null]));
-  const c = data ? computeReview({ fileName: a.fileName, bytes: a.bytes, range: a.range, fileId: a.fileId ?? null, columns: a.columns, dateCols: a.dateCols, settings: a.settings }, read.sheets, "", data, { defaults: true }) : null;
-  if (c && !c.ok) return { ok: false, status: c.status, error: c.error };
+  const revisions = new Map<string, string | null>((data.baselines ?? []).map((b) => [`${b.staffId}|${b.date.toISOString().slice(0, 10)}`, b.revision ?? null]));
+  const c = computeReview({ fileName: a.fileName, bytes: a.bytes, range: a.range, fileId: a.fileId ?? null, columns: a.columns, dateCols: a.dateCols, settings: a.settings }, read.sheets, "", data, { defaults: true });
+  if (!c.ok) return { ok: false, status: c.status, error: c.error };
+  if (c.match.datesSeen.length === 0) return { ok: false, status: 400, error: NOTHING_COMPARED };
   const sentFor = (cells: SentCell[]): ExportSent | null => (named && a.fileId ? { fileId: a.fileId, layout: original ? "original" : "yosched", cells } : null);
 
-  if (original && c && c.ok) {
+  if (original) {
     const built = await buildOriginal({ bytes: a.bytes, read, match: c.match, input, range: a.range, settings: a.settings, now });
     if (!built.ok) return { ok: false, status: 400, error: built.error };
     if (built.bytes.length > limits.maxBytes) return { ok: false, status: 400, error: "The merged file would be too large to download." };
     const ext = read.kind === "csv" ? "csv" : "xlsx";
     return { ok: true, bytes: built.bytes, name: `${base}.${ext}`, mime: ext === "csv" ? CSV_MIME : XLSX_MIME, sent: sentFor(sentCellsOriginal(built.writes, revisions)) };
   }
-  const yoSent = () => (c && c.ok ? sentFor(sentCellsYoSched(input, a.range, now, c.match, revisions)) : null);
+  const yoSent = () => (named ? sentFor(sentCellsYoSched(input, a.range, now, c.match, revisions)) : null);
   if (read.kind === "csv") {
     const rows = buildYoSchedCsvRows(input, a.range, now);
     if (rows.length > limits.maxRows || rows.length * (rows[0]?.length ?? 0) > limits.maxCells) {

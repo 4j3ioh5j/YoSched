@@ -12,6 +12,7 @@ import { useEscape } from "@/lib/use-escape";
 import { browserExportEnv, startDownloads, type ExportOutcome } from "@/lib/save-export";
 import { bulkPick, placedValue, type ReviewPick } from "@/lib/merge-review";
 import type { DiffRow } from "@/lib/merge-file-diff";
+import { groupUnmatched, noColumnText, type NoColumn } from "@/lib/merge-dialog-text";
 
 type Warning = { kind: string; id: string; blocking: boolean; message: string };
 type Row = DiffRow & { pick: ReviewPick; version: string | null; locked: boolean; warnings: Warning[]; sent?: { exportId: string; exportedAt: string } | null };
@@ -20,9 +21,12 @@ type Review = {
   layout: { source: string; why?: string; name?: string | null; sheets?: string[] | null };
   headers: { sheet: string; headerRow: number; headers: string[]; dateCols: number[] }[];
   flags: { code: string; message: string }[];
-  staffWithoutColumn: string[];
+  staffWithoutColumn: NoColumn[];
+  sheets?: { name: string }[];
   unmatched: { sheet: string; col: number; header: string; reason: string }[];
   listColumnsCompared: boolean;
+  /** Card #624: false while a sheet waits for its date column (older servers omit it: compared). */
+  compared?: boolean;
   listDiffs?: { aggId: string; date: string; onlyInFile: string[]; onlyInYoSched: string[]; unknown: string[]; text: string }[];
   rows: Row[];
   countDiffs: { countId: string; date: string; file: number; yosched: number }[];
@@ -361,6 +365,8 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
 
   const rows = review ? review.rows.filter((r) => !classFilter || r.class === classFilter) : [];
   const twoDateSheets = review ? review.headers.filter((h) => h.dateCols.length > 1) : [];
+  // Card #624: nothing compared yet (a date column to choose): no Apply, no Download.
+  const notCompared = review?.compared === false;
 
   return (
     <div data-print-hide className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={close}>
@@ -473,9 +479,9 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
             {review.unmatched.length > 0 && (
               <div className="text-sm text-slate-300 space-y-1">
                 <p className="text-amber-300">Columns YoSched could not match:</p>
-                {review.unmatched.map((u) => (
-                  <label key={`${u.sheet}|${u.col}`} className="flex items-center gap-2">
-                    <span className="w-48 truncate">&quot;{u.header}&quot; ({u.sheet})</span>
+                {groupUnmatched(review.unmatched).map((u) => (
+                  <label key={u.header} className="flex items-center gap-2">
+                    <span className="w-72 truncate" title={u.sheets.join(", ")}>&quot;{u.header}&quot; ({u.sheets.length === 1 ? u.sheets[0] : `${u.sheets.length} sheets`})</span>
                     <select className={INPUT} value={JSON.stringify(columns[u.header] ?? "")} onChange={(e) => { const v = JSON.parse(e.target.value); invalidate(); setColumns((c) => { const n = { ...c }; if (v === "") delete n[u.header]; else n[u.header] = v; return n; }); }}>
                       <option value={JSON.stringify("")}>Leave unmatched</option>
                       <option value={JSON.stringify({ kind: "ignore" })}>Ignore this column</option>
@@ -495,7 +501,7 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
                 <ul className="list-disc pl-5 mt-1 space-y-0.5">{review.flags.map((f, i) => <li key={i}>{f.message}</li>)}</ul>
               </details>
             )}
-            {review.staffWithoutColumn.length > 0 && <p className="text-xs text-slate-400">No column of their own in the file: {review.staffWithoutColumn.map(initials).join(", ")}.</p>}
+            {review.staffWithoutColumn.length > 0 && <p className="text-xs text-slate-400">No column of their own in the file: {noColumnText(review.staffWithoutColumn, review.sheets?.length ?? 0, initials)}.</p>}
 
             <div className="flex flex-wrap items-center gap-2 text-sm text-slate-300">
               <span>{review.rows.length} difference{review.rows.length === 1 ? "" : "s"}</span>
@@ -558,18 +564,18 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
             )}
             <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-800">
               <button type="button" className={`${BTN} bg-blue-600 text-white`}
-                disabled={applied || applying || busy || hardStale || (plan.changes === 0 && !named) || plan.blocked > 0 || plan.asks > 0}
+                disabled={notCompared || applied || applying || busy || hardStale || (plan.changes === 0 && !named) || plan.blocked > 0 || plan.asks > 0}
                 onClick={() => void apply()}>
                 {applying ? "Applying…" : plan.changes === 0 ? "Record that the file agrees" : `Apply ${plan.changes} change${plan.changes === 1 ? "" : "s"} to YoSched`}
               </button>
               <span className="text-xs text-slate-400">
-                {plan.asks > 0 ? `${plan.asks} difference${plan.asks === 1 ? " still needs" : "s still need"} a pick.`
+                {notCompared ? "Nothing was compared yet: choose the date column above, then compare again." : plan.asks > 0 ? `${plan.asks} difference${plan.asks === 1 ? " still needs" : "s still need"} a pick.`
                   : plan.blocked > 0 ? `${plan.blocked} pick${plan.blocked === 1 ? " is" : "s are"} blocked; choose YoSched's or skip.`
                   : hardStale ? "Press Check again first." : "A backup version of each month is saved first, and the merge can be undone."}
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-3">
-              <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} disabled={downloading || applying} onClick={() => void downloadMerged()}>
+              <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} disabled={notCompared || downloading || applying} onClick={() => void downloadMerged()}>
                 {downloading ? "Making the file…" : "Download the merged file"}
               </button>
               {applied && <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} onClick={() => window.location.reload()}>Reload the schedule</button>}
