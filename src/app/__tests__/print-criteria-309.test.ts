@@ -7,9 +7,11 @@ const src = (p: string) => readFileSync(join(__dirname, "..", "..", "..", p), "u
 
 describe("card #309 wiring", () => {
   it("both pages pass each column's live rule lines (null = its single rule)", () => {
-    for (const f of ["src/app/page.tsx", "src/app/settings/page.tsx"]) {
-      expect(src(f), f).toMatch(/criteria: liveCriteria\(c\)/);
-    }
+    expect(src("src/app/settings/page.tsx")).toMatch(/criteria: liveCriteria\(c\)/);
+    // Card #611: the schedule page's mapping moved to src/lib/schedule-props.ts (shared with the
+    // file merge's print model); the page must use it, and it must pass the live rule lines.
+    expect(src("src/app/page.tsx")).toMatch(/printAggregateColumns=\{aggregateColumnProps\(printAggregateColumns\)\}/);
+    expect(src("src/lib/schedule-props.ts")).toMatch(/criteria: liveCriteria\(c[ ,)]/);
   });
 
   it("the Settings page loads every staff member, inactive too, for the People picker", () => {

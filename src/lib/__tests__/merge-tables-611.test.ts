@@ -45,3 +45,18 @@ describe("the file merge migration", () => {
     }
   });
 });
+
+// Card #611 slice 6a: agreed-value revisions and the per-run journal of agreed values.
+const sql6a = readFileSync(path.join(__dirname, "../../../prisma/migrations/20261216000000_file_merge_baseline_revisions/migration.sql"), "utf8");
+describe("the agreed-value revisions migration", () => {
+  it("only adds: a nullable column and a new table, no DROP", () => {
+    expect(sql6a).not.toMatch(/\bDROP\b/i);
+    expect(sql6a).toMatch(/ALTER TABLE "merge_baselines" ADD COLUMN\s+"revision" TEXT;/);
+    expect(sql6a).toContain('CREATE TABLE "merge_run_baselines"');
+    expect(EXCLUDED_TABLES as readonly string[]).not.toContain("merge_run_baselines");
+  });
+  it("a run's journal goes with the run, and points at no staff or shift row", () => {
+    expect(sql6a).toMatch(/"merge_run_baselines_runId_fkey" FOREIGN KEY \("runId"\) REFERENCES "merge_runs"\("id"\) ON DELETE CASCADE/);
+    expect(sql6a).not.toMatch(/REFERENCES "(staff|shift_types|users)"/);
+  });
+});

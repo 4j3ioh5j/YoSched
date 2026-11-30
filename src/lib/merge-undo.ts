@@ -23,6 +23,8 @@ export type UndoResult =
     leftAlone: { staffId: string; date: string; why: "changed" | "deleted" }[];
     /** Scheduling rules the restored cells break: reported, never blocking. */
     warnings: string[];
+    /** Agreed values not put back: a later agreement replaced them, or the file was forgotten. */
+    agreedLeftAlone: number;
   }
   | { ok: false; status: number; error: string };
 
@@ -40,9 +42,10 @@ const same = (a: CellState, b: CellState) =>
 class Refused extends Error { constructor(public readonly status: number, msg: string) { super(msg); } }
 
 export async function undoMerge(runId: string, user: { id: string }, settings: MergeSettings = MERGE_SETTINGS_DEFAULTS): Promise<UndoResult> {
-  const head = await prisma.mergeRun.findUnique({ where: { id: runId }, select: { id: true, cells: { select: { date: true } } } });
+  const head = await prisma.mergeRun.findUnique({ where: { id: runId }, select: { id: true, cells: { select: { date: true } }, baselines: { select: { date: true } } } });
   if (!head) return { ok: false, status: 404, error: "That merge is no longer in the history." };
-  const dates = head.cells.map((c) => day(c.date)).sort();
+  // Every date the run touched: its schedule cells AND its agreed values.
+  const dates = [...head.cells, ...head.baselines].map((c) => day(c.date)).sort();
   if (dates.length === 0) return { ok: false, status: 409, error: "That merge changed nothing to undo." };
   // getPayPeriods may regenerate rows in a transaction of its own: never inside ours.
   const payPeriods = await getPayPeriods();
@@ -52,9 +55,16 @@ export async function undoMerge(runId: string, user: { id: string }, settings: M
   try {
     return await prisma.$transaction(async (tx) => {
       await lockDayCaps(tx, lock.dates); // before any read
-      const run = await tx.mergeRun.findUnique({ where: { id: runId }, select: { id: true, undoState: true, cells: { select: { staffId: true, date: true, before: true, after: true } } } });
+      const run = await tx.mergeRun.findUnique({
+        where: { id: runId },
+        select: {
+          id: true, undoState: true, fileId: true,
+          cells: { select: { staffId: true, date: true, before: true, after: true } },
+          baselines: { select: { staffId: true, date: true, existed: true, before: true, beforeRevision: true, after: true, afterRevision: true } },
+        },
+      });
       if (!run) throw new Refused(404, "That merge is no longer in the history.");
-      const current = await tx.assignment.findMany({
+      const current = run.cells.length === 0 ? [] : await tx.assignment.findMany({
         where: { OR: run.cells.map((c) => ({ staffId: c.staffId, date: c.date })) },
         select: { id: true, staffId: true, date: true, shiftTypeId: true, isLocked: true, source: true, autoMonth: true, autoShiftTypeId: true, notes: true, updatedBy: true, updatedAt: true },
       });
@@ -85,7 +95,23 @@ export async function undoMerge(runId: string, user: { id: string }, settings: M
         const found = checkRows(snap, rows, picks, live, settings);
         warnings = [...new Set([...found.values()].flat().map((w) => w.message))];
       }
-      const state = leftAlone.length === 0 ? "full" : "partial";
+      // Agreed values: put back only while each still carries this run's revision; a forgotten file
+      // identity is never recreated or matched by name.
+      let agreedLeftAlone = 0;
+      const agreedBack: typeof run.baselines = [];
+      if (run.baselines.length && !run.fileId) agreedLeftAlone = run.baselines.length;
+      else if (run.baselines.length) {
+        const now = await tx.mergeBaseline.findMany({
+          where: { fileId: run.fileId!, OR: run.baselines.map((b) => ({ staffId: b.staffId, date: b.date })) },
+          select: { staffId: true, date: true, revision: true },
+        });
+        const rev = new Map(now.map((b) => [`${b.staffId}|${day(b.date)}`, b.revision] as const));
+        for (const b of run.baselines) {
+          if (rev.get(`${b.staffId}|${day(b.date)}`) === b.afterRevision) agreedBack.push(b);
+          else agreedLeftAlone++;
+        }
+      }
+      const state = leftAlone.length === 0 && agreedLeftAlone === 0 ? "full" : "partial";
       // Claim the run (undone once): a second Undo, or one racing this, finds it no longer "none".
       const { count } = await tx.mergeRun.updateMany({ where: { id: runId, undoState: "none" }, data: { undoState: state, undoneAt: new Date() } });
       if (count === 0) throw new Refused(409, "That merge was already undone.");
@@ -105,7 +131,19 @@ export async function undoMerge(runId: string, user: { id: string }, settings: M
           await tx.assignment.upsert({ where: { staffId_date: { staffId: r.staffId, date: r.date } }, update: data, create: { staffId: r.staffId, date: r.date, ...data } });
         }
       }
-      return { ok: true as const, state, restored: restore.map((r) => ({ staffId: r.staffId, date: day(r.date) })), leftAlone, warnings };
+      for (const b of agreedBack) {
+        if (b.existed) {
+          await tx.mergeBaseline.upsert({
+            where: { fileId_staffId_date: { fileId: run.fileId!, staffId: b.staffId, date: b.date } },
+            update: { value: b.before, revision: b.beforeRevision },
+            create: { fileId: run.fileId!, staffId: b.staffId, date: b.date, value: b.before, revision: b.beforeRevision },
+          });
+        } else {
+          await tx.mergeBaseline.deleteMany({ where: { fileId: run.fileId!, staffId: b.staffId, date: b.date } });
+        }
+      }
+      if (agreedBack.length) await tx.mergeFile.update({ where: { id: run.fileId! }, data: { updatedAt: new Date() } });
+      return { ok: true as const, state, restored: restore.map((r) => ({ staffId: r.staffId, date: day(r.date) })), leftAlone, warnings, agreedLeftAlone };
     }, DAY_CAP_TX);
   } catch (e) {
     if (e instanceof Refused) return { ok: false, status: e.status, error: e.message };

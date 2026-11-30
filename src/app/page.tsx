@@ -10,8 +10,7 @@ import { EditorPresenceBanner } from "./editor-presence-banner";
 import { getPageSession } from "@/lib/auth-guard";
 import { resolveUpdaterNames } from "@/lib/assignment-attribution";
 import { isRequestVisibleToViewer } from "@/lib/schedule-requests";
-import { coerceConditions } from "@/lib/print-column-visibility";
-import { liveCriteria } from "@/lib/print-criteria";
+import { printRuleProps, aggregateColumnProps } from "@/lib/schedule-props";
 import { parseLiveScope } from "@/lib/live-scope";
 import { orderStaff, parseStaffOrderCriteria } from "@/lib/staff-order";
 import { parseSpecialColumnOrder } from "@/lib/special-columns";
@@ -295,28 +294,9 @@ export default async function Home() {
           label: c.label,
           shiftTypeIds: c.shiftTypeIds,
         }))}
-        printColumnRules={printColumnRules.map((r) => ({
-          enabled: r.enabled,
-          mode: r.mode,
-          employmentTypeIds: r.employmentTypeIds,
-          minFtePercentage: r.minFtePercentage,
-          maxFtePercentage: r.maxFtePercentage,
-          conditions: coerceConditions(r.conditions),
-        }))}
+        printColumnRules={printRuleProps(printColumnRules)}
         specialColumnOrder={parseSpecialColumnOrder(schedPrefs?.specialColumnOrder)}
-        printAggregateColumns={printAggregateColumns.map((c) => ({
-          id: c.id,
-          label: c.label,
-          enabled: c.enabled,
-          isOther: c.isOther,
-          suppressMembers: c.suppressMembers,
-          employmentTypeIds: c.employmentTypeIds,
-          minFtePercentage: c.minFtePercentage,
-          maxFtePercentage: c.maxFtePercentage,
-          conditions: coerceConditions(c.conditions),
-          conditionScope: c.conditionScope,
-          criteria: liveCriteria(c), // card #309: null = the single rule above
-        }))}
+        printAggregateColumns={aggregateColumnProps(printAggregateColumns)}
         dateFormat={schedPrefs?.dateFormat ?? "MMMM D, YYYY"}
         defaultLiveScope={parseLiveScope(schedPrefs?.defaultLiveScope)}
         dayShading={dayShadingFrom(schedPrefs)}

@@ -44,7 +44,8 @@ export type PrintAggColumn = { id?: string; label: string; initialsByDate: Recor
  * Only in-month dates count: padding rows never print, so a shift landing only on one must
  * not make a column print, appear or be suppressed.
  */
-export function computePrintColumns(i: PrintColumnsInput): { hiddenIds: Set<string>; aggColumns: PrintAggColumn[] } {
+/** Card #611: the column model with each aggregate column's MEMBER IDS per date (not initials). */
+export function printColumnsModel(i: PrintColumnsInput): { hiddenIds: Set<string>; inMonth: string[]; columns: { id?: string; label: string; memberIdsByDate: Record<string, string[]> }[] } {
   const inMonth = i.dates.filter((d) => d >= i.firstOfMonth && d <= i.lastOfMonth);
   const offIds = new Set(i.shiftTypes.filter((st) => st.isOffShift).map((st) => st.id));
   const shiftIdsByStaff = new Map<string, Set<string>>();
@@ -69,9 +70,13 @@ export function computePrintColumns(i: PrintColumnsInput): { hiddenIds: Set<stri
 
   const hiddenIds = visIds ? new Set(i.visibleStaff.filter((p) => !visIds.has(p.id)).map((p) => p.id)) : new Set<string>();
   for (const id of agg.suppressedIndividualIds) hiddenIds.add(id);
+  return { hiddenIds, inMonth, columns: agg.columns.map((c) => ({ id: c.id, label: c.label, memberIdsByDate: c.memberIdsByDate })) };
+}
 
+export function computePrintColumns(i: PrintColumnsInput): { hiddenIds: Set<string>; aggColumns: PrintAggColumn[] } {
+  const { hiddenIds, inMonth, columns } = printColumnsModel(i);
   const initialsById = new Map(i.visibleStaff.map((p) => [p.id, p.initials]));
-  const aggColumns = agg.columns
+  const aggColumns = columns
     .map((c) => {
       const initialsByDate: Record<string, string[]> = {};
       for (const d of i.dates) initialsByDate[d] = (c.memberIdsByDate[d] ?? []).map((id) => initialsById.get(id) ?? "");
@@ -133,6 +138,38 @@ const MON = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT
 const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const pad2 = (n: number) => (n < 10 ? "0" + n : String(n));
 const isoOf = (y: number, m0: number, d: number) => `${y}-${pad2(m0 + 1)}-${pad2(d)}`;
+
+/** Card #611: who each list (aggregate) column holds on each of a month's own days, by staff id,
+ *  exactly as the printed month lists them (the same visible staff, rules and month scope). The
+ *  weekend spill day is left to its own month. */
+export function listMembersForMonth(
+  input: Pick<ExportScheduleInput, "staff" | "assignments" | "shiftTypes" | "printColumnRules" | "printAggregateColumns" | "weekendStartDow">,
+  year: number, month: number, now: Date,
+): Map<string, Map<string, string[]>> {
+  const daysIn = new Date(year, month + 1, 0).getDate();
+  const dates = Array.from({ length: daysIn }, (_, k) => isoOf(year, month, k + 1));
+  const extra = printExtraDate(dates[daysIn - 1], input.weekendStartDow);
+  if (extra) dates.push(extra);
+  const first = dates[0];
+  const last = dates[dates.length - 1];
+  const cell = new Map<string, string>();
+  for (const a of input.assignments) if (a.date >= first && a.date <= last) cell.set(`${a.staffId}:${a.date}`, a.shiftTypeId);
+  const offIds = new Set(input.shiftTypes.filter((st) => st.isOffShift).map((st) => st.id));
+  const visible = visibleStaffForMonth([...input.staff], [...input.assignments], first, last, isPastMonth(year, month, now), false, offIds);
+  const model = printColumnsModel({
+    visibleStaff: visible, dates, firstOfMonth: first, lastOfMonth: last,
+    shiftTypeIdAt: (p, d) => cell.get(`${p}:${d}`),
+    shiftTypes: input.shiftTypes, printColumnRules: input.printColumnRules, printAggregateColumns: input.printAggregateColumns,
+  });
+  const out = new Map<string, Map<string, string[]>>();
+  for (const c of model.columns) {
+    if (!c.id) continue;
+    const byDate = new Map<string, string[]>();
+    for (const d of dates.slice(0, daysIn)) byDate.set(d, c.memberIdsByDate[d] ?? []);
+    out.set(c.id, byDate);
+  }
+  return out;
+}
 
 export function buildPrintedMonth(input: ExportScheduleInput, year: number, month: number, now: Date): PrintedMonth {
   const daysIn = new Date(year, month + 1, 0).getDate();

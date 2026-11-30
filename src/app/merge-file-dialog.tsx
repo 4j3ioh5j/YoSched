@@ -22,6 +22,7 @@ type Review = {
   staffWithoutColumn: string[];
   unmatched: { sheet: string; col: number; header: string; reason: string }[];
   listColumnsCompared: boolean;
+  listDiffs?: { aggId: string; date: string; onlyInFile: string[]; onlyInYoSched: string[]; unknown: string[]; text: string }[];
   rows: Row[];
   countDiffs: { countId: string; date: string; file: number; yosched: number }[];
   live: { staffId: string; date: string; shiftTypeId: string; isLocked: boolean }[];
@@ -143,6 +144,8 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
   const code = useCallback((id: string | null) => (id ? shiftTypes.find((s) => s.id === id)?.code ?? "?" : "—"), [shiftTypes]);
 
   const hardStale = review !== null && JSON.stringify(picks) !== checkedPicks;
+  /** A file identity: agreed values are remembered only for a named file. */
+  const named = fileId !== "" || newFileName.trim() !== "";
 
   const loadHistory = async () => {
     try {
@@ -219,6 +222,7 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
       if (!r.ok) { setError(b?.error ?? `The server answered ${r.status}.`); void loadHistory(); return; }
       const notes: string[] = [];
       if (b.leftAlone?.length) notes.push(`${b.leftAlone.length} cell${b.leftAlone.length === 1 ? " was" : "s were"} changed after the merge (or the person or shift was deleted) and left as they are.`);
+      if (b.agreedLeftAlone) notes.push(`${b.agreedLeftAlone} agreed value${b.agreedLeftAlone === 1 ? " was" : "s were"} left as they are (agreed again since, or the file was forgotten).`);
       if (b.warnings?.length) notes.push(`The schedule now breaks these rules:\n${(b.warnings as string[]).join("\n")}`);
       if (notes.length) window.alert(notes.join("\n\n"));
       window.location.reload();
@@ -331,6 +335,20 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
             )}
             {review.layout.why === "one" && <p className="text-xs text-slate-400">Using the saved layout &quot;{review.layout.name}&quot;.</p>}
             {!review.listColumnsCompared && <p className="text-xs text-slate-500">List columns are not compared yet; they are never merged.</p>}
+            {(review.listDiffs?.length ?? 0) > 0 && (
+              <details className="text-xs text-slate-400">
+                <summary className="cursor-pointer text-amber-300">{review.listDiffs!.length} list-column cell{review.listDiffs!.length === 1 ? "" : "s"} differ from YoSched (shown only; list columns are never merged)</summary>
+                <ul className="list-disc pl-5 mt-1 space-y-0.5">
+                  {review.listDiffs!.map((d, i) => (
+                    <li key={i}>{d.date}: the file has &quot;{d.text}&quot;
+                      {d.onlyInFile.length > 0 && <> · only in the file: {d.onlyInFile.map(initials).join(", ")}</>}
+                      {d.onlyInYoSched.length > 0 && <> · only in YoSched: {d.onlyInYoSched.map(initials).join(", ")}</>}
+                      {d.unknown.length > 0 && <> · not known: {d.unknown.join(", ")}</>}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
 
             {twoDateSheets.map((h) => (
               <label key={h.sheet} className="flex items-center gap-2 text-sm text-amber-300">
@@ -430,9 +448,9 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
             )}
             <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-800">
               <button type="button" className={`${BTN} bg-blue-600 text-white`}
-                disabled={applying || busy || hardStale || plan.changes === 0 || plan.blocked > 0 || plan.asks > 0}
+                disabled={applying || busy || hardStale || (plan.changes === 0 && !named) || plan.blocked > 0 || plan.asks > 0}
                 onClick={() => void apply()}>
-                {applying ? "Applying…" : `Apply ${plan.changes} change${plan.changes === 1 ? "" : "s"} to YoSched`}
+                {applying ? "Applying…" : plan.changes === 0 ? "Record that the file agrees" : `Apply ${plan.changes} change${plan.changes === 1 ? "" : "s"} to YoSched`}
               </button>
               <span className="text-xs text-slate-400">
                 {plan.asks > 0 ? `${plan.asks} difference${plan.asks === 1 ? " still needs" : "s still need"} a pick.`
@@ -440,7 +458,9 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
                   : hardStale ? "Press Check again first." : "A backup version of each month is saved first, and the merge can be undone."}
               </span>
             </div>
-            <p className="text-xs text-slate-500">Merging does not record agreed values yet: the next merge with this file starts as a first merge again.</p>
+            <p className="text-xs text-slate-500">{named
+              ? "Where YoSched and the file now agree, the agreed value is remembered for this file, so the next merge can tell a change on one side from a conflict."
+              : "Give the file a name to remember what both sides agreed on; without one, the next merge starts fresh."}</p>
           </div>
         )}
       </div>

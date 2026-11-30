@@ -18,6 +18,9 @@ const h = vi.hoisted(() => ({
   runCells: [] as Row[],
   assignments: [] as Row[],
   periods: [] as { startDate: Date; endDate: Date; targetHours: number }[],
+  equal: [] as { staffId: string; date: string; shiftTypeId: string | null }[],
+  baselines: [] as Row[],
+  journal: [] as Row[],
 }));
 
 vi.mock("../merge-file-read", async (orig) => ({ ...(await orig<typeof import("../merge-file-read")>()), readScheduleFile: async () => ({ ok: true, sheets: [] }) }));
@@ -29,8 +32,8 @@ vi.mock("../day-cap-db", async (orig) => ({
 }));
 vi.mock("../merge-review-run", async (orig) => ({
   ...(await orig<typeof import("../merge-review-run")>()),
-  loadMergeData: async () => { h.log.push("read"); return { file: h.file }; },
-  computeReview: () => ({ ok: true, review: {}, rows: h.rows, picks: new Map(), warnings: h.warnings, live: h.live }),
+  loadMergeData: async () => { h.log.push("read"); return { file: h.file, baselines: h.baselines.map((b) => ({ ...b })) }; },
+  computeReview: () => ({ ok: true, review: {}, rows: h.rows, picks: new Map(), warnings: h.warnings, live: h.live, equal: h.equal }),
 }));
 vi.mock("../prisma", () => {
   const tx = {
@@ -43,7 +46,15 @@ vi.mock("../prisma", () => {
       deleteMany: async () => { h.log.push("prune"); return { count: 0 }; },
     },
     mergeRunCell: { createMany: async (a: { data: Row[] }) => { h.log.push("cells"); h.runCells.push(...a.data); return { count: a.data.length }; } },
-    mergeFile: { create: async (a: { data: Row }) => { h.log.push(`file:${a.data.name}`); return { id: "newfile" }; } },
+    mergeFile: {
+      create: async (a: { data: Row }) => { h.log.push(`file:${a.data.name}`); return { id: "newfile" }; },
+      update: async (a: { where: { id: string } }) => { h.log.push(`touch:${a.where.id}`); return {}; },
+    },
+    mergeBaseline: {
+      deleteMany: async () => { h.log.push("baselines:clear"); return { count: 0 }; },
+      createMany: async (a: { data: Row[] }) => { h.log.push("baselines:write"); h.baselines = a.data; return { count: a.data.length }; },
+    },
+    mergeRunBaseline: { createMany: async (a: { data: Row[] }) => { h.log.push("journal"); h.journal = a.data; return { count: a.data.length }; } },
     assignment: {
       upsert: async (a: { where: { staffId_date: { staffId: string; date: Date } }; update: Row; create: Row }) => {
         h.log.push(`upsert:${a.where.staffId_date.staffId}`);
@@ -69,7 +80,7 @@ const args = (over: Partial<ApplyArgs> = {}): ApplyArgs => ({
 
 beforeEach(() => {
   h.log = []; h.rows = [row("a", "2026-12-05")]; h.live = new Map(); h.warnings = new Map(); h.file = null;
-  h.runs = []; h.runCells = []; h.assignments = []; h.periods = [];
+  h.runs = []; h.runCells = []; h.assignments = []; h.periods = []; h.equal = []; h.baselines = []; h.journal = [];
 });
 
 describe("monthDays", () => {
@@ -155,5 +166,46 @@ describe("applyMerge", () => {
     h.periods = [{ startDate: new Date("2026-11-22T00:00:00Z"), endDate: new Date("2026-12-05T00:00:00Z"), targetHours: 80 }, { startDate: new Date("2026-12-27T00:00:00Z"), endDate: new Date("2027-02-06T00:00:00Z"), targetHours: 80 }];
     await applyMerge(args());
     expect(h.log).toContain("lock:2026-11-01..2027-02-28:120");
+  });
+  describe("agreed values (slice 6a)", () => {
+    const D = (d: string) => new Date(`${d}T00:00:00Z`);
+    it("with a file identity: cells that now agree get the agreed value, stamped with this run, journaled for Undo", async () => {
+      h.file = { id: "f1", name: "Shared" };
+      h.equal = [{ staffId: "b", date: "2026-12-06", shiftTypeId: null }];
+      h.baselines = [{ staffId: "a", date: D("2026-12-05"), value: "call", revision: "old" }];
+      const r = await applyMerge(args({ fileId: "f1" }));
+      expect(r).toMatchObject({ ok: true });
+      const runId = (r as { runId: string }).runId;
+      expect(h.baselines.map((b) => [b.staffId, b.value, b.revision])).toEqual([["b", null, runId], ["a", "or", runId]]);
+      expect(h.journal).toEqual(expect.arrayContaining([
+        expect.objectContaining({ staffId: "a", existed: true, before: "call", beforeRevision: "old", after: "or", afterRevision: runId }),
+        expect.objectContaining({ staffId: "b", existed: false, before: null, after: null, afterRevision: runId }),
+      ]));
+      expect(h.log).toContain("touch:f1");
+    });
+    it("an option chosen from a file that contradicts itself sets no agreed value (the file still disagrees)", async () => {
+      h.file = { id: "f1", name: "Shared" };
+      h.rows = [row("a", "2026-12-05", { class: "in-file-conflict", file: null, fileOptions: [{ kind: "shift", shiftTypeId: "or" }, { kind: "shift", shiftTypeId: "call" }] })];
+      await applyMerge(args({ fileId: "f1", picks: { "a|2026-12-05": { option: 0 } } }));
+      expect(h.journal).toEqual([]);
+      expect(h.log).not.toContain("baselines:write");
+    });
+    it("without a file identity nothing is remembered", async () => {
+      h.equal = [{ staffId: "b", date: "2026-12-06", shiftTypeId: "or" }];
+      await applyMerge(args());
+      expect(h.log.filter((l) => l.startsWith("baselines") || l === "journal")).toEqual([]);
+    });
+    it("an upload that already agrees records the agreement on its own (no schedule change)", async () => {
+      h.file = { id: "f1", name: "Shared" };
+      h.equal = [{ staffId: "b", date: "2026-12-06", shiftTypeId: "or" }];
+      const r = await applyMerge(args({ fileId: "f1", picks: {} }));
+      expect(r).toMatchObject({ ok: true });
+      expect(h.log.some((l) => l.startsWith("upsert") || l.startsWith("backup"))).toBe(false);
+      expect(h.log).toContain("baselines:write");
+      expect(h.runs[0].counts).toMatchObject({ placed: 0, removed: 0, agreed: 1 });
+    });
+    it("nothing to change and nothing to record → 400", async () => {
+      expect(await applyMerge(args({ picks: {} }))).toMatchObject({ ok: false, status: 400 });
+    });
   });
 });

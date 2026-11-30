@@ -4,8 +4,7 @@
  * transaction under its locks); computeReview is pure. Live cells are read over whole pay
  * periods (and a day either side of the range), so hours and cell rules see their full context.
  *
- * Not yet compared: list columns (their members come from the print model, which slice 6 builds
- * for the export); the reply says so. They are never merged in any case.
+ * List columns are compared with who print lists in them (slice 6a); they are never merged.
  */
 import { createHash } from "node:crypto";
 import type { Prisma } from "@/generated/prisma/client";
@@ -24,6 +23,9 @@ import { serverCheckFns } from "./merge-check-fns";
 import { pinHardLegality } from "./scenario";
 import { countColumnTotals } from "./count-columns";
 import { printLayoutFrom } from "./print-layout";
+import { aggregateColumnProps, printRuleProps, printStaffProps } from "./schedule-props";
+import { listMembersForMonth } from "./print-month-model";
+import { readTuning } from "./scheduler-tuning";
 
 export type ReviewArgs = {
   fileName: string;
@@ -47,11 +49,22 @@ export function datesIn(start: string, end: string) { const out: string[] = []; 
 export function liveSpan(range: { start: string; end: string }, payPeriods: readonly PayPeriodLike[]) {
   const pad = { start: addDays(range.start, -1), end: addDays(range.end, 1) };
   const c = coveringRange(payPeriods, pad.start, pad.end);
-  return { start: c.effectiveStart < pad.start ? c.effectiveStart : pad.start, end: c.effectiveEnd > pad.end ? c.effectiveEnd : pad.end };
+  // Whole calendar months too: list columns with month-scoped rules judge the whole month.
+  const monthStart = `${pad.start.slice(0, 7)}-01`;
+  const [ey, em] = [Number(pad.end.slice(0, 4)), Number(pad.end.slice(5, 7))];
+  const monthEnd = new Date(Date.UTC(ey, em, 0)).toISOString().slice(0, 10);
+  const lo = [c.effectiveStart, pad.start, monthStart].sort()[0];
+  const hi = [c.effectiveEnd, pad.end, monthEnd].sort()[2];
+  return { start: lo, end: hi };
 }
 
 export async function loadMergeData(tx: Prisma.TransactionClient, a: Pick<ReviewArgs, "range" | "fileId">, payPeriods: readonly PayPeriodLike[]) {
   const span = liveSpan(a.range, payPeriods);
+  const [printStaff, printRules, printAggs] = await Promise.all([
+    tx.staff.findMany({ select: { id: true, initials: true, employmentTypeId: true, isActive: true, ftePercentage: true, fixedHoursPerPp: true, employmentType: true } }),
+    tx.printColumnRule.findMany({ orderBy: { sortOrder: "asc" } }),
+    tx.printAggregateColumn.findMany({ orderBy: { sortOrder: "asc" } }),
+  ]);
   const [prefs, staff, aliases, shiftTypes, aggColumns, countColumns, layouts, baselines, file, cells] = await Promise.all([
     tx.schedulingPreferences.findFirst(),
     tx.staff.findMany({ select: { id: true, initials: true, name: true }, orderBy: { initials: "asc" } }),
@@ -61,7 +74,7 @@ export async function loadMergeData(tx: Prisma.TransactionClient, a: Pick<Review
     tx.countColumn.findMany({ select: { id: true, label: true, shiftTypeIds: true, sortOrder: true }, orderBy: { sortOrder: "asc" } }),
     tx.mergeLayout.findMany({ select: { id: true, name: true, headerSignature: true, columns: true } }),
     a.fileId
-      ? tx.mergeBaseline.findMany({ where: { fileId: a.fileId, date: { gte: asDate(a.range.start), lte: asDate(a.range.end) } }, select: { staffId: true, date: true, value: true } })
+      ? tx.mergeBaseline.findMany({ where: { fileId: a.fileId, date: { gte: asDate(a.range.start), lte: asDate(a.range.end) } }, select: { staffId: true, date: true, value: true, revision: true } })
       : Promise.resolve([]),
     a.fileId ? tx.mergeFile.findUnique({ where: { id: a.fileId }, select: { id: true, name: true } }) : Promise.resolve(null),
     tx.assignment.findMany({
@@ -71,7 +84,7 @@ export async function loadMergeData(tx: Prisma.TransactionClient, a: Pick<Review
   ]);
   const auto = await buildAutoScheduleInput(a.range.start, a.range.end, { client: tx, payPeriods });
   const caps = await loadDayCaps(datesIn(a.range.start, a.range.end), tx);
-  return { prefs, staff, aliases, shiftTypes, aggColumns, countColumns, layouts, baselines, file, cells, auto, caps };
+  return { prefs, staff, aliases, shiftTypes, aggColumns, countColumns, layouts, baselines, file, cells, auto, caps, printStaff, printRules, printAggs };
 }
 export type MergeData = Awaited<ReturnType<typeof loadMergeData>>;
 export type LiveRow = MergeData["cells"][number];
@@ -85,6 +98,8 @@ export type Computed =
     picks: Map<string, ReviewPick>;
     warnings: Map<string, Warning[]>;
     live: Map<string, LiveRow>;
+    /** Cells where both sides already agree (the agreed value may move forward to them). */
+    equal: { staffId: string; date: string; shiftTypeId: string | null }[];
   };
 
 /** The review, from the read file and one snapshot. `defaults` false: only the posted picks
@@ -132,8 +147,22 @@ export function computeReview(a: ReviewArgs, sheets: readonly RawSheet[], fileHa
   snap.countColumns.forEach((col, i) => { for (const d of dates) yoschedCount.set(`${col.id}|${d}`, totals[i]?.[d] ?? 0); });
   const baseline = new Map(snap.baselines.map((b) => [`${b.staffId}|${day(b.date)}`, b.value] as const));
 
-  // List columns are not compared yet (see the header comment): no list cells go in.
-  const diff = diffSchedule({ match: { ...match, aggCells: new Map() }, yosched, yoschedAgg: new Map(), yoschedCount, baseline });
+  // List columns: who each one holds on each day, as print lists them (whole months, by id).
+  const yoschedAgg = new Map<string, string[]>();
+  const printInput = {
+    staff: printStaffProps(snap.printStaff as never),
+    assignments: [...live.values()].map((c) => ({ staffId: c.staffId, date: day(c.date), shiftTypeId: c.shiftTypeId, code: "" })),
+    shiftTypes: snap.shiftTypes.map((st) => ({ id: st.id, code: st.code, isOffShift: st.isOffShift, isLeave: st.isLeave })),
+    printColumnRules: printRuleProps(snap.printRules) as never,
+    printAggregateColumns: aggregateColumnProps(snap.printAggs) as never,
+    weekendStartDow: readTuning(snap.prefs).weekendStartDow,
+  };
+  const now = new Date();
+  for (const ym of new Set(dates.map((d) => d.slice(0, 7)))) {
+    const byCol = listMembersForMonth(printInput, Number(ym.slice(0, 4)), Number(ym.slice(5, 7)) - 1, now);
+    for (const [aggId, byDate] of byCol) for (const [d, ids] of byDate) if (inRange(d)) yoschedAgg.set(`${aggId}|${d}`, ids);
+  }
+  const diff = diffSchedule({ match, yosched, yoschedAgg, yoschedCount, baseline });
 
   const picks = new Map<string, ReviewPick>();
   for (const r of diff.rows) {
@@ -156,7 +185,8 @@ export function computeReview(a: ReviewArgs, sheets: readonly RawSheet[], fileHa
     flags: match.flags,
     staffWithoutColumn: match.staffWithoutColumn,
     unmatched,
-    listColumnsCompared: false,
+    listColumnsCompared: true,
+    listDiffs: diff.listDiffs,
     rows: diff.rows.map((r) => {
       const k = `${r.staffId}|${r.date}`;
       const c = live.get(k);
@@ -164,7 +194,7 @@ export function computeReview(a: ReviewArgs, sheets: readonly RawSheet[], fileHa
     }),
     countDiffs: diff.countDiffs,
   };
-  return { ok: true, review, rows: diff.rows, picks, warnings, live };
+  return { ok: true, review, rows: diff.rows, picks, warnings, live, equal: diff.equal.filter((e) => inRange(e.date)) };
 }
 
 export async function runReview(a: ReviewArgs): Promise<ReviewResult> {

@@ -101,7 +101,6 @@ export async function applyMerge(a: ApplyArgs): Promise<ApplyOk | ApplyFail> {
       }
       if (vanished.length) throw new MergeRefused({ ok: false, status: 409, error: "The file or its columns no longer give what the review showed. Review again.", vanished });
       if (staleKeys.length) throw new MergeRefused({ ok: false, status: 409, error: "Someone changed the schedule after the review. Review again.", stale: staleKeys });
-      if (writes.length === 0) throw new MergeRefused({ ok: false, status: 400, error: "No difference is set to take the file's value." });
 
       const seen = new Set(a.seenWarnings);
       const unseen: string[] = [];
@@ -113,9 +112,18 @@ export async function applyMerge(a: ApplyArgs): Promise<ApplyOk | ApplyFail> {
       }
       if (unseen.length) throw new MergeRefused({ ok: false, status: 409, error: "There are warnings the review did not show. Review again.", unseen });
 
-      const changedMonths = monthDays(writes.reduce((m, w) => (w.date < m ? w.date : m), writes[0].date), writes.reduce((m, w) => (w.date > m ? w.date : m), writes[0].date)).months;
+      // Agreed values move forward (slice 6a) only for a file identity, where both sides now agree:
+      // cells that already agreed, and every applied file pick except an option chosen from a file
+      // that contradicts itself (the file still disagrees there).
+      const remember = !!(snap.file || a.newFileName);
+      if (writes.length === 0 && !(remember && c.equal.length > 0)) {
+        throw new MergeRefused({ ok: false, status: 400, error: "No difference is set to take the file's value." });
+      }
       const label = snap.file?.name ?? a.newFileName ?? a.fileName;
-      await saveBackupVersions(tx, changedMonths, `Auto-backup before merging ${label}`.slice(0, 200));
+      if (writes.length) {
+        const changedMonths = monthDays(writes.reduce((m, w) => (w.date < m ? w.date : m), writes[0].date), writes.reduce((m, w) => (w.date > m ? w.date : m), writes[0].date)).months;
+        await saveBackupVersions(tx, changedMonths, `Auto-backup before merging ${label}`.slice(0, 200));
+      }
 
       let fileId = snap.file?.id ?? null;
       if (!fileId && a.newFileName) {
@@ -146,16 +154,37 @@ export async function applyMerge(a: ApplyArgs): Promise<ApplyOk | ApplyFail> {
         cells.push({ staffId: w.staffId, date: asDate(w.date), before: stateOf(before), after });
       }
 
+      const agreed = new Map<string, { staffId: string; date: string; value: string | null }>();
+      if (fileId) {
+        for (const e of c.equal) agreed.set(`${e.staffId}|${e.date}`, { staffId: e.staffId, date: e.date, value: e.shiftTypeId });
+        for (const w of writes) if (rowByKey.get(w.key)?.class !== "in-file-conflict") agreed.set(w.key, { staffId: w.staffId, date: w.date, value: w.shiftTypeId });
+      }
       const placed = writes.filter((w) => w.shiftTypeId !== null).length;
       const run = await tx.mergeRun.create({
         data: {
           fileId, fileLabel: label, userId: a.user.id, userName: a.user.name, fileName: a.fileName.slice(0, 200), fileHash,
           rangeStart: asDate(a.range.start), rangeEnd: asDate(a.range.end), direction: "into-yosched",
-          counts: { placed, removed: writes.length - placed }, applyKey: a.applyKey,
+          counts: { placed, removed: writes.length - placed, agreed: agreed.size }, applyKey: a.applyKey,
         },
         select: { id: true },
       });
-      await tx.mergeRunCell.createMany({ data: cells.map((x) => ({ runId: run.id, staffId: x.staffId, date: x.date, before: x.before ?? undefined, after: x.after ?? undefined })) });
+      if (fileId && agreed.size) {
+        const prior = new Map<string, { value: string | null; revision: string | null }>(
+          (snap.baselines ?? []).map((b) => [`${b.staffId}|${day(b.date)}`, { value: b.value, revision: b.revision ?? null }]),
+        );
+        const targets = [...agreed.values()];
+        await tx.mergeBaseline.deleteMany({ where: { fileId, OR: targets.map((t) => ({ staffId: t.staffId, date: asDate(t.date) })) } });
+        await tx.mergeBaseline.createMany({ data: targets.map((t) => ({ fileId: fileId!, staffId: t.staffId, date: asDate(t.date), value: t.value, revision: run.id })) });
+        await tx.mergeRunBaseline.createMany({
+          data: targets.map((t) => {
+            const was = prior.get(`${t.staffId}|${t.date}`);
+            return { runId: run.id, staffId: t.staffId, date: asDate(t.date), existed: !!was, before: was?.value ?? null, beforeRevision: was?.revision ?? null, after: t.value, afterRevision: run.id };
+          }),
+        });
+        // A Forget from a page loaded before this merge must now be refused (its version is stale).
+        await tx.mergeFile.update({ where: { id: fileId }, data: { updatedAt: new Date() } });
+      }
+      if (cells.length) await tx.mergeRunCell.createMany({ data: cells.map((x) => ({ runId: run.id, staffId: x.staffId, date: x.date, before: x.before ?? undefined, after: x.after ?? undefined })) });
       await tx.mergeRun.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - a.settings.historyDays * 86_400_000) } } });
       return { ok: true as const, replay: false, runId: run.id, cells: writes.map((w) => ({ staffId: w.staffId, date: w.date })) };
     }, DAY_CAP_TX);

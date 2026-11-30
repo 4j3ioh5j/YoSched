@@ -8,6 +8,7 @@ type Row = Record<string, unknown>;
 const h = vi.hoisted(() => ({
   log: [] as string[], run: null as Row | null, cells: [] as Row[], current: new Map<string, Row>(),
   staffIds: ["a", "b"], shiftIds: ["or", "call"], warnings: new Map<string, { message: string }[]>(),
+  journal: [] as Row[], baselines: new Map<string, Row>(), fileId: "f1" as string | null,
 }));
 vi.mock("../pay-periods-server", () => ({ getPayPeriods: async () => [] }));
 vi.mock("../merge-review-run", async (orig) => ({
@@ -25,7 +26,7 @@ vi.mock("../prisma", () => {
   const key = (s: string, d: Date) => `${s}|${d.toISOString().slice(0, 10)}`;
   const tx = {
     mergeRun: {
-      findUnique: async () => (h.run ? { ...h.run, cells: h.cells } : null),
+      findUnique: async () => (h.run ? { ...h.run, fileId: h.fileId, cells: h.cells, baselines: h.journal } : null),
       updateMany: async (a: { where: Row; data: Row }) => {
         if (!h.run || h.run.undoState !== a.where.undoState) return { count: 0 };
         h.log.push(`run:${a.data.undoState}`);
@@ -34,6 +35,18 @@ vi.mock("../prisma", () => {
       },
     },
     staff: { findMany: async () => h.staffIds.map((id) => ({ id })) },
+    mergeBaseline: {
+      findMany: async () => [...h.baselines.values()],
+      upsert: async (a: { where: { fileId_staffId_date: { staffId: string; date: Date } }; update: Row }) => {
+        const k = `${a.where.fileId_staffId_date.staffId}|${a.where.fileId_staffId_date.date.toISOString().slice(0, 10)}`;
+        h.log.push(`baseline:set:${k}`); h.baselines.set(k, { ...(h.baselines.get(k) ?? {}), ...a.update }); return {};
+      },
+      deleteMany: async (a: { where: { staffId: string; date: Date } }) => {
+        const k = `${a.where.staffId}|${a.where.date.toISOString().slice(0, 10)}`;
+        h.log.push(`baseline:delete:${k}`); h.baselines.delete(k); return { count: 1 };
+      },
+    },
+    mergeFile: { update: async () => { h.log.push("touch"); return {}; } },
     shiftType: { findMany: async () => h.shiftIds.map((id) => ({ id })) },
     assignment: {
       findMany: async () => [...h.current.values()],
@@ -53,6 +66,7 @@ const liveAs = (staffId: string, s: typeof after, over: Row = {}) => ({ staffId,
 
 beforeEach(() => {
   h.log = []; h.staffIds = ["a", "b"]; h.shiftIds = ["or", "call"]; h.warnings = new Map();
+  h.journal = []; h.baselines = new Map(); h.fileId = "f1";
   h.run = { id: "run1", undoState: "none" };
   h.cells = [
     // JSON from the database: keys in another order than the code writes them.
@@ -106,5 +120,40 @@ describe("undoMerge", () => {
     const r = await undoMerge("run1", { id: "u2" });
     expect(r).toMatchObject({ ok: true, state: "full", warnings: ["AA is not eligible for CALL on 2026-12-05."] });
     expect(h.log).toContain("restore:a");
+  });
+  describe("agreed values (slice 6a)", () => {
+    const jr = (staffId: string, over: Row = {}) => ({ staffId, date: D, existed: true, before: "call", beforeRevision: "old", after: "or", afterRevision: "run1", ...over });
+    const bl = (staffId: string, revision: string, value: string | null = "or") => [`${staffId}|2026-12-05`, { staffId, date: D, value, revision }] as const;
+    it("puts each agreed value back while it still carries this run's revision (deleting one that did not exist)", async () => {
+      h.journal = [jr("a"), jr("b", { existed: false, before: null, beforeRevision: null })];
+      h.baselines = new Map([bl("a", "run1"), bl("b", "run1")]);
+      const r = await undoMerge("run1", { id: "u2" });
+      expect(r).toMatchObject({ ok: true, state: "full" });
+      expect(h.baselines.get("a|2026-12-05")).toMatchObject({ value: "call", revision: "old" });
+      expect(h.baselines.has("b|2026-12-05")).toBe(false);
+      expect(h.log).toContain("touch");
+    });
+    it("a later agreement (another revision, even the same value) is left alone and makes it partial", async () => {
+      h.journal = [jr("a")];
+      h.baselines = new Map([bl("a", "run2")]);
+      const r = await undoMerge("run1", { id: "u2" });
+      expect(r).toMatchObject({ ok: true, state: "partial", agreedLeftAlone: 1 });
+      expect(h.baselines.get("a|2026-12-05")).toMatchObject({ revision: "run2" });
+    });
+    it("a run that only recorded agreement can be undone", async () => {
+      h.cells = [];
+      h.journal = [jr("a")];
+      h.baselines = new Map([bl("a", "run1")]);
+      const r = await undoMerge("run1", { id: "u2" });
+      expect(r).toMatchObject({ ok: true, state: "full" });
+      expect(h.log).toContain("baseline:set:a|2026-12-05");
+    });
+    it("a forgotten file identity is never recreated: its agreed values are skipped and reported", async () => {
+      h.fileId = null;
+      h.journal = [jr("a")];
+      const r = await undoMerge("run1", { id: "u2" });
+      expect(r).toMatchObject({ ok: true, state: "partial", agreedLeftAlone: 1 });
+      expect(h.log.some((l) => l.startsWith("baseline:"))).toBe(false);
+    });
   });
 });

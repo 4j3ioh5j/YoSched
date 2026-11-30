@@ -1101,6 +1101,9 @@ model MergeBaseline {
   staffId   String
   date      DateTime  @db.Date
   value     String?
+  /// Card #611 slice 6a: the merge run that wrote this agreed value; Undo puts a value back only
+  /// while it still carries that run's revision (a later agreement is never overwritten).
+  revision  String?
   updatedAt DateTime  @updatedAt
 
   @@unique([fileId, staffId, date])
@@ -1128,6 +1131,7 @@ model MergeRun {
   applyKey   String?        @unique
   createdAt  DateTime       @default(now())
   cells      MergeRunCell[]
+  baselines  MergeRunBaseline[]
 
   @@index([createdAt])
   @@map("merge_runs")
@@ -1158,4 +1162,23 @@ model MergeStaffAlias {
 
   @@unique([staffId, normalized])
   @@map("merge_staff_aliases")
+}
+
+// Card #611 slice 6a: each agreed value a merge wrote, with what was there before, for Undo.
+// existed false = there was no agreed value (Undo deletes the row); a null before with existed
+// true = "agreed empty". Undo restores only while the row still carries afterRevision.
+model MergeRunBaseline {
+  id             String   @id @default(cuid())
+  runId          String
+  run            MergeRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  staffId        String
+  date           DateTime @db.Date
+  existed        Boolean
+  before         String?
+  beforeRevision String?
+  after          String?
+  afterRevision  String
+
+  @@index([runId])
+  @@map("merge_run_baselines")
 }
