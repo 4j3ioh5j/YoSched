@@ -48,3 +48,15 @@ describe("merge history and Undo routes", () => {
     expect(h.synced).toEqual([]);
   });
 });
+
+// Card #611 slice 6b-2b: confirming one download needs "who may merge".
+vi.mock("@/lib/merge-confirm", () => ({ confirmExport: async (id: string) => (id === "done" ? { ok: false, status: 409, error: "already" } : { ok: true, runId: "r9", agreed: 2, skipped: [] }) }));
+import { POST as CONFIRM } from "../exports/[id]/confirm/route";
+describe("POST /api/schedule/merge/exports/[id]/confirm", () => {
+  it("confirms, or passes a refusal through; 403 without permission", async () => {
+    expect(await (await CONFIRM({} as NextRequest, { params: Promise.resolve({ id: "e1" }) })).json()).toMatchObject({ runId: "r9", agreed: 2 });
+    expect((await CONFIRM({} as NextRequest, { params: Promise.resolve({ id: "done" }) })).status).toBe(409);
+    h.perms = ["schedule:view"];
+    expect((await CONFIRM({} as NextRequest, { params: Promise.resolve({ id: "e1" }) })).status).toBe(403);
+  });
+});

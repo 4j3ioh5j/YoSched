@@ -42,19 +42,22 @@ const same = (a: CellState, b: CellState) =>
 class Refused extends Error { constructor(public readonly status: number, msg: string) { super(msg); } }
 
 export async function undoMerge(runId: string, user: { id: string }, settings: MergeSettings = MERGE_SETTINGS_DEFAULTS): Promise<UndoResult> {
-  const head = await prisma.mergeRun.findUnique({ where: { id: runId }, select: { id: true, cells: { select: { date: true } }, baselines: { select: { date: true } } } });
+  const head = await prisma.mergeRun.findUnique({ where: { id: runId }, select: { id: true, direction: true, cells: { select: { date: true } }, baselines: { select: { date: true } } } });
   if (!head) return { ok: false, status: 404, error: "That merge is no longer in the history." };
   // Every date the run touched: its schedule cells AND its agreed values.
   const dates = [...head.cells, ...head.baselines].map((c) => day(c.date)).sort();
-  if (dates.length === 0) return { ok: false, status: 409, error: "That merge changed nothing to undo." };
+  // Card #611 slice 6b-2b: undoing a "saved to SharePoint" confirmation always works, even one that
+  // agreed nothing: it makes that download confirmable again (review #3656).
+  const confirmRun = head.direction === "confirm-export";
+  if (dates.length === 0 && !confirmRun) return { ok: false, status: 409, error: "That merge changed nothing to undo." };
   // getPayPeriods may regenerate rows in a transaction of its own: never inside ours.
-  const payPeriods = await getPayPeriods();
-  const span = liveSpan({ start: dates[0], end: dates[dates.length - 1] }, payPeriods);
-  const lock = monthDays(span.start, span.end); // every month the rule report reads
+  const payPeriods = dates.length ? await getPayPeriods() : [];
+  const span = dates.length ? liveSpan({ start: dates[0], end: dates[dates.length - 1] }, payPeriods) : null;
+  const lock = span ? monthDays(span.start, span.end) : { dates: [] as string[] }; // every month the rule report reads
 
   try {
     return await prisma.$transaction(async (tx) => {
-      await lockDayCaps(tx, lock.dates); // before any read
+      if (lock.dates.length) await lockDayCaps(tx, lock.dates); // before any read
       const run = await tx.mergeRun.findUnique({
         where: { id: runId },
         select: {
@@ -143,6 +146,7 @@ export async function undoMerge(runId: string, user: { id: string }, settings: M
         }
       }
       if (agreedBack.length) await tx.mergeFile.update({ where: { id: run.fileId! }, data: { updatedAt: new Date() } });
+      if (confirmRun) await tx.mergeExport.updateMany({ where: { confirmedRunId: runId }, data: { confirmedAt: null, confirmedRunId: null } });
       return { ok: true as const, state, restored: restore.map((r) => ({ staffId: r.staffId, date: day(r.date) })), leftAlone, warnings, agreedLeftAlone };
     }, DAY_CAP_TX);
   } catch (e) {

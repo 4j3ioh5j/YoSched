@@ -67,3 +67,32 @@ describe("liveSpan covers the print spill day", () => {
     expect(liveSpan({ start: "2026-10-15", end: "2026-10-15" }, []).start).toBe("2026-10-01");
   });
 });
+
+// Card #611 slice 6b-2b: a cell a not-yet-confirmed download holds (YoSched's value) while this
+// upload still shows something else is marked "sent", with that download.
+describe("sent, not confirmed, in the review", () => {
+  const withExports = (exports: unknown[]) => {
+    const base = snap([{ staffId: "a", date: "2026-12-07", shiftTypeId: "or" }]) as unknown as { shiftTypes: unknown[] };
+    return { ...base, shiftTypes: [...base.shiftTypes, { id: "call", code: "CALL", dedicatedColumn: false, isOffShift: false, isLeave: false }], exports } as unknown as MergeData;
+  };
+  const D = new Date("2026-12-07T00:00:00Z");
+  const sheetA = (v: string): RawSheet[] => [{ name: "DEC 2026", rows: [["DATE", "AA"], [{ date: "2026-12-07" }, v]] }];
+  const settingsX = { ...args, settings: { ...MERGE_SETTINGS_DEFAULTS } };
+  it("marks the row with the newest unconfirmed download holding YoSched's value; lists the downloads", () => {
+    const r = computeReview(settingsX, sheetA("CALL"), "h", withExports([
+      { id: "e2", exportedAt: new Date(20), rangeStart: D, rangeEnd: D, layout: "yosched", fileName: "f", cells: [{ staffId: "a", date: D, value: "or" }] },
+      { id: "e1", exportedAt: new Date(10), rangeStart: D, rangeEnd: D, layout: "yosched", fileName: "f", cells: [{ staffId: "a", date: D, value: "or" }] },
+    ]), { defaults: true });
+    if (!r.ok) throw new Error(r.error);
+    const row = (r.review.rows as { staffId: string; sent: unknown }[]).find((x) => x.staffId === "a");
+    expect(row?.sent).toMatchObject({ exportId: "e2" });
+    expect((r.review.exports as unknown[]).length).toBe(2);
+  });
+  it("a download holding another value says nothing", () => {
+    const r = computeReview(settingsX, sheetA("CALL"), "h", withExports([
+      { id: "e1", exportedAt: new Date(10), rangeStart: D, rangeEnd: D, layout: "yosched", fileName: "f", cells: [{ staffId: "a", date: D, value: "x" }] },
+    ]), { defaults: true });
+    if (!r.ok) throw new Error(r.error);
+    expect((r.review.rows as { staffId: string; sent: unknown }[]).find((x) => x.staffId === "a")?.sent).toBeNull();
+  });
+});

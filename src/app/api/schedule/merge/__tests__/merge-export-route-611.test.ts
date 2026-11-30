@@ -5,12 +5,18 @@ import { MERGE_SETTINGS_DEFAULTS } from "@/lib/merge-settings";
 // Card #611 slice 6b-1: POST /api/schedule/merge/export. "Who may merge" before the upload is
 // read; the reply is the file with its name; nothing is written.
 
-const h = vi.hoisted(() => ({ perms: ["schedule:edit"] as string[], bodyRead: false, calls: 0, writes: 0 }));
+const h = vi.hoisted(() => ({ perms: ["schedule:edit"] as string[], bodyRead: false, calls: 0, writes: 0, sent: null as unknown, exports: [] as unknown[], cells: [] as unknown[], failFk: false }));
 vi.mock("@/lib/auth-guard", () => ({ getSession: async () => ({ error: null, session: { user: { id: "u1" } }, userId: "u1", permissions: h.perms, staffId: null }) }));
-vi.mock("@/lib/prisma", () => ({ prisma: { mergeSettings: { findUnique: async () => ({ ...MERGE_SETTINGS_DEFAULTS, id: "default", updatedAt: new Date(1) }) } } }));
+vi.mock("@/lib/prisma", () => {
+  const tx = {
+    mergeExport: { create: async (a: { data: unknown }) => { if (h.failFk) throw Object.assign(new Error("fk"), { code: "P2003" }); h.exports.push(a.data); return { id: "e1" }; } },
+    mergeExportCell: { createMany: async (a: { data: unknown[] }) => { h.cells.push(...a.data); return { count: a.data.length }; } },
+  };
+  return { prisma: { mergeSettings: { findUnique: async () => ({ ...MERGE_SETTINGS_DEFAULTS, id: "default", updatedAt: new Date(1) }) }, $transaction: async (fn: (t: unknown) => unknown) => fn(tx) } };
+});
 vi.mock("@/lib/merge-export-run", async (orig) => ({
   ...(await orig<typeof import("@/lib/merge-export-run")>()),
-  runExport: async () => { h.calls++; return { ok: true, bytes: new Uint8Array([1, 2]), name: "MD merged 2026-11-30.xlsx", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }; },
+  runExport: async () => { h.calls++; return { ok: true, bytes: new Uint8Array([1, 2]), name: "MD merged 2026-11-30.xlsx", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", sent: h.sent }; },
 }));
 
 import { POST } from "../export/route";
@@ -24,7 +30,7 @@ function upload(): NextRequest {
   const body = new ReadableStream<Uint8Array>({ async pull(c) { h.bodyRead = true; const { done, value } = await reader.read(); if (done) c.close(); else c.enqueue(value); } }, { highWaterMark: 0 });
   return { headers: new Headers(r.headers), body } as unknown as NextRequest;
 }
-beforeEach(() => { h.perms = ["schedule:edit"]; h.bodyRead = false; h.calls = 0; });
+beforeEach(() => { h.perms = ["schedule:edit"]; h.bodyRead = false; h.calls = 0; h.sent = null; h.exports = []; h.cells = []; h.failFk = false; });
 
 describe("POST /api/schedule/merge/export", () => {
   it("returns the file with its name, type and no caching", async () => {
@@ -40,5 +46,18 @@ describe("POST /api/schedule/merge/export", () => {
     expect((await POST(upload())).status).toBe(403);
     expect(h.bodyRead).toBe(false);
     expect(h.calls).toBe(0);
+  });
+  it("a named file's download is recorded as one export with the cells it holds (slice 6b-2b)", async () => {
+    h.sent = { fileId: "f1", layout: "yosched", cells: [{ staffId: "a", date: "2026-12-05", value: "or", baselineRevision: "r1" }] };
+    expect((await POST(upload())).status).toBe(200);
+    expect(h.exports).toEqual([expect.objectContaining({ fileId: "f1", layout: "yosched", fileName: "MD merged 2026-11-30.xlsx" })]);
+    expect(h.cells).toEqual([expect.objectContaining({ exportId: "e1", staffId: "a", value: "or", baselineRevision: "r1" })]);
+  });
+  it("no file identity records nothing; a file forgotten meanwhile still downloads", async () => {
+    expect((await POST(upload())).status).toBe(200);
+    expect(h.exports).toEqual([]);
+    h.sent = { fileId: "gone", layout: "yosched", cells: [] };
+    h.failFk = true;
+    expect((await POST(upload())).status).toBe(200);
   });
 });

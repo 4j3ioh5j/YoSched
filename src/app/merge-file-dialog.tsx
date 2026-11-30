@@ -14,7 +14,7 @@ import { bulkPick, placedValue, type ReviewPick } from "@/lib/merge-review";
 import type { DiffRow } from "@/lib/merge-file-diff";
 
 type Warning = { kind: string; id: string; blocking: boolean; message: string };
-type Row = DiffRow & { pick: ReviewPick; version: string | null; locked: boolean; warnings: Warning[] };
+type Row = DiffRow & { pick: ReviewPick; version: string | null; locked: boolean; warnings: Warning[]; sent?: { exportId: string; exportedAt: string } | null };
 type Review = {
   fileHash: string;
   layout: { source: string; why?: string; name?: string | null; sheets?: string[] | null };
@@ -26,6 +26,7 @@ type Review = {
   listDiffs?: { aggId: string; date: string; onlyInFile: string[]; onlyInYoSched: string[]; unknown: string[]; text: string }[];
   rows: Row[];
   countDiffs: { countId: string; date: string; file: number; yosched: number }[];
+  exports?: { id: string; exportedAt: string; rangeStart: string; rangeEnd: string; layout: string; fileName: string; cells: number }[];
   live: { staffId: string; date: string; shiftTypeId: string; isLocked: boolean }[];
 };
 type Start = { range: { start: string; end: string } | null; files: { id: string; name: string }[]; today: string; outputFormat?: "yosched" | "original" };
@@ -217,6 +218,14 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
       const b = await r.json().catch(() => null);
       if (!mounted.current) return;
       if (r.ok) {
+        // A file named just now: keep its id, so a download right after is recorded for it (#3656).
+        if (b?.fileId && !fileId) {
+          const id = b.fileId as string;
+          const name = newFileName.trim();
+          setFileId(id);
+          setStart((s) => (s && !s.files.some((f) => f.id === id) ? { ...s, files: [...s.files, { id, name }] } : s));
+          setNewFileName("");
+        }
         // No reload yet: the merged file can be downloaded first (the file and review stay here).
         setApplied(true);
         scheduleChanged.current = true;
@@ -270,6 +279,26 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
       if (my === dlSeq.current && mounted.current && !(e instanceof DOMException && e.name === "AbortError")) setError(e instanceof Error ? e.message : "The merged file could not be made.");
     } finally {
       if (my === dlSeq.current && mounted.current) setDownloading(false);
+    }
+  }
+
+  async function confirmSaved(e: NonNullable<Review["exports"]>[number]) {
+    if (!window.confirm(`Mark the merged file downloaded ${new Date(e.exportedAt).toLocaleString(undefined, { hour12: false })} (${e.rangeStart} to ${e.rangeEnd}) as saved to SharePoint? Its ${e.cells} changed cells become the agreed values. Only do this if THIS file is the one now in SharePoint.`)) return;
+    setApplying(true);
+    setError(null);
+    try {
+      const r = await fetch(`/api/schedule/merge/exports/${encodeURIComponent(e.id)}/confirm`, { method: "POST" });
+      const b = await r.json().catch(() => null);
+      if (!mounted.current) return;
+      if (!r.ok) { setError(b?.error ?? `The server answered ${r.status}.`); return; }
+      const skipped = (b.skipped?.length ?? 0) as number;
+      setApplyNote(`Marked as saved: ${b.agreed} agreed value${b.agreed === 1 ? "" : "s"} recorded${skipped ? `; ${skipped} left as they were (changed or agreed again since the download)` : ""}. Compare again to see the result. This can be undone in the history.`);
+      invalidate();
+      setHistory(null);
+    } catch (err) {
+      if (mounted.current) setError(err instanceof Error ? err.message : "Could not mark the file as saved.");
+    } finally {
+      if (mounted.current) setApplying(false);
     }
   }
 
@@ -397,6 +426,17 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
             )}
             {review.layout.why === "one" && <p className="text-xs text-slate-400">Using the saved layout &quot;{review.layout.name}&quot;.</p>}
             {!review.listColumnsCompared && <p className="text-xs text-slate-500">List columns are not compared yet; they are never merged.</p>}
+            {(review.exports?.length ?? 0) > 0 && (
+              <div className="text-xs text-slate-300 space-y-1">
+                <p className="text-slate-400">Merged files downloaded for this file and not yet marked as saved to SharePoint (sent, not confirmed):</p>
+                {review.exports!.map((e) => (
+                  <div key={e.id} className="flex flex-wrap items-center gap-2">
+                    <span>{new Date(e.exportedAt).toLocaleString(undefined, { hour12: false })} · {e.rangeStart} to {e.rangeEnd} · {e.cells} changed cell{e.cells === 1 ? "" : "s"}</span>
+                    <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} disabled={applying || busy} onClick={() => void confirmSaved(e)}>Mark as saved to SharePoint</button>
+                  </div>
+                ))}
+              </div>
+            )}
             {(review.listDiffs?.length ?? 0) > 0 && (
               <details className="text-xs text-slate-400">
                 <summary className="cursor-pointer text-amber-300">{review.listDiffs!.length} list-column cell{review.listDiffs!.length === 1 ? "" : "s"} differ from YoSched (shown only; list columns are never merged)</summary>
@@ -499,6 +539,7 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
                       </td>
                       <td className="p-1">
                         {r.warnings.map((w, i) => <div key={`h${i}`} className={w.blocking ? "text-red-400" : hardStale ? "text-slate-500" : "text-amber-300"}>{w.message}</div>)}
+                        {r.sent && <div className="text-sky-300">In the merged file downloaded {new Date(r.sent.exportedAt).toLocaleDateString()}, but not in this upload: SharePoint may not have that file yet.</div>}
                       </td>
                     </tr>
                   );

@@ -60,3 +60,21 @@ describe("the agreed-value revisions migration", () => {
     expect(sql6a).not.toMatch(/REFERENCES "(staff|shift_types|users)"/);
   });
 });
+
+// Card #611 slice 6b-2b: each downloaded merged file and the cells it holds (sent, not confirmed).
+const sql6b = readFileSync(path.join(__dirname, "../../../prisma/migrations/20261217000000_file_merge_exports/migration.sql"), "utf8");
+describe("the merged-file exports migration", () => {
+  it("only adds two tables, both backed up, pointing at no staff, shift or user", () => {
+    expect(sql6b).not.toMatch(/\bDROP\b|ALTER TABLE "(?!merge_export)/i);
+    for (const t of ["merge_exports", "merge_export_cells"]) {
+      expect(sql6b).toContain(`CREATE TABLE "${t}"`);
+      expect(EXCLUDED_TABLES as readonly string[]).not.toContain(t);
+    }
+    expect(sql6b).not.toMatch(/REFERENCES "(staff|shift_types|users)"/);
+  });
+  it("forgetting a file forgets its exports; an export's cells go with it", () => {
+    expect(sql6b).toMatch(/"merge_exports_fileId_fkey" FOREIGN KEY \("fileId"\) REFERENCES "merge_files"\("id"\) ON DELETE CASCADE/);
+    expect(sql6b).toMatch(/"merge_export_cells_exportId_fkey" FOREIGN KEY \("exportId"\) REFERENCES "merge_exports"\("id"\) ON DELETE CASCADE/);
+    expect(sql6b).toMatch(/UNIQUE INDEX "merge_export_cells_exportId_staffId_date_key"/);
+  });
+});

@@ -36,7 +36,7 @@ export type CellState = {
   shiftTypeId: string; isLocked: boolean; source: string; autoMonth: string | null; autoShiftTypeId: string | null;
   notes: string | null; updatedBy: string | null; updatedAt: string;
 } | null;
-export type ApplyOk = { ok: true; replay: boolean; runId: string; cells: { staffId: string; date: string }[] };
+export type ApplyOk = { ok: true; replay: boolean; runId: string; cells: { staffId: string; date: string }[]; fileId: string | null };
 export type ApplyFail = { ok: false; status: number; error: string; stale?: string[]; unseen?: string[]; vanished?: string[] };
 
 export class MergeRefused extends Error {
@@ -62,8 +62,8 @@ export async function applyMerge(a: ApplyArgs): Promise<ApplyOk | ApplyFail> {
   const read = await readScheduleFile(a.fileName, a.bytes, readLimitsFrom(a.settings));
   if (!read.ok) return { ok: false, status: 400, error: read.error };
   const fileHash = createHash("sha256").update(a.bytes).digest("hex");
-  const earlier = await prisma.mergeRun.findUnique({ where: { applyKey: a.applyKey }, select: { id: true, cells: { select: { staffId: true, date: true } } } });
-  if (earlier) return { ok: true, replay: true, runId: earlier.id, cells: earlier.cells.map((c) => ({ staffId: c.staffId, date: day(c.date) })) };
+  const earlier = await prisma.mergeRun.findUnique({ where: { applyKey: a.applyKey }, select: { id: true, fileId: true, cells: { select: { staffId: true, date: true } } } });
+  if (earlier) return { ok: true, replay: true, runId: earlier.id, cells: earlier.cells.map((c) => ({ staffId: c.staffId, date: day(c.date) })), fileId: earlier.fileId };
   // getPayPeriods may regenerate rows in a transaction of its own: never inside ours.
   const payPeriods = await getPayPeriods();
   // Every month the checks read (whole pay periods and a day either side), not only the range's.
@@ -73,8 +73,8 @@ export async function applyMerge(a: ApplyArgs): Promise<ApplyOk | ApplyFail> {
   try {
     return await prisma.$transaction(async (tx) => {
       await lockDayCaps(tx, lock.dates); // every day of every affected month, before any read
-      const again = await tx.mergeRun.findUnique({ where: { applyKey: a.applyKey }, select: { id: true, cells: { select: { staffId: true, date: true } } } });
-      if (again) return { ok: true as const, replay: true, runId: again.id, cells: again.cells.map((c) => ({ staffId: c.staffId, date: day(c.date) })) };
+      const again = await tx.mergeRun.findUnique({ where: { applyKey: a.applyKey }, select: { id: true, fileId: true, cells: { select: { staffId: true, date: true } } } });
+      if (again) return { ok: true as const, replay: true, runId: again.id, cells: again.cells.map((c) => ({ staffId: c.staffId, date: day(c.date) })), fileId: again.fileId };
 
       const snap = await loadMergeData(tx, a, payPeriods);
       if (a.fileId && !snap.file) throw new MergeRefused({ ok: false, status: 409, error: "That file was forgotten in Settings. Choose the file again." });
@@ -186,13 +186,13 @@ export async function applyMerge(a: ApplyArgs): Promise<ApplyOk | ApplyFail> {
       }
       if (cells.length) await tx.mergeRunCell.createMany({ data: cells.map((x) => ({ runId: run.id, staffId: x.staffId, date: x.date, before: x.before ?? undefined, after: x.after ?? undefined })) });
       await tx.mergeRun.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - a.settings.historyDays * 86_400_000) } } });
-      return { ok: true as const, replay: false, runId: run.id, cells: writes.map((w) => ({ staffId: w.staffId, date: w.date })) };
+      return { ok: true as const, replay: false, runId: run.id, cells: writes.map((w) => ({ staffId: w.staffId, date: w.date })), fileId };
     }, DAY_CAP_TX);
   } catch (e) {
     if (e instanceof MergeRefused) return e.fail;
     if ((e as { code?: string }).code === "P2002" && String((e as { meta?: { target?: unknown } }).meta?.target ?? "").includes("applyKey")) {
-      const run = await prisma.mergeRun.findUnique({ where: { applyKey: a.applyKey }, select: { id: true, cells: { select: { staffId: true, date: true } } } });
-      if (run) return { ok: true, replay: true, runId: run.id, cells: run.cells.map((x) => ({ staffId: x.staffId, date: day(x.date) })) };
+      const run = await prisma.mergeRun.findUnique({ where: { applyKey: a.applyKey }, select: { id: true, fileId: true, cells: { select: { staffId: true, date: true } } } });
+      if (run) return { ok: true, replay: true, runId: run.id, cells: run.cells.map((x) => ({ staffId: x.staffId, date: day(x.date) })), fileId: run.fileId };
     }
     throw e;
   }

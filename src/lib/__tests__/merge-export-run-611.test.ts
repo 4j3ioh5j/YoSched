@@ -12,7 +12,7 @@ vi.mock("../merge-review-run", () => ({
   loadMergeData: async () => ({}),
   computeReview: (a: Record<string, unknown>) => { h.reviewArgs.push(a); return { ok: true, match: { sheets: [] } }; },
 }));
-vi.mock("../merge-original", () => ({ buildOriginal: async (a: unknown) => { h.originalArgs.push(a); return { ok: true, bytes: new Uint8Array([9]) }; } }));
+vi.mock("../merge-original", () => ({ buildOriginal: async (a: unknown) => { h.originalArgs.push(a); return { ok: true, bytes: new Uint8Array([9]), writes: [] }; } }));
 vi.mock("../export-input-db", async () => {
   const { input: inp } = await import("./fixtures/export-input");
   return { loadExportInput: async (_tx: unknown, span: unknown) => { h.spans.push(span); return { ...inp(), zone: "America/Chicago" }; } };

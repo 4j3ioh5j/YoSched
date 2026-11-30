@@ -27,11 +27,17 @@ export type OriginalArgs = {
 
 
 /** The cells to write: (sheet, row, col) → YoSched's value, by the blank-cell rule. */
-export function originalWrites(a: Omit<OriginalArgs, "bytes">): { sheet: string; row: number; col: number; value: CellValue; text: string }[] {
+export type OriginalWrite = {
+  sheet: string; row: number; col: number; value: CellValue; text: string;
+  /** For a person's column: who, which day, and the shift written (null = left empty). */
+  staffId: string | null; date: string; shiftTypeId: string | null;
+};
+export function originalWrites(a: Omit<OriginalArgs, "bytes">): OriginalWrite[] {
   const code = new Map(a.input.assignments.map((x) => [`${x.staffId}|${x.date}`, x.code] as const));
+  const shiftId = new Map(a.input.assignments.map((x) => [`${x.staffId}|${x.date}`, x.shiftTypeId] as const));
   const initials = new Map(a.input.staff.map((p) => [p.id, p.initials] as const));
   const printed = printedTextsByDate(a.input, a.range, a.now).byDate;
-  const out: { sheet: string; row: number; col: number; value: CellValue; text: string }[] = [];
+  const out: OriginalWrite[] = [];
   for (const s of a.match.sheets) {
     const raw = a.read.sheets.find((x) => x.name === s.name);
     if (!raw) continue;
@@ -50,14 +56,15 @@ export function originalWrites(a: Omit<OriginalArgs, "bytes">): { sheet: string;
         if (file === "" && a.settings.exportBlankCells === "leave") continue;
         if (file === yo) continue;
         const value: CellValue = yo === "" ? { kind: "empty" } : t.kind === "count" && /^\d+(\.\d+)?$/.test(yo) ? { kind: "number", n: Number(yo) } : { kind: "text", text: yo };
-        out.push({ sheet: s.name, row, col: c.col, value, text: yo });
+        const person = t.kind === "staff" ? t.staffId : null;
+        out.push({ sheet: s.name, row, col: c.col, value, text: yo, staffId: person, date: iso, shiftTypeId: person && yo !== "" ? shiftId.get(`${person}|${iso}`) ?? null : null });
       }
     }
   }
   return out;
 }
 
-export async function buildOriginal(a: OriginalArgs): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; error: string }> {
+export async function buildOriginal(a: OriginalArgs): Promise<{ ok: true; bytes: Uint8Array; writes: OriginalWrite[] } | { ok: false; error: string }> {
   const writes = originalWrites(a);
   if (a.read.kind === "csv") {
     const fmt = a.read.csv;
@@ -67,7 +74,8 @@ export async function buildOriginal(a: OriginalArgs): Promise<{ ok: true; bytes:
       while (r.length <= w.col) r.push("");
       r[w.col] = w.text;
     }
-    return encodeCsv(grid, fmt);
+    const enc = encodeCsv(grid, fmt);
+    return enc.ok ? { ok: true, bytes: enc.bytes, writes } : enc;
   }
   const cells: CellWrite[] = writes.map((w) => ({ sheet: w.sheet, ref: `${colLetters(w.col)}${w.row + 1}`, value: w.value }));
   const patched = patchXlsx(a.bytes, cells);
@@ -75,5 +83,5 @@ export async function buildOriginal(a: OriginalArgs): Promise<{ ok: true; bytes:
   // The written file must pass exactly the limits a later upload of it will meet (review #3650).
   const back = await readScheduleFile("merged.xlsx", patched.bytes, readLimitsFrom(a.settings));
   if (!back.ok) return { ok: false, error: `The merged file could not be read back (${back.error})` };
-  return { ok: true, bytes: patched.bytes };
+  return { ok: true, bytes: patched.bytes, writes };
 }

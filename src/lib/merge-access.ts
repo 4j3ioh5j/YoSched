@@ -5,12 +5,13 @@ import { mayMerge, mergeSettingsFromRow, type MergeSettings } from "./merge-sett
 import { bad } from "./merge-form";
 
 export async function mergeAccess(): Promise<
-  { ok: true; settings: MergeSettings; userId: string; permissions: string[]; staffId: string | null } | { ok: false; response: Response }
+  { ok: true; settings: MergeSettings; userId: string; userName: string; permissions: string[]; staffId: string | null } | { ok: false; response: Response }
 > {
   const s = await getSession();
   if (s.error) return { ok: false, response: s.error };
   const settings = mergeSettingsFromRow(await prisma.mergeSettings.findUnique({ where: { id: "default" } }) as Record<string, unknown> | null);
   const permissions = s.permissions ?? [];
   if (!mayMerge(permissions, settings)) return { ok: false, response: bad("You don't have permission to merge the schedule with a file.", 403) };
-  return { ok: true, settings, userId: s.userId as string, permissions, staffId: (s.staffId ?? null) as string | null };
+  const user = (s.session as { user?: { name?: string | null; email?: string | null } } | null)?.user;
+  return { ok: true, settings, userId: s.userId as string, userName: (user?.name || user?.email || "A user").slice(0, 120), permissions, staffId: (s.staffId ?? null) as string | null };
 }

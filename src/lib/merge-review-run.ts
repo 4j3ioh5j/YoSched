@@ -85,9 +85,20 @@ export async function loadMergeData(tx: Prisma.TransactionClient, a: Pick<Review
       select: { id: true, staffId: true, date: true, shiftTypeId: true, isLocked: true, source: true, autoMonth: true, autoShiftTypeId: true, notes: true, updatedBy: true, updatedAt: true },
     }),
   ]);
+  // Card #611 slice 6b-2b: this file's downloads not yet confirmed as saved to SharePoint.
+  const exports = a.fileId
+    ? await tx.mergeExport.findMany({
+      where: { fileId: a.fileId, confirmedAt: null },
+      orderBy: { exportedAt: "desc" },
+      select: {
+        id: true, exportedAt: true, rangeStart: true, rangeEnd: true, layout: true, fileName: true,
+        cells: { select: { staffId: true, date: true, value: true } },
+      },
+    })
+    : [];
   const auto = await buildAutoScheduleInput(a.range.start, a.range.end, { client: tx, payPeriods });
   const caps = await loadDayCaps(datesIn(a.range.start, a.range.end), tx);
-  return { prefs, staff, aliases, shiftTypes, aggColumns, countColumns, layouts, baselines, file, cells, auto, caps, printStaff, printRules, printAggs };
+  return { prefs, staff, aliases, shiftTypes, aggColumns, countColumns, layouts, baselines, file, cells, auto, caps, printStaff, printRules, printAggs, exports };
 }
 export type MergeData = Awaited<ReturnType<typeof loadMergeData>>;
 export type LiveRow = MergeData["cells"][number];
@@ -179,6 +190,20 @@ export function computeReview(a: ReviewArgs, sheets: readonly RawSheet[], fileHa
 
   const warnings = checkRows(snap, diff.rows, picks, live, a.settings);
 
+  // "Sent, not confirmed": the newest unconfirmed download that holds YoSched's value here while
+  // this upload shows something else (SharePoint may not have that file yet).
+  const sentByKey = new Map<string, { exportId: string; exportedAt: string; value: string | null }[]>();
+  for (const e of snap.exports ?? []) {
+    for (const c of e.cells) {
+      const k = `${c.staffId}|${day(c.date)}`;
+      (sentByKey.get(k) ?? sentByKey.set(k, []).get(k)!).push({ exportId: e.id, exportedAt: e.exportedAt.toISOString(), value: c.value });
+    }
+  }
+  const sentNote = (r: DiffRow) => {
+    const fileValue = r.file && r.file.kind === "shift" ? r.file.shiftTypeId : null;
+    const hit = (sentByKey.get(`${r.staffId}|${r.date}`) ?? []).find((x) => x.value === r.yosched && x.value !== fileValue);
+    return hit ? { exportId: hit.exportId, exportedAt: hit.exportedAt } : null;
+  };
   const unmatched = match.sheets.flatMap((s) => s.columns.filter((c) => !c.target).map((c) => ({ sheet: s.name, col: c.col, header: c.header, reason: c.reason ?? "unknown" })));
   const review = {
     fileHash,
@@ -196,8 +221,12 @@ export function computeReview(a: ReviewArgs, sheets: readonly RawSheet[], fileHa
     rows: diff.rows.map((r) => {
       const k = `${r.staffId}|${r.date}`;
       const c = live.get(k);
-      return { ...r, pick: picks.get(k), version: c ? c.updatedAt.toISOString() : null, locked: !!c?.isLocked, warnings: warnings.get(k) ?? [] };
+      return { ...r, pick: picks.get(k), version: c ? c.updatedAt.toISOString() : null, locked: !!c?.isLocked, warnings: warnings.get(k) ?? [], sent: sentNote(r) };
     }),
+    // Card #611 slice 6b-2b: downloads of this file not yet confirmed as saved to SharePoint.
+    exports: (snap.exports ?? []).map((e) => ({
+      id: e.id, exportedAt: e.exportedAt.toISOString(), rangeStart: day(e.rangeStart), rangeEnd: day(e.rangeEnd), layout: e.layout, fileName: e.fileName, cells: e.cells.length,
+    })),
     countDiffs: diff.countDiffs,
   };
   return { ok: true, review, rows: diff.rows, picks, warnings, live, equal: diff.equal.filter((e) => inRange(e.date)), match };

@@ -47,6 +47,7 @@ vi.mock("../prisma", () => {
       },
     },
     mergeFile: { update: async () => { h.log.push("touch"); return {}; } },
+    mergeExport: { updateMany: async (a: { where: { confirmedRunId: string } }) => { h.log.push(`export:unconfirm:${a.where.confirmedRunId}`); return { count: 1 }; } },
     shiftType: { findMany: async () => h.shiftIds.map((id) => ({ id })) },
     assignment: {
       findMany: async () => [...h.current.values()],
@@ -154,6 +155,22 @@ describe("undoMerge", () => {
       const r = await undoMerge("run1", { id: "u2" });
       expect(r).toMatchObject({ ok: true, state: "partial", agreedLeftAlone: 1 });
       expect(h.log.some((l) => l.startsWith("baseline:"))).toBe(false);
+    });
+  });
+  describe("undoing a 'saved to SharePoint' confirmation (slice 6b-2b, #3656)", () => {
+    it("works even when it agreed nothing, and makes the download confirmable again", async () => {
+      h.run = { id: "run1", undoState: "none", direction: "confirm-export" };
+      h.cells = [];
+      h.journal = [];
+      const r = await undoMerge("run1", { id: "u2" });
+      expect(r).toMatchObject({ ok: true, state: "full" });
+      expect(h.log).toContain("export:unconfirm:run1");
+    });
+    it("an ordinary merge that changed nothing still can't be undone", async () => {
+      h.run = { id: "run1", undoState: "none", direction: "into-yosched" };
+      h.cells = [];
+      h.journal = [];
+      expect(await undoMerge("run1", { id: "u2" })).toMatchObject({ ok: false, status: 409 });
     });
   });
 });

@@ -154,6 +154,8 @@ describe("applyMerge", () => {
     await applyMerge(args({ newFileName: "Shared MD schedule" }));
     expect(h.log).toContain("file:Shared MD schedule");
     expect(h.runs[0]).toMatchObject({ fileId: "newfile", fileLabel: "Shared MD schedule" });
+    // Review #3656: Apply returns the new file's id, so a download right after records its export.
+    expect(await applyMerge(args({ newFileName: "Shared MD schedule", applyKey: "k2" }))).toMatchObject({ ok: true, fileId: "newfile" });
   });
   it("an explicit file pick that can no longer be placed is refused, never skipped (#3615)", async () => {
     h.rows = [row("a", "2026-12-05", { class: "file-blank", file: null, yosched: "or" })];

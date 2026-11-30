@@ -51,10 +51,10 @@ async function handlePOST(req: NextRequest) {
     void _ok;
     return NextResponse.json(rest, { status });
   }
-  if (r.replay) return NextResponse.json({ replay: true, runId: r.runId, requestChanges: [] });
+  if (r.replay) return NextResponse.json({ replay: true, runId: r.runId, fileId: r.fileId, requestChanges: [] });
   const changes = await syncRequestApprovalsAfterCommit("merge", r.cells, v.userId);
   return NextResponse.json({
-    replay: false, runId: r.runId, cells: r.cells.length,
+    replay: false, runId: r.runId, cells: r.cells.length, fileId: r.fileId,
     requestChanges: visibleRequestChanges(changes, { permissions: v.permissions, staffId: v.staffId }),
   });
 }

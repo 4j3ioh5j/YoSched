@@ -1086,6 +1086,7 @@ model MergeFile {
   updatedAt DateTime        @updatedAt
   baselines MergeBaseline[]
   runs      MergeRun[]
+  exports   MergeExport[]
 
   @@map("merge_files")
 }
@@ -1181,4 +1182,39 @@ model MergeRunBaseline {
 
   @@index([runId])
   @@map("merge_run_baselines")
+}
+
+// Card #611 slice 6b-2b: one downloaded merged file for a named file ("sent, not confirmed" until
+// the user marks THIS file as saved to SharePoint, or uploads a copy showing its values).
+model MergeExport {
+  id             String             @id @default(cuid())
+  fileId         String
+  file           MergeFile          @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  exportedAt     DateTime           @default(now())
+  rangeStart     DateTime           @db.Date
+  rangeEnd       DateTime           @db.Date
+  layout         String
+  fileName       String
+  confirmedAt    DateTime?
+  confirmedRunId String?
+  cells          MergeExportCell[]
+
+  @@index([fileId])
+  @@map("merge_exports")
+}
+
+// Card #611 slice 6b-2b: a person-day the downloaded file holds differently from the upload: its
+// value in the file (null = left empty) and the agreed value's revision when it was made, so a
+// confirmation never overwrites an agreement made since.
+model MergeExportCell {
+  id               String      @id @default(cuid())
+  exportId         String
+  export           MergeExport @relation(fields: [exportId], references: [id], onDelete: Cascade)
+  staffId          String
+  date             DateTime    @db.Date
+  value            String?
+  baselineRevision String?
+
+  @@unique([exportId, staffId, date])
+  @@map("merge_export_cells")
 }
