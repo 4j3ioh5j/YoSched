@@ -54,3 +54,16 @@ describe("list columns in the review", () => {
     expect(r.review.listDiffs).toEqual([]);
   });
 });
+
+// Review #3626: print decides a month's list members with the weekend spill day included (the
+// next month's first day when the month ends on the weekend's first day), so the review must read
+// it even for a short range in the middle of the month.
+import { liveSpan } from "../merge-review-run";
+describe("liveSpan covers the print spill day", () => {
+  it("a range inside October reads through November 1", () => {
+    expect(liveSpan({ start: "2026-10-15", end: "2026-10-15" }, []).end >= "2026-11-01").toBe(true);
+  });
+  it("and starts at the first of the month", () => {
+    expect(liveSpan({ start: "2026-10-15", end: "2026-10-15" }, []).start).toBe("2026-10-01");
+  });
+});

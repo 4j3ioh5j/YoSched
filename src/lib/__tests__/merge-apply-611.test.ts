@@ -97,7 +97,7 @@ describe("applyMerge", () => {
   it("locks whole months first, then reads, then backs up, then writes, then records the run", async () => {
     const r = await applyMerge(args());
     expect(r).toMatchObject({ ok: true, replay: false });
-    expect(h.log).toEqual(["payPeriods", "lock:2026-11-01..2027-01-31:92", "read", "backup:2026-11", "upsert:a", "run", "cells", "prune"]);
+    expect(h.log).toEqual(["payPeriods", "lock:2026-11-01..2027-02-28:120", "read", "backup:2026-11", "upsert:a", "run", "cells", "prune"]);
     expect(h.assignments[0]).toMatchObject({ shiftTypeId: "or", source: "imported", updatedBy: "u1" });
   });
   it("records the full cell before and after (notes and provenance included)", async () => {

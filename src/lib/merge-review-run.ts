@@ -52,7 +52,9 @@ export function liveSpan(range: { start: string; end: string }, payPeriods: read
   // Whole calendar months too: list columns with month-scoped rules judge the whole month.
   const monthStart = `${pad.start.slice(0, 7)}-01`;
   const [ey, em] = [Number(pad.end.slice(0, 4)), Number(pad.end.slice(5, 7))];
-  const monthEnd = new Date(Date.UTC(ey, em, 0)).toISOString().slice(0, 10);
+  // One day past the month's end too: print may add that spill day (card #462), and a month's list
+  // members are decided with it included.
+  const monthEnd = new Date(Date.UTC(ey, em, 1)).toISOString().slice(0, 10);
   const lo = [c.effectiveStart, pad.start, monthStart].sort()[0];
   const hi = [c.effectiveEnd, pad.end, monthEnd].sort()[2];
   return { start: lo, end: hi };

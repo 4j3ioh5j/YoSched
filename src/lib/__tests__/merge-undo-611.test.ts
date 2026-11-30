@@ -80,7 +80,7 @@ describe("undoMerge", () => {
   it("every cell as the merge left it → all go back; locks, then the run, then the backup, then writes", async () => {
     const r = await undoMerge("run1", { id: "u2" });
     expect(r).toMatchObject({ ok: true, state: "full", leftAlone: [] });
-    expect(h.log).toEqual(["lock:2026-12-01..2026-12-31", "run:full", "backup:2026-11", "restore:a", "delete:b"]);
+    expect(h.log).toEqual(["lock:2026-12-01..2027-01-31", "run:full", "backup:2026-11", "restore:a", "delete:b"]);
   });
   it("a notes-only edit since the merge → that cell is left alone and listed", async () => {
     h.current.set("a|2026-12-05", liveAs("a", after, { notes: "added later" }));
