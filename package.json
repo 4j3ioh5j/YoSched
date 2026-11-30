@@ -25,6 +25,7 @@
     "@prisma/client": "^7.8.0",
     "bcryptjs": "^3.0.3",
     "exceljs": "^4.4.0",
+    "fflate": "0.8.3",
     "html-to-image": "^1.11.13",
     "jspdf": "^4.2.1",
     "next": "16.2.6",

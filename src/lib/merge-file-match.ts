@@ -1,0 +1,610 @@
+/**
+ * Card #611 slice 1: match a read schedule file (merge-file-read.ts) to YoSched's staff, shift
+ * types and special columns. Pure: no database, no React. Nothing here is guessed: a header or a
+ * date that could mean two things is flagged and left out, never picked.
+ *
+ * Positions in the result (`at`) are 0-based; positions in flags are 1-based with a cell
+ * reference ("C1"), the way a person finds them in Excel.
+ */
+import { XLSX_DATE_HEADER, XLSX_DAY_HEADER } from "./export-xlsx";
+import { resolveInitials } from "./dedicated-column-entry";
+import type { DateColumnFormat } from "./print-layout";
+import type { RawCell, RawScalar, RawSheet } from "./merge-file-read";
+
+export type ColumnTarget =
+  | { kind: "staff"; staffId: string }
+  | { kind: "ded"; shiftTypeId: string }
+  | { kind: "agg"; aggId: string }
+  | { kind: "count"; countId: string }
+  | { kind: "ignore" };
+
+export type MatchSettings = {
+  /** Staff columns are matched by initials or by full name; aliases match either way. */
+  staffMatchKey: "initials" | "name";
+  dateHeaders: string[];
+  dayHeaders: string[];
+  /** The day orders a text date may be written in (MM-DD and its kind = month first). */
+  dateColumnFormats: DateColumnFormat[];
+  /** Tokens: {MON} {MONTH} {YYYY} {MM} {M}. */
+  sheetNamePattern: string;
+  headerSearchRows: number;
+};
+
+export type MatchContext = {
+  staff: readonly { id: string; initials: string; name: string; aliases: readonly string[] }[];
+  shiftTypes: readonly { id: string; code: string; dedicatedColumn: boolean }[];
+  aggColumns: readonly { id: string; label: string }[];
+  countColumns: readonly { id: string; label: string }[];
+  settings: MatchSettings;
+  /** A saved layout: normalized header → target. Used first, while its target still exists. */
+  layout: { columns: Record<string, ColumnTarget> } | null;
+  range: { start: string; end: string };
+};
+
+export type MergeFlagCode =
+  | "no-header"
+  | "unknown-header"
+  | "ambiguous-header"
+  | "duplicate-column"
+  | "staff-no-column"
+  | "bad-date"
+  | "date-outside-sheet"
+  | "duplicate-date"
+  | "repeated-date-differs"
+  | "missing-date"
+  | "month-missing"
+  | "day-mismatch"
+  | "unknown-code"
+  | "unknown-initials"
+  | "bad-count"
+  | "formula-cell";
+
+export type MergeFlag = {
+  code: MergeFlagCode;
+  message: string;
+  sheet?: string;
+  row?: number;
+  col?: number;
+  cell?: string;
+  date?: string;
+  staffId?: string;
+};
+
+export type CellPos = { sheet: string; row: number; col: number };
+
+export type StaffValue =
+  | { kind: "blank" }
+  | { kind: "code"; shiftTypeId: string; text: string }
+  | { kind: "unknown-code"; text: string };
+
+export type StaffCell = { value: StaffValue; text: string; at: CellPos[]; differs?: string[] };
+export type InitialsCell = { staffIds: string[]; unknown: string[]; text: string; at: CellPos[]; differs?: string[] };
+export type CountCell = { value: number | null; text: string; at: CellPos[]; differs?: string[] };
+
+export type MatchedColumn = {
+  col: number;
+  header: string;
+  target: ColumnTarget | null;
+  reason?: "unknown" | "ambiguous" | "duplicate";
+};
+
+export type MatchedSheet = {
+  name: string;
+  year: number | null;
+  /** 0-based month, or null when neither the name nor the dates say. */
+  month: number | null;
+  headerRow: number;
+  dateCol: number;
+  dayCol: number | null;
+  columns: MatchedColumn[];
+};
+
+export type MatchResult = {
+  sheets: MatchedSheet[];
+  staffCells: Map<string, StaffCell>;
+  dedCells: Map<string, InitialsCell>;
+  aggCells: Map<string, InitialsCell>;
+  countCells: Map<string, CountCell>;
+  datesSeen: string[];
+  staffWithoutColumn: { sheet: string; staffIds: string[] }[];
+  flags: MergeFlag[];
+};
+
+export function defaultMatchSettings(dateColumnFormat: DateColumnFormat): MatchSettings {
+  return {
+    staffMatchKey: "initials",
+    dateHeaders: [XLSX_DATE_HEADER],
+    dayHeaders: [XLSX_DAY_HEADER],
+    dateColumnFormats: [dateColumnFormat],
+    sheetNamePattern: "{MON} {YYYY}",
+    headerSearchRows: 10,
+  };
+}
+
+export function normalizeHeader(s: string): string {
+  return s.normalize("NFC").trim().replace(/\s+/g, " ").toUpperCase();
+}
+
+// ---------------------------------------------------------------- small helpers
+
+const MONTHS = ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"];
+const DAYS3 = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+
+function colLetter(c: number): string {
+  let n = c + 1;
+  let s = "";
+  while (n > 0) {
+    const r = (n - 1) % 26;
+    s = String.fromCharCode(65 + r) + s;
+    n = Math.floor((n - 1) / 26);
+  }
+  return s;
+}
+
+/** 0-based row and column → the 1-based position fields of a flag. */
+function pos(row: number, col: number): { row: number; col: number; cell: string } {
+  return { row: row + 1, col: col + 1, cell: `${colLetter(col)}${row + 1}` };
+}
+
+function isFormula(c: RawCell | undefined): c is { formula: string; result: RawScalar } {
+  return typeof c === "object" && c !== null && "formula" in c;
+}
+
+function scalarText(v: RawScalar | undefined): string {
+  if (v === null || v === undefined) return "";
+  if (typeof v === "string") return v.trim();
+  if (typeof v === "number") return String(v);
+  return v.date;
+}
+
+function cellText(c: RawCell | undefined): string {
+  return isFormula(c) ? scalarText(c.result) : scalarText(c);
+}
+
+function scalarOf(c: RawCell | undefined): RawScalar {
+  if (c === undefined) return null;
+  return isFormula(c) ? c.result : c;
+}
+
+const pad2 = (n: number) => String(n).padStart(2, "0");
+const isoOf = (y: number, m: number, d: number) => `${y}-${pad2(m)}-${pad2(d)}`;
+
+function validIso(y: number, m: number, d: number): string | null {
+  if (m < 1 || m > 12 || d < 1 || d > 31) return null;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d ? isoOf(y, m, d) : null;
+}
+
+function addDays(iso: string, n: number): string {
+  const dt = new Date(`${iso}T00:00:00Z`);
+  dt.setUTCDate(dt.getUTCDate() + n);
+  return dt.toISOString().slice(0, 10);
+}
+
+function dowOf(iso: string): number {
+  return new Date(`${iso}T00:00:00Z`).getUTCDay();
+}
+
+function daysInMonth(y: number, m0: number): number {
+  return new Date(Date.UTC(y, m0 + 1, 0)).getUTCDate();
+}
+
+/** The dates a sheet for a month may hold: the month, plus a week either side. */
+function sheetWindow(y: number, m0: number): { start: string; end: string } {
+  return { start: addDays(isoOf(y, m0 + 1, 1), -7), end: addDays(isoOf(y, m0 + 1, daysInMonth(y, m0)), 7) };
+}
+
+const inSpan = (iso: string, s: { start: string; end: string }) => iso >= s.start && iso <= s.end;
+
+function escapeRe(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** The sheet name pattern → { year, month } when the name fits it. */
+function monthFromName(name: string, pattern: string): { year: number | null; month: number } | null {
+  const order: string[] = [];
+  let re = "";
+  let last = 0;
+  const tok = /\{(MONTH|MON|YYYY|MM|M)\}/g;
+  for (let m = tok.exec(pattern); m; m = tok.exec(pattern)) {
+    re += escapeRe(pattern.slice(last, m.index)).replace(/ /g, "\\s+");
+    last = m.index + m[0].length;
+    order.push(m[1]);
+    re += m[1] === "MONTH" ? "([A-Za-z]+)" : m[1] === "MON" ? "([A-Za-z]{3})" : m[1] === "YYYY" ? "(\\d{4})" : m[1] === "MM" ? "(\\d{2})" : "(\\d{1,2})";
+  }
+  re += escapeRe(pattern.slice(last)).replace(/ /g, "\\s+");
+  const hit = new RegExp(`^${re}$`, "i").exec(name.trim());
+  if (!hit) return null;
+  let year: number | null = null;
+  let month: number | null = null;
+  order.forEach((t, i) => {
+    const v = hit[i + 1];
+    if (t === "YYYY") year = Number(v);
+    else if (t === "MONTH") {
+      const k = MONTHS.indexOf(v.toUpperCase());
+      if (k >= 0) month = k;
+    } else if (t === "MON") {
+      const k = MONTHS.findIndex((mn) => mn.slice(0, 3) === v.toUpperCase());
+      if (k >= 0) month = k;
+    } else {
+      const k = Number(v) - 1;
+      if (k >= 0 && k < 12) month = k;
+    }
+  });
+  return month === null ? null : { year, month };
+}
+
+type DateParse = { kind: "none" } | { kind: "ok"; iso: string } | { kind: "ambiguous"; isos: string[] } | { kind: "outside-range" };
+
+const WEEKDAY_PREFIX = /^(sun|mon|tue|wed|thu|fri|sat)[a-z]*\.?,?\s+/i;
+
+function parseDate(
+  cell: RawCell | undefined,
+  sheet: { year: number | null; month: number | null },
+  orders: ("MD" | "DM")[],
+  range: { start: string; end: string },
+): DateParse {
+  const v = scalarOf(cell);
+  if (v !== null && typeof v === "object") return { kind: "ok", iso: v.date };
+  if (typeof v !== "string") return { kind: "none" };
+  const text = v.trim().replace(WEEKDAY_PREFIX, "");
+  const ymd = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(text);
+  if (ymd) {
+    const iso = validIso(Number(ymd[1]), Number(ymd[2]), Number(ymd[3]));
+    return iso ? { kind: "ok", iso } : { kind: "none" };
+  }
+  const ab = /^(\d{1,2})[-/.](\d{1,2})(?:[-/.](\d{4}|\d{2}))?$/.exec(text);
+  if (!ab) return { kind: "none" };
+  const a = Number(ab[1]);
+  const b = Number(ab[2]);
+  const explicitYear = ab[3] === undefined ? null : ab[3].length === 2 ? 2000 + Number(ab[3]) : Number(ab[3]);
+  const known = sheet.month !== null && sheet.year !== null;
+  let years: number[];
+  if (explicitYear !== null) years = [explicitYear];
+  else if (known) years = [sheet.year! - 1, sheet.year!, sheet.year! + 1];
+  else {
+    years = [];
+    for (let y = Number(range.start.slice(0, 4)); y <= Number(range.end.slice(0, 4)); y++) years.push(y);
+  }
+  const all = new Set<string>();
+  for (const o of orders) {
+    const [m, d] = o === "MD" ? [a, b] : [b, a];
+    for (const y of years) {
+      const iso = validIso(y, m, d);
+      if (iso) all.add(iso);
+    }
+  }
+  if (all.size === 0) return { kind: "none" };
+  const keep = known ? sheetWindow(sheet.year!, sheet.month!) : range;
+  const fit = [...all].filter((iso) => inSpan(iso, keep)).sort();
+  if (fit.length === 1) return { kind: "ok", iso: fit[0] };
+  if (fit.length > 1) return { kind: "ambiguous", isos: fit };
+  // Nothing fits the sheet or the range. A written year is still a real date: the caller flags it
+  // as outside the sheet or skips it as outside the range.
+  if (explicitYear !== null) {
+    const list = [...all].sort();
+    return list.length === 1 ? { kind: "ok", iso: list[0] } : { kind: "ambiguous", isos: list };
+  }
+  if (known) {
+    const own = [...all].filter((iso) => iso.startsWith(`${sheet.year}-`)).sort();
+    return own.length === 1 ? { kind: "ok", iso: own[0] } : own.length > 1 ? { kind: "ambiguous", isos: own } : { kind: "none" };
+  }
+  return { kind: "outside-range" };
+}
+
+function targetKey(t: ColumnTarget): string {
+  switch (t.kind) {
+    case "staff": return `staff:${t.staffId}`;
+    case "ded": return `ded:${t.shiftTypeId}`;
+    case "agg": return `agg:${t.aggId}`;
+    case "count": return `count:${t.countId}`;
+    case "ignore": return "ignore";
+  }
+}
+
+function targetExists(t: ColumnTarget, ctx: MatchContext): boolean {
+  switch (t.kind) {
+    case "staff": return ctx.staff.some((s) => s.id === t.staffId);
+    case "ded": return ctx.shiftTypes.some((s) => s.id === t.shiftTypeId && s.dedicatedColumn);
+    case "agg": return ctx.aggColumns.some((a) => a.id === t.aggId);
+    case "count": return ctx.countColumns.some((c) => c.id === t.countId);
+    case "ignore": return true;
+  }
+}
+
+function candidatesFor(norm: string, ctx: MatchContext): ColumnTarget[] {
+  const out = new Map<string, ColumnTarget>();
+  const add = (t: ColumnTarget) => out.set(targetKey(t), t);
+  for (const s of ctx.staff) {
+    const key = ctx.settings.staffMatchKey === "name" ? s.name : s.initials;
+    if (normalizeHeader(key) === norm || s.aliases.some((al) => normalizeHeader(al) === norm)) add({ kind: "staff", staffId: s.id });
+  }
+  for (const st of ctx.shiftTypes) if (st.dedicatedColumn && normalizeHeader(st.code) === norm) add({ kind: "ded", shiftTypeId: st.id });
+  for (const a of ctx.aggColumns) if (normalizeHeader(a.label) === norm) add({ kind: "agg", aggId: a.id });
+  for (const c of ctx.countColumns) if (normalizeHeader(c.label || "#") === norm) add({ kind: "count", countId: c.id });
+  return [...out.values()];
+}
+
+const PAY_PERIOD = /^PP#\d+$/i;
+
+// ---------------------------------------------------------------- copies of one cell
+
+type Copy<T> = { cell: T; texts: string[]; canon: string; flagged: boolean };
+
+function addCopy<T extends { text: string; at: CellPos[]; differs?: string[] }>(
+  map: Map<string, T>,
+  copies: Map<string, Copy<T>>,
+  key: string,
+  fresh: T,
+  canon: string,
+  onDiffer: () => void,
+): void {
+  const prev = copies.get(key);
+  if (!prev) {
+    map.set(key, fresh);
+    copies.set(key, { cell: fresh, texts: [fresh.text], canon, flagged: false });
+    return;
+  }
+  prev.cell.at.push(...fresh.at);
+  prev.texts.push(fresh.text);
+  if (canon !== prev.canon || prev.flagged) {
+    prev.cell.differs = [...prev.texts];
+    if (!prev.flagged) {
+      prev.flagged = true;
+      onDiffer();
+    }
+  }
+}
+
+// ---------------------------------------------------------------- the matcher
+
+export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext): MatchResult {
+  const flags: MergeFlag[] = [];
+  const out: MatchResult = {
+    sheets: [],
+    staffCells: new Map(),
+    dedCells: new Map(),
+    aggCells: new Map(),
+    countCells: new Map(),
+    datesSeen: [],
+    staffWithoutColumn: [],
+    flags,
+  };
+  const staffCopies = new Map<string, Copy<StaffCell>>();
+  const dedCopies = new Map<string, Copy<InitialsCell>>();
+  const aggCopies = new Map<string, Copy<InitialsCell>>();
+  const countCopies = new Map<string, Copy<CountCell>>();
+  const seen = new Set<string>();
+
+  const dateHeads = new Set(ctx.settings.dateHeaders.map(normalizeHeader));
+  const dayHeads = new Set(ctx.settings.dayHeaders.map(normalizeHeader));
+  const orders = [...new Set(ctx.settings.dateColumnFormats.map((f) => (f.startsWith("M") ? ("MD" as const) : ("DM" as const))))];
+  const entryStaff = ctx.staff.map((s) => ({ id: s.id, initials: s.initials }));
+  const shiftByCode = new Map(ctx.shiftTypes.map((s) => [s.code.trim(), s]));
+  const staffName = (id: string) => ctx.staff.find((s) => s.id === id)?.initials ?? id;
+
+  for (const sheet of sheets) {
+    const rows = sheet.rows;
+    // Header row: the first row, near the top, with a date header in it.
+    let headerRow = -1;
+    let dateCol = -1;
+    for (let r = 0; r < Math.min(rows.length, ctx.settings.headerSearchRows) && headerRow < 0; r++) {
+      const c = (rows[r] ?? []).findIndex((v) => dateHeads.has(normalizeHeader(cellText(v))));
+      if (c >= 0) {
+        headerRow = r;
+        dateCol = c;
+      }
+    }
+    if (headerRow < 0) {
+      flags.push({ code: "no-header", sheet: sheet.name, message: `Sheet "${sheet.name}" has no row with a date header, so it was not read.` });
+      continue;
+    }
+    const head = rows[headerRow] ?? [];
+    const dc = head.findIndex((v, i) => i !== dateCol && dayHeads.has(normalizeHeader(cellText(v))));
+    const dayCol = dc >= 0 ? dc : null;
+
+    // Columns: every header cell and every column with something in the body.
+    const colSet = new Set<number>();
+    head.forEach((v, i) => { if (cellText(v) !== "") colSet.add(i); });
+    for (let r = headerRow + 1; r < rows.length; r++) (rows[r] ?? []).forEach((v, i) => { if (cellText(v) !== "") colSet.add(i); });
+    colSet.delete(dateCol);
+    if (dayCol !== null) colSet.delete(dayCol);
+
+    const columns: MatchedColumn[] = [];
+    for (const col of [...colSet].sort((a, b) => a - b)) {
+      const header = cellText(head[col]);
+      const at = pos(headerRow, col);
+      if (header === "") {
+        let onlyLabels = true;
+        for (let r = headerRow + 1; r < rows.length && onlyLabels; r++) {
+          const t = cellText(rows[r]?.[col]);
+          if (t !== "" && !PAY_PERIOD.test(t)) onlyLabels = false;
+        }
+        if (onlyLabels) columns.push({ col, header, target: { kind: "ignore" } });
+        else {
+          columns.push({ col, header, target: null, reason: "unknown" });
+          flags.push({ code: "unknown-header", sheet: sheet.name, ...at, message: `Column ${at.cell.replace(/\d+$/, "")} on "${sheet.name}" has no header but holds data; it was not read.` });
+        }
+        continue;
+      }
+      const norm = normalizeHeader(header);
+      const saved = ctx.layout?.columns[norm];
+      if (saved && targetExists(saved, ctx)) {
+        columns.push({ col, header, target: saved });
+        continue;
+      }
+      const cands = candidatesFor(norm, ctx);
+      if (cands.length === 1) columns.push({ col, header, target: cands[0] });
+      else if (cands.length === 0) {
+        columns.push({ col, header, target: null, reason: "unknown" });
+        flags.push({ code: "unknown-header", sheet: sheet.name, ...at, message: `"${header}" on "${sheet.name}" matches no staff member or column; it was not read.` });
+      } else {
+        columns.push({ col, header, target: null, reason: "ambiguous" });
+        flags.push({ code: "ambiguous-header", sheet: sheet.name, ...at, message: `"${header}" on "${sheet.name}" could be more than one thing; it was not read.` });
+      }
+    }
+    // Two columns on one target: neither is used.
+    const byTarget = new Map<string, MatchedColumn[]>();
+    for (const c of columns) {
+      if (!c.target || c.target.kind === "ignore") continue;
+      const k = targetKey(c.target);
+      byTarget.set(k, [...(byTarget.get(k) ?? []), c]);
+    }
+    for (const group of byTarget.values()) {
+      if (group.length < 2) continue;
+      for (const c of group) {
+        c.target = null;
+        c.reason = "duplicate";
+        flags.push({ code: "duplicate-column", sheet: sheet.name, ...pos(headerRow, c.col), message: `"${c.header}" on "${sheet.name}" appears in more than one column; none of them was read.` });
+      }
+    }
+
+    // The sheet's month: from its name, else from most of its real dates.
+    let year: number | null = null;
+    let month: number | null = null;
+    const named = monthFromName(sheet.name, ctx.settings.sheetNamePattern);
+    const tally = new Map<string, number>();
+    for (let r = headerRow + 1; r < rows.length; r++) {
+      const v = scalarOf(rows[r]?.[dateCol]);
+      if (v !== null && typeof v === "object") tally.set(v.date.slice(0, 7), (tally.get(v.date.slice(0, 7)) ?? 0) + 1);
+    }
+    const top = [...tally.entries()].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0]))[0]?.[0] ?? null;
+    if (named) {
+      month = named.month;
+      year = named.year;
+      if (year === null) {
+        const fromDates = [...tally.keys()].find((k) => Number(k.slice(5, 7)) - 1 === month);
+        if (fromDates) year = Number(fromDates.slice(0, 4));
+        else {
+          for (let y = Number(ctx.range.start.slice(0, 4)); y <= Number(ctx.range.end.slice(0, 4)) && year === null; y++) {
+            const w = { start: isoOf(y, month + 1, 1), end: isoOf(y, month + 1, daysInMonth(y, month)) };
+            if (w.start <= ctx.range.end && w.end >= ctx.range.start) year = y;
+          }
+        }
+        if (year === null) month = null;
+      }
+    } else if (top) {
+      year = Number(top.slice(0, 4));
+      month = Number(top.slice(5, 7)) - 1;
+    }
+    const win = month !== null && year !== null ? sheetWindow(year, month) : null;
+
+    out.sheets.push({ name: sheet.name, year, month, headerRow, dateCol, dayCol, columns });
+    const mapped = columns.filter((c) => c.target && c.target.kind !== "ignore") as (MatchedColumn & { target: ColumnTarget })[];
+
+    const seenHere = new Set<string>();
+    for (let r = headerRow + 1; r < rows.length; r++) {
+      const row = rows[r] ?? [];
+      if (dateHeads.has(normalizeHeader(cellText(row[dateCol])))) continue; // a repeated header row
+      const hasData = mapped.some((c) => cellText(row[c.col]) !== "");
+      const p = parseDate(row[dateCol], { year, month }, orders, ctx.range);
+      const dateAt = pos(r, dateCol);
+      if (p.kind === "none" || p.kind === "ambiguous") {
+        if (hasData) {
+          const text = cellText(row[dateCol]);
+          flags.push({
+            code: "bad-date",
+            sheet: sheet.name,
+            ...dateAt,
+            message: p.kind === "ambiguous"
+              ? `The date "${text}" in ${dateAt.cell} on "${sheet.name}" could be ${p.isos.join(" or ")}; the row was not read.`
+              : `"${text}" in ${dateAt.cell} on "${sheet.name}" is not a date; the row was not read.`,
+          });
+        }
+        continue;
+      }
+      if (p.kind === "outside-range") continue;
+      const iso = p.iso;
+      if (win && !inSpan(iso, win)) {
+        if (hasData) flags.push({ code: "date-outside-sheet", sheet: sheet.name, ...dateAt, date: iso, message: `${iso} in ${dateAt.cell} does not belong on "${sheet.name}"; the row was not read.` });
+        continue;
+      }
+      if (!inSpan(iso, ctx.range)) continue;
+      if (seenHere.has(iso)) {
+        flags.push({ code: "duplicate-date", sheet: sheet.name, ...dateAt, date: iso, message: `${iso} appears twice on "${sheet.name}"; the second row (${dateAt.cell}) was not read.` });
+        continue;
+      }
+      seenHere.add(iso);
+      seen.add(iso);
+      if (dayCol !== null) {
+        const dayText = cellText(row[dayCol]).toUpperCase();
+        if (dayText !== "" && dayText.slice(0, 3) !== DAYS3[dowOf(iso)]) {
+          const dAt = pos(r, dayCol);
+          flags.push({ code: "day-mismatch", sheet: sheet.name, ...dAt, date: iso, message: `${dAt.cell} on "${sheet.name}" says ${cellText(row[dayCol])}, but ${iso} is a ${DAYS3[dowOf(iso)]}.` });
+        }
+      }
+
+      for (const c of mapped) {
+        const raw = row[c.col];
+        const at = pos(r, c.col);
+        const where: CellPos = { sheet: sheet.name, row: r, col: c.col };
+        if (isFormula(raw)) flags.push({ code: "formula-cell", sheet: sheet.name, ...at, date: iso, message: `${at.cell} on "${sheet.name}" holds a formula; its result was used.` });
+        const text = cellText(raw);
+        const t = c.target;
+        if (t.kind === "staff") {
+          let value: StaffValue;
+          if (text === "") value = { kind: "blank" };
+          else {
+            let st = shiftByCode.get(text);
+            if (!st) {
+              const ci = ctx.shiftTypes.filter((s) => s.code.trim().toUpperCase() === text.toUpperCase());
+              if (ci.length === 1) st = ci[0];
+            }
+            if (st) value = { kind: "code", shiftTypeId: st.id, text };
+            else {
+              value = { kind: "unknown-code", text };
+              flags.push({ code: "unknown-code", sheet: sheet.name, ...at, date: iso, staffId: t.staffId, message: `"${text}" in ${at.cell} on "${sheet.name}" is not a shift code.` });
+            }
+          }
+          const canon = value.kind === "blank" ? "" : value.kind === "code" ? `code:${value.shiftTypeId}` : `unknown:${value.text.toUpperCase()}`;
+          addCopy(out.staffCells, staffCopies, `${t.staffId}|${iso}`, { value, text, at: [where] }, canon, () =>
+            flags.push({ code: "repeated-date-differs", date: iso, staffId: t.staffId, sheet: sheet.name, ...at, message: `${iso} for ${staffName(t.staffId)} differs between sheets; it was not merged.` }),
+          );
+        } else if (t.kind === "ded" || t.kind === "agg") {
+          const res = resolveInitials(text, entryStaff);
+          const staffIds = res.resolved.map((s) => s.id);
+          if (res.unknown.length > 0) flags.push({ code: "unknown-initials", sheet: sheet.name, ...at, date: iso, message: `${res.unknown.join(", ")} in ${at.cell} on "${sheet.name}" ${res.unknown.length === 1 ? "is" : "are"} no one's initials.` });
+          const canon = [...staffIds].sort().join(",") + "|" + res.unknown.map((u) => u.toUpperCase()).sort().join(",");
+          const id = t.kind === "ded" ? t.shiftTypeId : t.aggId;
+          const map = t.kind === "ded" ? out.dedCells : out.aggCells;
+          const copies = t.kind === "ded" ? dedCopies : aggCopies;
+          addCopy(map, copies, `${id}|${iso}`, { staffIds, unknown: res.unknown, text, at: [where] }, canon, () =>
+            flags.push({ code: "repeated-date-differs", date: iso, sheet: sheet.name, ...at, message: `${iso} in column "${c.header}" differs between sheets; it was not merged.` }),
+          );
+        } else if (t.kind === "count") {
+          let value: number | null = null;
+          if (text !== "") {
+            if (/^-?\d+(\.\d+)?$/.test(text)) value = Number(text);
+            else flags.push({ code: "bad-count", sheet: sheet.name, ...at, date: iso, message: `"${text}" in ${at.cell} on "${sheet.name}" is not a number.` });
+          }
+          addCopy(out.countCells, countCopies, `${t.countId}|${iso}`, { value, text, at: [where] }, value === null ? `text:${text}` : `n:${value}`, () =>
+            flags.push({ code: "repeated-date-differs", date: iso, sheet: sheet.name, ...at, message: `${iso} in column "${c.header}" differs between sheets.` }),
+          );
+        }
+      }
+    }
+
+    // Staff with no column on this sheet: their cells say nothing here.
+    const withCol = new Set(mapped.flatMap((c) => (c.target.kind === "staff" ? [c.target.staffId] : [])));
+    const missing = ctx.staff.filter((s) => !withCol.has(s.id)).map((s) => s.id);
+    if (missing.length > 0) {
+      out.staffWithoutColumn.push({ sheet: sheet.name, staffIds: missing });
+      flags.push({ code: "staff-no-column", sheet: sheet.name, message: `"${sheet.name}" has no column for ${missing.map(staffName).join(", ")}.` });
+    }
+  }
+
+  out.datesSeen = [...seen].sort();
+
+  // Missing dates and months.
+  const rangeDates: string[] = [];
+  for (let d = ctx.range.start; d <= ctx.range.end; d = addDays(d, 1)) rangeDates.push(d);
+  const knownMonths = new Set(out.sheets.filter((s) => s.month !== null && s.year !== null).map((s) => `${s.year}-${pad2(s.month! + 1)}`));
+  const anyUnknown = out.sheets.some((s) => s.month === null || s.year === null);
+  const missingDates = rangeDates.filter((d) => !seen.has(d) && (knownMonths.has(d.slice(0, 7)) || anyUnknown));
+  for (const d of missingDates) flags.push({ code: "missing-date", date: d, message: `${d} is not in the file.` });
+  if (!anyUnknown) {
+    const months = [...new Set(rangeDates.map((d) => d.slice(0, 7)))];
+    for (const mo of months) if (!knownMonths.has(mo)) flags.push({ code: "month-missing", date: mo, message: `The file has no sheet for ${mo}.` });
+  }
+  return out;
+}

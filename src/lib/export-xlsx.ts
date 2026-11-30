@@ -38,6 +38,10 @@ const charsFromIn = (inch: number) => (inch * 96 - 5) / 7;
  *  fit their label; the user-defined columns (additional and shift columns) take the Settings
  *  width choice, best fit measuring the label and every day's text. A sheet scrolls, so there is
  *  no page fit here. */
+/** The header text of the date and day columns; the file merge (card #611) reads them back. */
+export const XLSX_DATE_HEADER = "DATE";
+export const XLSX_DAY_HEADER = "DAY";
+
 export function xlsxColumnWidths(m: PrintedMonth): number[] {
   const longest = (i: number) => Math.max(0, ...m.rows.map((r) => r.cells[i]?.text.length ?? 0));
   const udCols = m.columns.flatMap((c, i) => (c.kind === "agg" || c.kind === "ded"
@@ -89,7 +93,7 @@ function writeMonth(ws: Worksheet, m: PrintedMonth) {
   };
 
   // Header row.
-  const heads = [m.splitDateDay ? ["DATE", "DAY"] : ["DATE"], m.columns.map((c) => c.label)].flat();
+  const heads = [m.splitDateDay ? [XLSX_DATE_HEADER, XLSX_DAY_HEADER] : [XLSX_DATE_HEADER], m.columns.map((c) => c.label)].flat();
   heads.forEach((h, i) => {
     const c = ws.getCell(headerRow, i + 1);
     c.value = h;
