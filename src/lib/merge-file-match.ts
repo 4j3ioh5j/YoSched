@@ -37,12 +37,13 @@ export type MatchContext = {
   countColumns: readonly { id: string; label: string }[];
   settings: MatchSettings;
   /** A saved layout: normalized header → target. Used first, while its target still exists. */
-  layout: { columns: Record<string, ColumnTarget> } | null;
+  layout: { columns: Record<string, ColumnTarget>; /** 0-based; picks the date column when the header row has two. */ dateCol?: number } | null;
   range: { start: string; end: string };
 };
 
 export type MergeFlagCode =
   | "no-header"
+  | "ambiguous-date-column"
   | "unknown-header"
   | "ambiguous-header"
   | "duplicate-column"
@@ -387,17 +388,27 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
     const rows = sheet.rows;
     // Header row: the first row, near the top, with a date header in it.
     let headerRow = -1;
-    let dateCol = -1;
+    let dateCols: number[] = [];
     for (let r = 0; r < Math.min(rows.length, ctx.settings.headerSearchRows) && headerRow < 0; r++) {
-      const c = (rows[r] ?? []).findIndex((v) => dateHeads.has(normalizeHeader(cellText(v))));
-      if (c >= 0) {
+      const cs = (rows[r] ?? []).flatMap((v, i) => (dateHeads.has(normalizeHeader(cellText(v))) ? [i] : []));
+      if (cs.length > 0) {
         headerRow = r;
-        dateCol = c;
+        dateCols = cs;
       }
     }
     if (headerRow < 0) {
       flags.push({ code: "no-header", sheet: sheet.name, message: `Sheet "${sheet.name}" has no row with a date header, so it was not read.` });
       continue;
+    }
+    // Two date columns: never pick one. A saved layout may name which one is the date.
+    let dateCol = dateCols[0];
+    if (dateCols.length > 1) {
+      const chosen = ctx.layout?.dateCol;
+      if (chosen === undefined || !dateCols.includes(chosen)) {
+        flags.push({ code: "ambiguous-date-column", sheet: sheet.name, ...pos(headerRow, dateCols[1]), message: `"${sheet.name}" has more than one date column; choose which one holds the dates. The sheet was not read.` });
+        continue;
+      }
+      dateCol = chosen;
     }
     const head = rows[headerRow] ?? [];
     const dc = head.findIndex((v, i) => i !== dateCol && dayHeads.has(normalizeHeader(cellText(v))));
@@ -476,10 +487,14 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
         const fromDates = [...tally.keys()].find((k) => Number(k.slice(5, 7)) - 1 === month);
         if (fromDates) year = Number(fromDates.slice(0, 4));
         else {
-          for (let y = Number(ctx.range.start.slice(0, 4)); y <= Number(ctx.range.end.slice(0, 4)) && year === null; y++) {
+          // Only a single range year holding this month settles it; with two, the year is unknown
+          // and each row's date must settle it on its own (or be flagged as ambiguous).
+          const fits: number[] = [];
+          for (let y = Number(ctx.range.start.slice(0, 4)); y <= Number(ctx.range.end.slice(0, 4)); y++) {
             const w = { start: isoOf(y, month + 1, 1), end: isoOf(y, month + 1, daysInMonth(y, month)) };
-            if (w.start <= ctx.range.end && w.end >= ctx.range.start) year = y;
+            if (w.start <= ctx.range.end && w.end >= ctx.range.start) fits.push(y);
           }
+          if (fits.length === 1) year = fits[0];
         }
         if (year === null) month = null;
       }

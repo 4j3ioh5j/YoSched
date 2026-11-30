@@ -63,34 +63,79 @@ export async function readScheduleFile(name: string, bytes: Uint8Array, limits: 
 // ---------------------------------------------------------------------------------------------
 // xlsx
 
-type ZipScan = { ok: true } | { ok: false; code: "unzipped-too-large" | "macros" | "corrupt"; error: string };
+type ZipScan = { ok: true } | { ok: false; code: "unzipped-too-large" | "macros" | "corrupt" | "too-many-sheets" | "too-many-rows" | "too-many-cells"; error: string };
 
-/** Inflate every entry once, counting real bytes and stopping at the cap; refuse macros. */
-export function scanZip(bytes: Uint8Array, maxUnzippedBytes: number): ZipScan {
+const WORKSHEET = /^xl\/worksheets\/[^/]+\.xml$/i;
+const ROW_TAG = /<row[\s>/]/g;
+const VALUE_TAG = /<v[\s>]|<is>/g;
+const TAIL = 4; // one less than the longest tag pattern, so a tag split across two chunks is seen once
+
+/**
+ * Inflate every entry once, counting real bytes and stopping at the cap; refuse macros. The input
+ * is pushed in small slices so no single inflated chunk can be far larger than the cap (deflate
+ * expands at most about 1032 to 1). While a worksheet inflates, its rows and filled cells are
+ * counted from the XML, so a sheet over the row or cell cap stops here, before exceljs parses it.
+ * `observe` sees each inflated chunk's size (tests).
+ */
+export function scanZip(bytes: Uint8Array, limits: Pick<ReadLimits, "maxUnzippedBytes" | "maxSheets" | "maxRows" | "maxCells">, observe?: (chunk: number) => void): ZipScan {
   let total = 0;
-  let over = false;
+  let cells = 0;
+  let sheets = 0;
+  let stop: ZipScan | null = null;
   let macros = false;
   let broken = false;
+  const latin1 = new TextDecoder("latin1");
   try {
     const uz = new Unzip((file) => {
-      if (/(^|\/)vbaProject\.bin$/i.test(file.name)) macros = true;
+      if (stop) return;
+      if (/(^|\/)vbaProject\.bin$/i.test(file.name)) {
+        macros = true;
+        return;
+      }
+      const isSheet = WORKSHEET.test(file.name);
+      if (isSheet && ++sheets > limits.maxSheets) {
+        stop = { ok: false, code: "too-many-sheets", error: `The workbook has more than ${limits.maxSheets} sheets.` };
+        return;
+      }
+      let rows = 0;
+      let tail = "";
       file.ondata = (err, data) => {
+        if (stop) return;
         if (err) { broken = true; return; }
+        observe?.(data.length);
         total += data.length;
-        if (total > maxUnzippedBytes && !over) {
-          over = true;
+        if (total > limits.maxUnzippedBytes) {
+          stop = { ok: false, code: "unzipped-too-large", error: `The workbook unpacks to more than ${mb(limits.maxUnzippedBytes)}.` };
+          file.terminate();
+          return;
+        }
+        if (!isSheet) return;
+        const text = tail + latin1.decode(data);
+        const fresh = (m: RegExpExecArray) => m.index + m[0].length > tail.length;
+        for (const m of text.matchAll(ROW_TAG)) if (fresh(m)) rows++;
+        for (const m of text.matchAll(VALUE_TAG)) if (fresh(m)) cells++;
+        tail = text.slice(-TAIL);
+        if (rows > limits.maxRows) {
+          stop = { ok: false, code: "too-many-rows", error: `A sheet has more than ${limits.maxRows} rows.` };
+          file.terminate();
+        } else if (cells > limits.maxCells) {
+          stop = { ok: false, code: "too-many-cells", error: `The workbook has more than ${limits.maxCells} filled cells.` };
           file.terminate();
         }
       };
-      if (!macros) file.start();
+      file.start();
     });
     uz.register(UnzipInflate);
-    uz.push(bytes, true);
+    const slice = Math.min(65536, Math.max(256, Math.floor(limits.maxUnzippedBytes / 2048)));
+    for (let at = 0; at < bytes.length && !stop && !macros && !broken; at += slice) {
+      const end = Math.min(bytes.length, at + slice);
+      uz.push(bytes.subarray(at, end), end === bytes.length);
+    }
   } catch {
     broken = true;
   }
   if (macros) return { ok: false, code: "macros", error: "Workbooks with macros can't be merged. Save it as an .xlsx without macros." };
-  if (over) return { ok: false, code: "unzipped-too-large", error: `The workbook unpacks to more than ${mb(maxUnzippedBytes)}.` };
+  if (stop) return stop;
   if (broken) return { ok: false, code: "corrupt", error: "The file is not a readable Excel workbook." };
   return { ok: true };
 }
@@ -126,7 +171,7 @@ function cellOf(v: unknown): RawCell {
 }
 
 async function readXlsx(bytes: Uint8Array, limits: ReadLimits): Promise<ReadResult> {
-  const scan = scanZip(bytes, limits.maxUnzippedBytes);
+  const scan = scanZip(bytes, limits);
   if (!scan.ok) return fail(scan.code, scan.error);
   const ExcelJS = (await import("exceljs")).default;
   const wb = new ExcelJS.Workbook();
@@ -240,42 +285,74 @@ export function detectCsvFormat(bytes: Uint8Array, override: CsvOverride = {}): 
 }
 
 /** RFC 4180 parsing: quoted fields may hold the delimiter, "" for a quote, and line breaks. */
-export function parseCsv(text: string, delimiter: string): string[][] {
+/** A CSV that can't be read as written: an open quote never closed, or text after a closing quote. */
+export class CsvMalformedError extends Error {}
+/** A CSV over the row or cell cap, found while parsing (parsing stops there). */
+export class CsvLimitError extends Error {
+  constructor(readonly code: "too-many-rows" | "too-many-cells", message: string) { super(message); }
+}
+
+/**
+ * RFC 4180 parsing. Throws CsvMalformedError on an unclosed quote or a character other than a
+ * delimiter or line break right after a closing quote, and CsvLimitError as soon as a cap is passed.
+ */
+export function parseCsv(text: string, delimiter: string, caps: { maxRows: number; maxCells: number } = { maxRows: Infinity, maxCells: Infinity }): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = "";
   let quoted = false;
+  let closed = false; // just past a closing quote
+  let cells = 0;
   let i = 0;
-  const endRow = () => { row.push(field); rows.push(row); row = []; field = ""; };
+  let line = 1;
+  const pushField = () => {
+    row.push(field);
+    field = "";
+    closed = false;
+    if (++cells > caps.maxCells) throw new CsvLimitError("too-many-cells", `The file has more than ${caps.maxCells} cells.`);
+  };
+  const endRow = () => {
+    pushField();
+    rows.push(row);
+    row = [];
+    if (rows.length > caps.maxRows) throw new CsvLimitError("too-many-rows", `The file has more than ${caps.maxRows} rows.`);
+  };
   while (i < text.length) {
     const ch = text[i];
     if (quoted) {
       if (ch === '"') {
         if (text[i + 1] === '"') { field += '"'; i += 2; continue; }
-        quoted = false; i++; continue;
+        quoted = false; closed = true; i++; continue;
       }
+      if (ch === "\n") line++;
       field += ch; i++; continue;
     }
-    if (ch === '"' && field === "") { quoted = true; i++; continue; }
-    if (ch === delimiter) { row.push(field); field = ""; i++; continue; }
+    if (ch === delimiter) { pushField(); i++; continue; }
     if (ch === "\r" || ch === "\n") {
       endRow();
+      line++;
       i += ch === "\r" && text[i + 1] === "\n" ? 2 : 1;
       continue;
     }
+    if (closed) throw new CsvMalformedError(`Line ${line} has text right after a closing quote.`);
+    if (ch === '"' && field === "") { quoted = true; i++; continue; }
     field += ch; i++;
   }
-  if (field !== "" || row.length > 0) endRow();
+  if (quoted) throw new CsvMalformedError(`A quote opened on line ${line} or earlier is never closed.`);
+  if (field !== "" || closed || row.length > 0) endRow();
   return rows;
 }
 
 function readCsv(name: string, bytes: Uint8Array, limits: ReadLimits, override: CsvOverride): ReadResult {
   const { text, ...csv } = detectCsvFormat(bytes, override);
-  const parsed = parseCsv(text, csv.delimiter);
-  if (parsed.length > limits.maxRows) return fail("too-many-rows", `The file has ${parsed.length} rows; the limit is ${limits.maxRows}.`);
-  let cells = 0;
-  for (const r of parsed) cells += r.length;
-  if (cells > limits.maxCells) return fail("too-many-cells", `The file has more than ${limits.maxCells} cells.`);
+  let parsed: string[][];
+  try {
+    parsed = parseCsv(text, csv.delimiter, limits);
+  } catch (e) {
+    if (e instanceof CsvLimitError) return fail(e.code, e.message);
+    if (e instanceof CsvMalformedError) return fail("corrupt", `The file is not a readable CSV file: ${e.message}`);
+    throw e;
+  }
   const rows: RawCell[][] = parsed.map((r) => r.map((f) => (f === "" ? null : f)));
   return { ok: true, kind: "csv", sheets: [{ name, rows }], csv };
 }
