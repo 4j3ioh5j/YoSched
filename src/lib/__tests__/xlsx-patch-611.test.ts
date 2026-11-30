@@ -80,6 +80,8 @@ describe("patchXlsx", () => {
     ["a merged cell's follower", SHEET1, "B1"],
     ["CDATA inside the sheet data", SHEET1.replace(`<row r="5">`, `<row r="5"><![CDATA[x]]>`), "B3"],
     ["a comment inside the sheet data", SHEET1.replace(`<row r="5">`, `<!-- x --><row r="5">`), "B3"],
+    ["an array range written with $ (review #3650)", SHEET1.replace(`<c r="B2" s="3" t="s"><v>2</v></c>`, `<c r="B2"><f t="array" ref="$B$2:$B$3">X</f><v>1</v></c>`), "B3"],
+    ["protection written as a character reference (review #3650)", SHEET1.replace(`</sheetData>`, `</sheetData><sheetProtection sheet="&#49;"/>`), "B3"],
   ])("refuses %s, naming the sheet and cell, and writes nothing", (_w, s1, ref) => {
     const r = patchXlsx(book(s1), [{ sheet: "JAN 2026", ref, value: text("OR") }]);
     expect(r.ok).toBe(false);

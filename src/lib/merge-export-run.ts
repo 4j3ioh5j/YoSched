@@ -43,7 +43,7 @@ export async function runExport(a: ExportArgs, now: Date = new Date()): Promise<
   // One clock, in the Settings zone, for the file name (and, inside print, the footer and "past month").
   const w = wallClock(now, input.zone);
   const base = mergeFileName(a.settings.fileNamePattern, a.fileName, `${w.year}-${pad(w.month)}-${pad(w.day)}`);
-  const limits = { maxSheets: a.settings.maxSheets, maxRows: a.settings.maxRows, maxCells: a.settings.maxCells, maxBytes: a.settings.maxUploadMb * 4 * MB };
+  const limits = { maxSheets: a.settings.maxSheets, maxRows: a.settings.maxRows, maxCells: a.settings.maxCells, maxBytes: a.settings.maxUploadMb * 4 * MB, upload: readLimitsFrom(a.settings) };
 
   if (original && data) {
     const c = computeReview({ fileName: a.fileName, bytes: a.bytes, range: a.range, fileId: a.fileId ?? null, columns: a.columns, dateCols: a.dateCols, settings: a.settings }, read.sheets, "", data, { defaults: true });

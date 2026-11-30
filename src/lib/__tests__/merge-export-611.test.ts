@@ -20,7 +20,7 @@ const ctx = (range: { start: string; end: string }) => ({
   shiftTypes: input().shiftTypes.map((s) => ({ id: s.id, code: s.code, dedicatedColumn: !!s.dedicatedColumn })),
   aggColumns: [], countColumns: [], settings: defaultMatchSettings("MM-DD"), layout: null, range,
 });
-const LIMITS = { maxSheets: 60, maxRows: 2000, maxCells: 500_000, maxBytes: 40 * 1024 * 1024 };
+const LIMITS = { maxSheets: 60, maxRows: 2000, maxCells: 500_000, maxBytes: 40 * 1024 * 1024, upload: DEFAULT_READ_LIMITS };
 
 describe("monthsTouched", () => {
   it("every calendar month the range touches, across a year end", () => {
@@ -77,7 +77,15 @@ describe("CSV, YoSched format", () => {
 // Review #3637: the row limit counts every row the workbook really has (title, header, footer).
 describe("Excel limits count the real worksheet rows", () => {
   it("a 31-day month with a 33-row limit is refused (its title and footer rows count too)", async () => {
-    const r = await buildYoSchedXlsx(input(), monthsTouched({ start: "2026-01-01", end: "2026-01-31" }), NOW, { ...LIMITS, maxRows: 33 });
+    const r = await buildYoSchedXlsx(input(), monthsTouched({ start: "2026-01-01", end: "2026-01-31" }), NOW, { ...LIMITS, maxRows: 33, upload: { ...DEFAULT_READ_LIMITS, maxRows: 33 } });
+    expect(r.ok).toBe(false);
+  });
+});
+
+// Review #3650: the merged file is read back with exactly the limits a later upload meets.
+describe("the merged file passes a later upload's limits", () => {
+  it("a workbook larger unpacked than the upload limit is refused", async () => {
+    const r = await buildYoSchedXlsx(input(), monthsTouched({ start: "2026-01-01", end: "2026-01-31" }), NOW, { ...LIMITS, upload: { ...DEFAULT_READ_LIMITS, maxUnzippedBytes: 2000 } });
     expect(r.ok).toBe(false);
   });
 });

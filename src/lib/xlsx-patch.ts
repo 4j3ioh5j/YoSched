@@ -24,7 +24,9 @@ function parseRef(ref: string): { col: number; row: number } | null {
   return m ? { col: colIndex(m[1]), row: Number(m[2]) } : null;
 }
 type Range = { c1: number; r1: number; c2: number; r2: number; ref: string };
-function parseRange(ref: string): Range | null {
+function parseRange(raw: string): Range | null {
+  // "$B$2:$B$3" and "Sheet!B2" mean the same cells as "B2:B3" and "B2" (review #3650).
+  const ref = raw.replace(/\$/g, "").replace(/^.*!/, "").trim().toUpperCase();
   const [a, b] = ref.split(":");
   const p = parseRef(a);
   const q = b ? parseRef(b) : p;
@@ -36,7 +38,7 @@ const inside = (r: Range, p: { col: number; row: number }) => p.col >= r.c1 && p
 const ATTRS = `((?:[^>"']|"[^"]*"|'[^']*')*?)`;
 const attrsOf = (s: string) => {
   const out = new Map<string, string>();
-  for (const m of s.matchAll(/([\w:.-]+)\s*=\s*("([^"]*)"|'([^']*)')/g)) out.set(m[1], m[3] ?? m[4] ?? "");
+  for (const m of s.matchAll(/([\w:.-]+)\s*=\s*("([^"]*)"|'([^']*)')/g)) out.set(m[1], unescape(m[3] ?? m[4] ?? ""));
   return out;
 };
 const unescape = (s: string) => s.replace(/&(amp|lt|gt|quot|apos|#\d+|#x[0-9a-f]+);/gi, (_m, e: string) =>
@@ -50,7 +52,7 @@ class Refuse extends Error {}
 
 function cellXml(ref: string, oldAttrs: string, v: CellValue): string {
   // Keep every attribute but the type (and the value-metadata ones refused earlier).
-  const kept = [...attrsOf(oldAttrs)].filter(([k]) => k !== "r" && k !== "t").map(([k, val]) => ` ${k}="${escapeXml(unescape(val))}"`).join("");
+  const kept = [...attrsOf(oldAttrs)].filter(([k]) => k !== "r" && k !== "t").map(([k, val]) => ` ${k}="${escapeXml(val)}"`).join("");
   if (v.kind === "empty") return `<c r="${ref}"${kept}/>`;
   if (v.kind === "number") return `<c r="${ref}"${kept}><v>${v.n}</v></c>`;
   return `<c r="${ref}"${kept} t="inlineStr"><is><t xml:space="preserve">${escapeXml(v.text)}</t></is></c>`;
@@ -118,7 +120,7 @@ function patchSheet(name: string, xml: string, writes: readonly CellWrite[]): st
   const newBody = rows.map((r) => {
     if (!r.changed) return r.raw;
     // "spans" is an optional hint that a new cell could contradict: drop it on changed rows.
-    const attrs = [...attrsOf(r.attrs)].filter(([k]) => k !== "spans").map(([k, v]) => ` ${k}="${escapeXml(unescape(v))}"`).join("");
+    const attrs = [...attrsOf(r.attrs)].filter(([k]) => k !== "spans").map(([k, v]) => ` ${k}="${escapeXml(v)}"`).join("");
     return r.cells.length ? `<row${attrs}>${r.cells.map((c) => c.raw).join("")}</row>` : `<row${attrs}/>`;
   }).join("");
   const head = selfClosing ? xml.slice(0, open) + "<sheetData>" : xml.slice(0, openEnd + 1);
@@ -136,7 +138,7 @@ export function patchXlsx(bytes: Uint8Array, writes: readonly CellWrite[]): Resu
     for (const m of strFromU8(workbook).matchAll(new RegExp(`<sheet\\b${ATTRS}/?>`, "g"))) {
       const a = attrsOf(m[1]);
       const rid = a.get("r:id") ?? [...a].find(([k]) => k.endsWith(":id"))?.[1];
-      if (a.has("name") && rid) ridByName.set(unescape(a.get("name")!), rid);
+      if (a.has("name") && rid) ridByName.set(a.get("name")!, rid);
     }
     const partById = new Map<string, string>();
     for (const m of strFromU8(rels).matchAll(new RegExp(`<Relationship\\b${ATTRS}/?>`, "g"))) {

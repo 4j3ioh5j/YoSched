@@ -12,7 +12,7 @@ import { detectCsvFormat, parseCsv, readScheduleFile, type ReadResult } from "./
 import { printedTextsByDate } from "./merge-export";
 import { patchXlsx, colLetters, type CellWrite, type CellValue } from "./xlsx-patch";
 import { encodeCsv } from "./merge-csv-write";
-import type { MergeSettings } from "./merge-settings";
+import { readLimitsFrom, type MergeSettings } from "./merge-settings";
 
 type ReadOk = Extract<ReadResult, { ok: true }>;
 export type OriginalArgs = {
@@ -25,7 +25,6 @@ export type OriginalArgs = {
   now: Date;
 };
 
-const MB = 1024 * 1024;
 
 /** The cells to write: (sheet, row, col) → YoSched's value, by the blank-cell rule. */
 export function originalWrites(a: Omit<OriginalArgs, "bytes">): { sheet: string; row: number; col: number; value: CellValue; text: string }[] {
@@ -73,9 +72,8 @@ export async function buildOriginal(a: OriginalArgs): Promise<{ ok: true; bytes:
   const cells: CellWrite[] = writes.map((w) => ({ sheet: w.sheet, ref: `${colLetters(w.col)}${w.row + 1}`, value: w.value }));
   const patched = patchXlsx(a.bytes, cells);
   if (!patched.ok) return patched;
-  // The written file must pass the limits a later upload of it will meet.
-  const s = a.settings;
-  const back = await readScheduleFile("merged.xlsx", patched.bytes, { maxBytes: s.maxUploadMb * 4 * MB, maxUnzippedBytes: s.maxUnzippedMb * 4 * MB, maxSheets: s.maxSheets, maxRows: s.maxRows, maxCells: s.maxCells });
+  // The written file must pass exactly the limits a later upload of it will meet (review #3650).
+  const back = await readScheduleFile("merged.xlsx", patched.bytes, readLimitsFrom(a.settings));
   if (!back.ok) return { ok: false, error: `The merged file could not be read back (${back.error})` };
   return { ok: true, bytes: patched.bytes };
 }
