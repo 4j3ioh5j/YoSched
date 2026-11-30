@@ -1,0 +1,323 @@
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import type { NextRequest } from "next/server";
+import { MERGE_SETTINGS_DEFAULTS } from "@/lib/merge-settings";
+import { FILE_NAME_MAX } from "@/lib/merge-store";
+
+// Card #611 slice 3: Settings › File merge. One settings row saved whole with a compare-and-set
+// on the time the page loaded it; saved layouts, file identities and other header names, each
+// checked against what YoSched has now. Reading needs settings:view, every change settings:edit.
+
+type Row = Record<string, unknown>;
+const db = vi.hoisted(() => ({
+  t: {} as Record<string, Row[]>,
+  seq: 0,
+  clock: 1_000,
+  locks: [] as string[],
+  perms: ["settings:view", "settings:edit"] as string[],
+  raceCreate: false,
+}));
+
+vi.mock("@/lib/auth-guard", () => ({
+  getSession: async (p?: string) =>
+    p === undefined || db.perms.includes(p)
+      ? { error: null, session: { user: { id: "u" } }, userId: "u", permissions: db.perms, staffId: null }
+      : { error: new Response(JSON.stringify({ error: "Forbidden" }), { status: 403 }) },
+}));
+
+vi.mock("@/lib/prisma", () => {
+  const tbl = (n: string) => (db.t[n] ??= []);
+  const same = (a: unknown, b: unknown) => (a instanceof Date && b instanceof Date ? a.getTime() === b.getTime() : a === b);
+  const matches = (r: Row, where: Row = {}) => Object.entries(where).every(([k, v]) => {
+    if (v && typeof v === "object" && !(v instanceof Date) && "in" in (v as Row)) return ((v as { in: unknown[] }).in).includes(r[k]);
+    return same(r[k] ?? null, v);
+  });
+  const p2002 = () => Object.assign(new Error("unique"), { code: "P2002" });
+  const stamp = () => new Date(++db.clock);
+  const unique: Record<string, string[][]> = {
+    merge_settings: [["id"]],
+    merge_layouts: [["name"]],
+    merge_files: [["name"]],
+    merge_staff_aliases: [["staffId", "normalized"]],
+  };
+  const clash = (name: string, row: Row, except?: Row) =>
+    (unique[name] ?? []).some((keys) => tbl(name).some((r) => r !== except && keys.every((k) => r[k] === row[k])));
+  const pick = (r: Row, select?: Record<string, unknown>) => {
+    if (!select) return { ...r };
+    const o: Row = {};
+    for (const k of Object.keys(select)) {
+      if (k === "_count") o._count = { baselines: tbl("merge_baselines").filter((b) => b.fileId === r.id).length };
+      else o[k] = r[k];
+    }
+    return o;
+  };
+  const delegate = (name: string) => ({
+    findUnique: async (a: { where: Row; select?: Record<string, unknown> }) => { const r = tbl(name).find((x) => matches(x, a.where)); return r ? pick(r, a.select) : null; },
+    findFirst: async (a: { where?: Row } = {}) => { const r = tbl(name).find((x) => matches(x, a.where)); return r ? { ...r } : null; },
+    findMany: async (a: { where?: Row; select?: Record<string, unknown> } = {}) => tbl(name).filter((r) => matches(r, a.where)).map((r) => pick(r, a.select)),
+    create: async (a: { data: Row }) => {
+      const row: Row = { id: `${name}-${++db.seq}`, ...a.data, updatedAt: stamp() };
+      if (db.raceCreate && name === "merge_settings") throw p2002();
+      if (clash(name, row)) throw p2002();
+      tbl(name).push(row);
+      return { ...row };
+    },
+    createMany: async (a: { data: Row[] }) => {
+      for (const d of a.data) { const row = { id: `${name}-${++db.seq}`, ...d }; if (clash(name, row)) throw p2002(); tbl(name).push(row); }
+      return { count: a.data.length };
+    },
+    updateMany: async (a: { where: Row; data: Row }) => {
+      const hits = tbl(name).filter((r) => matches(r, a.where));
+      for (const r of hits) { if (clash(name, { ...r, ...a.data }, r)) throw p2002(); }
+      for (const r of hits) Object.assign(r, a.data, { updatedAt: stamp() });
+      return { count: hits.length };
+    },
+    deleteMany: async (a: { where: Row }) => {
+      const before = tbl(name).length;
+      const gone = tbl(name).filter((r) => matches(r, a.where));
+      db.t[name] = tbl(name).filter((r) => !matches(r, a.where));
+      if (name === "merge_files") for (const f of gone) db.t.merge_baselines = tbl("merge_baselines").filter((b) => b.fileId !== f.id);
+      if (name === "merge_layouts") for (const l of gone) for (const f of tbl("merge_files")) if (f.layoutId === l.id) f.layoutId = null;
+      return { count: before - tbl(name).length };
+    },
+  });
+  const client: Record<string, unknown> = {
+    mergeSettings: delegate("merge_settings"),
+    mergeLayout: delegate("merge_layouts"),
+    mergeFile: delegate("merge_files"),
+    mergeStaffAlias: delegate("merge_staff_aliases"),
+    staff: delegate("staff"),
+    shiftType: delegate("shift_types"),
+    printAggregateColumn: delegate("print_aggregate_columns"),
+    countColumn: delegate("count_columns"),
+    $executeRaw: async (s: TemplateStringsArray, ...v: unknown[]) => { db.locks.push(s.join("?") + v.join(",")); return 1; },
+  };
+  client.$transaction = async (fn: (tx: unknown) => Promise<unknown>) => fn(client);
+  return { prisma: client };
+});
+
+import * as settingsRoute from "../file-merge/route";
+import * as layoutsRoute from "../file-merge/layouts/route";
+import * as layoutRoute from "../file-merge/layouts/[id]/route";
+import * as filesRoute from "../file-merge/files/route";
+import * as fileRoute from "../file-merge/files/[id]/route";
+import * as aliasesRoute from "../file-merge/aliases/route";
+
+const req = (body?: unknown) => ({ json: async () => (body === undefined ? Promise.reject(new Error("no body")) : body) }) as unknown as NextRequest;
+const ctx = (id: string) => ({ params: Promise.resolve({ id }) });
+const json = async (r: Response) => (await r.json()) as Record<string, unknown>;
+
+beforeEach(() => {
+  db.t = {
+    staff: [{ id: "s1", initials: "AB", name: "Ann Baker" }, { id: "s2", initials: "CD", name: "Cy Dunn" }],
+    shift_types: [{ id: "card", code: "CARD", dedicatedColumn: true }, { id: "d", code: "D", dedicatedColumn: false }],
+    print_aggregate_columns: [{ id: "agg1", label: "OTHER" }],
+    count_columns: [{ id: "cnt1", label: "#" }],
+  };
+  db.seq = 0;
+  db.clock = 1_000;
+  db.locks = [];
+  db.perms = ["settings:view", "settings:edit"];
+  db.raceCreate = false;
+});
+
+describe("GET/PUT /api/settings/file-merge", () => {
+  it("nothing saved yet → the defaults, with no saved time", async () => {
+    const r = await settingsRoute.GET();
+    expect(r.status).toBe(200);
+    expect(await json(r)).toEqual({ settings: MERGE_SETTINGS_DEFAULTS, updatedAt: null });
+  });
+  it("reading needs settings:view; saving needs settings:edit", async () => {
+    db.perms = [];
+    expect((await settingsRoute.GET()).status).toBe(403);
+    db.perms = ["settings:view"];
+    expect((await settingsRoute.PUT(req({ settings: MERGE_SETTINGS_DEFAULTS, updatedAtAtLoad: null }))).status).toBe(403);
+    expect(db.t.merge_settings ?? []).toHaveLength(0);
+  });
+  it("the first save creates the one row; the next save must name the time it loaded", async () => {
+    const first = await settingsRoute.PUT(req({ settings: { ...MERGE_SETTINGS_DEFAULTS, rangeDays: 14 }, updatedAtAtLoad: null }));
+    expect(first.status).toBe(200);
+    const saved = await json(first);
+    expect((saved.settings as Row).rangeDays).toBe(14);
+    expect(db.t.merge_settings).toHaveLength(1);
+    expect(db.t.merge_settings[0].id).toBe("default");
+
+    const second = await settingsRoute.PUT(req({ settings: { ...MERGE_SETTINGS_DEFAULTS, rangeDays: 21 }, updatedAtAtLoad: saved.updatedAt }));
+    expect(second.status).toBe(200);
+    expect(db.t.merge_settings[0].rangeDays).toBe(21);
+    const got = await json(await settingsRoute.GET());
+    expect(got.updatedAt).toBe((await json(second)).updatedAt);
+  });
+  it("a page loaded before someone else saved is refused (409), and nothing changes", async () => {
+    const a = await json(await settingsRoute.PUT(req({ settings: MERGE_SETTINGS_DEFAULTS, updatedAtAtLoad: null })));
+    await settingsRoute.PUT(req({ settings: { ...MERGE_SETTINGS_DEFAULTS, rangeDays: 7 }, updatedAtAtLoad: a.updatedAt }));
+    const stale = await settingsRoute.PUT(req({ settings: { ...MERGE_SETTINGS_DEFAULTS, rangeDays: 99 }, updatedAtAtLoad: a.updatedAt }));
+    expect(stale.status).toBe(409);
+    expect(db.t.merge_settings[0].rangeDays).toBe(7);
+  });
+  it("a page that saw no row is refused once a row exists", async () => {
+    await settingsRoute.PUT(req({ settings: MERGE_SETTINGS_DEFAULTS, updatedAtAtLoad: null }));
+    expect((await settingsRoute.PUT(req({ settings: { ...MERGE_SETTINGS_DEFAULTS, rangeDays: 3 }, updatedAtAtLoad: null }))).status).toBe(409);
+  });
+  it("two first saves at once: the loser gets 409, not a 500", async () => {
+    db.raceCreate = true;
+    expect((await settingsRoute.PUT(req({ settings: MERGE_SETTINGS_DEFAULTS, updatedAtAtLoad: null }))).status).toBe(409);
+  });
+  it("refuses a bad setting (400), a missing body and a bad saved time", async () => {
+    expect((await settingsRoute.PUT(req({ settings: { ...MERGE_SETTINGS_DEFAULTS, rangeDays: 0 }, updatedAtAtLoad: null }))).status).toBe(400);
+    expect((await settingsRoute.PUT(req())).status).toBe(400);
+    expect((await settingsRoute.PUT(req({ settings: MERGE_SETTINGS_DEFAULTS, updatedAtAtLoad: "yesterday" }))).status).toBe(400);
+    expect((await settingsRoute.PUT(req({ settings: MERGE_SETTINGS_DEFAULTS }))).status).toBe(400);
+    expect(db.t.merge_settings ?? []).toHaveLength(0);
+  });
+  it("a stored value no longer valid reads as its default, one field at a time", async () => {
+    db.t.merge_settings = [{ ...MERGE_SETTINGS_DEFAULTS, id: "default", rangeDays: 9, rangeRule: "fortnight", updatedAt: new Date(5) }];
+    const s = (await json(await settingsRoute.GET())).settings as Row;
+    expect(s.rangeDays).toBe(9);
+    expect(s.rangeRule).toBe(MERGE_SETTINGS_DEFAULTS.rangeRule);
+  });
+});
+
+const layoutBody = {
+  name: "MD schedule",
+  headers: ["DATE", "AB", "CARD"],
+  columns: { AB: { kind: "staff", staffId: "s1" }, CARD: { kind: "ded", shiftTypeId: "card" } },
+  dateCol: 0,
+  csvDelimiter: null,
+  csvEncoding: null,
+};
+
+describe("/api/settings/file-merge/layouts", () => {
+  it("saves a layout against what YoSched has now, and lists it", async () => {
+    const r = await layoutsRoute.POST(req(layoutBody));
+    expect(r.status).toBe(201);
+    const l = (await json(r)).layout as Row;
+    expect(l.name).toBe("MD schedule");
+    const list = (await json(await layoutsRoute.GET())).layouts as Row[];
+    expect(list.map((x) => x.id)).toEqual([l.id]);
+    expect(list[0].columns).toEqual({ AB: { kind: "staff", staffId: "s1" }, CARD: { kind: "ded", shiftTypeId: "card" } });
+  });
+  it("a shift without its own column, or an unknown person, is not a target", async () => {
+    expect((await layoutsRoute.POST(req({ ...layoutBody, columns: { D: { kind: "ded", shiftTypeId: "d" } } }))).status).toBe(400);
+    expect((await layoutsRoute.POST(req({ ...layoutBody, columns: { X: { kind: "staff", staffId: "gone" } } }))).status).toBe(400);
+    expect(db.t.merge_layouts ?? []).toHaveLength(0);
+  });
+  it("count and combined columns are targets", async () => {
+    const r = await layoutsRoute.POST(req({ ...layoutBody, columns: { "#": { kind: "count", countId: "cnt1" }, OTHER: { kind: "agg", aggId: "agg1" } } }));
+    expect(r.status).toBe(201);
+  });
+  it("a second layout with the same name is refused (409)", async () => {
+    await layoutsRoute.POST(req(layoutBody));
+    expect((await layoutsRoute.POST(req(layoutBody))).status).toBe(409);
+  });
+  it("edits name the time they loaded; a stale edit is refused and nothing changes", async () => {
+    const l = (await json(await layoutsRoute.POST(req(layoutBody)))).layout as Row;
+    const ok = await layoutRoute.PUT(req({ ...layoutBody, name: "MD v2", updatedAtAtLoad: l.updatedAt }), ctx(l.id as string));
+    expect(ok.status).toBe(200);
+    const stale = await layoutRoute.PUT(req({ ...layoutBody, name: "MD v3", updatedAtAtLoad: l.updatedAt }), ctx(l.id as string));
+    expect(stale.status).toBe(409);
+    expect(db.t.merge_layouts[0].name).toBe("MD v2");
+  });
+  it("editing a layout that was deleted → 404", async () => {
+    expect((await layoutRoute.PUT(req({ ...layoutBody, updatedAtAtLoad: new Date(1).toISOString() }), ctx("nope"))).status).toBe(404);
+  });
+  it("deleting a layout leaves the files that used it, without a layout", async () => {
+    const l = (await json(await layoutsRoute.POST(req(layoutBody)))).layout as Row;
+    await filesRoute.POST(req({ name: "Shared MD schedule", layoutId: l.id }));
+    const r = await layoutRoute.DELETE(req(), ctx(l.id as string));
+    expect(r.status).toBe(200);
+    expect(db.t.merge_layouts).toHaveLength(0);
+    expect(db.t.merge_files[0].layoutId).toBeNull();
+  });
+  it("every change needs settings:edit", async () => {
+    db.perms = ["settings:view"];
+    expect((await layoutsRoute.POST(req(layoutBody))).status).toBe(403);
+    expect((await layoutRoute.DELETE(req(), ctx("x"))).status).toBe(403);
+    expect((await layoutRoute.PUT(req(layoutBody), ctx("x"))).status).toBe(403);
+  });
+});
+
+describe("/api/settings/file-merge/files", () => {
+  it("names a file once; lists how many agreed values it holds", async () => {
+    const r = await filesRoute.POST(req({ name: "  Shared   MD schedule ", layoutId: null }));
+    expect(r.status).toBe(201);
+    const f = (await json(r)).file as Row;
+    expect(f.name).toBe("Shared MD schedule");
+    db.t.merge_baselines = [{ id: "b1", fileId: f.id, staffId: "s1", date: new Date(0), value: null }];
+    const list = (await json(await filesRoute.GET())).files as Row[];
+    expect(list).toEqual([expect.objectContaining({ id: f.id, name: "Shared MD schedule", layoutId: null, agreedCount: 1 })]);
+  });
+  it.each([
+    ["no name", { name: "  ", layoutId: null }],
+    ["a long name", { name: "x".repeat(FILE_NAME_MAX + 1), layoutId: null }],
+    ["a layout that is gone", { name: "F", layoutId: "nope" }],
+    ["a layout id that is not text", { name: "F", layoutId: 5 }],
+  ])("refuses %s", async (_w, body) => {
+    expect((await filesRoute.POST(req(body))).status).toBe(400);
+    expect(db.t.merge_files ?? []).toHaveLength(0);
+  });
+  it("a name already used → 409", async () => {
+    await filesRoute.POST(req({ name: "F", layoutId: null }));
+    expect((await filesRoute.POST(req({ name: "F", layoutId: null }))).status).toBe(409);
+  });
+  it("renaming names the time it loaded; stale → 409; gone → 404", async () => {
+    const f = (await json(await filesRoute.POST(req({ name: "F", layoutId: null })))).file as Row;
+    expect((await fileRoute.PUT(req({ name: "G", layoutId: null, updatedAtAtLoad: f.updatedAt }), ctx(f.id as string))).status).toBe(200);
+    expect((await fileRoute.PUT(req({ name: "H", layoutId: null, updatedAtAtLoad: f.updatedAt }), ctx(f.id as string))).status).toBe(409);
+    expect(db.t.merge_files[0].name).toBe("G");
+    expect((await fileRoute.PUT(req({ name: "H", layoutId: null, updatedAtAtLoad: f.updatedAt }), ctx("nope"))).status).toBe(404);
+  });
+  it("forgetting a file deletes its agreed values with it", async () => {
+    const f = (await json(await filesRoute.POST(req({ name: "F", layoutId: null })))).file as Row;
+    db.t.merge_baselines = [{ id: "b1", fileId: f.id, staffId: "s1", date: new Date(0), value: "d" }, { id: "b2", fileId: "other", staffId: "s1", date: new Date(0), value: "d" }];
+    expect((await fileRoute.DELETE(req(), ctx(f.id as string))).status).toBe(200);
+    expect(db.t.merge_files).toHaveLength(0);
+    expect(db.t.merge_baselines.map((b) => b.id)).toEqual(["b2"]);
+  });
+  it("every change needs settings:edit", async () => {
+    db.perms = ["settings:view"];
+    expect((await filesRoute.POST(req({ name: "F", layoutId: null }))).status).toBe(403);
+    expect((await fileRoute.DELETE(req(), ctx("x"))).status).toBe(403);
+  });
+});
+
+describe("/api/settings/file-merge/aliases", () => {
+  it("replaces a person's other names, under one lock, and lists them by person", async () => {
+    db.t.merge_staff_aliases = [{ id: "a0", staffId: "s1", alias: "Old", normalized: "OLD" }];
+    const r = await aliasesRoute.PUT(req({ staffId: "s1", aliases: ["Dr Baker", " annie "], aliasesAtLoad: ["Old"] }));
+    expect(r.status).toBe(200);
+    expect(await json(r)).toEqual({ staffId: "s1", aliases: ["Dr Baker", "annie"] });
+    expect(db.locks.some((l) => /pg_advisory_xact_lock/.test(l))).toBe(true);
+    expect((await json(await aliasesRoute.GET())).aliases).toEqual({ s1: ["Dr Baker", "annie"] });
+  });
+  it("another person's initials, name or other name is refused and nothing changes", async () => {
+    db.t.merge_staff_aliases = [{ id: "a0", staffId: "s2", alias: "Dr Dunn", normalized: "DR DUNN" }];
+    for (const bad of ["cd", "Cy Dunn", "dr dunn"]) {
+      expect((await aliasesRoute.PUT(req({ staffId: "s1", aliases: [bad], aliasesAtLoad: [] }))).status).toBe(400);
+    }
+    expect(db.t.merge_staff_aliases.map((a) => a.alias)).toEqual(["Dr Dunn"]);
+  });
+  it("an empty list clears them; an unknown person is refused", async () => {
+    db.t.merge_staff_aliases = [{ id: "a0", staffId: "s1", alias: "Old", normalized: "OLD" }];
+    expect((await aliasesRoute.PUT(req({ staffId: "s1", aliases: [], aliasesAtLoad: ["Old"] }))).status).toBe(200);
+    expect(db.t.merge_staff_aliases).toHaveLength(0);
+    expect((await aliasesRoute.PUT(req({ staffId: "gone", aliases: ["X"], aliasesAtLoad: [] }))).status).toBe(400);
+  });
+  it("a staffId that is not text is refused", async () => {
+    expect((await aliasesRoute.PUT(req({ staffId: 5, aliases: [], aliasesAtLoad: [] }))).status).toBe(400);
+  });
+  it("a page that loaded another list for the person is refused (409), and nothing changes", async () => {
+    db.t.merge_staff_aliases = [{ id: "a0", staffId: "s1", alias: "Added elsewhere", normalized: "ADDED ELSEWHERE" }];
+    expect((await aliasesRoute.PUT(req({ staffId: "s1", aliases: ["Mine"], aliasesAtLoad: [] }))).status).toBe(409);
+    expect(db.t.merge_staff_aliases.map((a) => a.alias)).toEqual(["Added elsewhere"]);
+  });
+  it("the list the page loaded must be sent (400 without it)", async () => {
+    expect((await aliasesRoute.PUT(req({ staffId: "s1", aliases: [] }))).status).toBe(400);
+    expect((await aliasesRoute.PUT(req({ staffId: "s1", aliases: [], aliasesAtLoad: [5] }))).status).toBe(400);
+  });
+  it("reading needs settings:view; saving needs settings:edit", async () => {
+    db.perms = [];
+    expect((await aliasesRoute.GET()).status).toBe(403);
+    db.perms = ["settings:view"];
+    expect((await aliasesRoute.PUT(req({ staffId: "s1", aliases: [] }))).status).toBe(403);
+  });
+});

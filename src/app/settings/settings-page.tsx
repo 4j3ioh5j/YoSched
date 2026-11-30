@@ -36,6 +36,7 @@ import { ruleToWhen, isPlainWeekdayWhen, whenToColumns, describeWhen } from "@/l
 import { payPeriodLabel, periodLengthOf } from "@/lib/pay-periods";
 import { createStatusTimer } from "@/lib/status-timer";
 import { BackupPanel } from "./backup-panel";
+import { FileMergePanel, type FileMergeStatus } from "./file-merge-section";
 import {
   DEFAULT_PRINT_LAYOUT,
   DATE_COLUMN_FORMATS,
@@ -6468,6 +6469,25 @@ const AUTO_VERSION_CHOICES: { value: AutoVersionMode; label: string; help: strin
   { value: "ask", label: "Ask first", help: "Ask before saving the new version; Cancel prints or exports nothing." },
   { value: "off", label: "Off", help: "Never save a version on Print or Export (versions are saved by hand only)." },
 ];
+// Card #611: Settings › File merge (merging the schedule with an outside Excel or CSV file).
+function FileMergeSection({ people }: { people: readonly { id: string; name: string; initials: string }[] }) {
+  const canEdit = useCanEdit();
+  const [status, setStatus] = useState<FileMergeStatus>("idle");
+  const [error, setError] = useState<string | undefined>();
+  const onStatus = useCallback((next: FileMergeStatus, why?: string) => { setStatus(next); setError(why); }, []);
+  return (
+    <CollapsibleSection
+      id="file-merge"
+      title="File Merge"
+      description="Merging the schedule with an outside Excel or CSV file: the range and choices a merge starts with, how the file is read, the files merged with, and saved column layouts."
+      status={status}
+      error={error}
+    >
+      <FileMergePanel canEdit={canEdit} people={people} onStatus={onStatus} />
+    </CollapsibleSection>
+  );
+}
+
 // Card #314: download a backup of everything, restore one, and the reminder's days.
 function BackupRestoreSection() {
   const [error, setError] = useState<string | undefined>();
@@ -7284,6 +7304,7 @@ export function SettingsPage({ shiftTypes: initialShiftTypes, staffingReqs, payP
           <DateFormatSection selected={dateFormat} onChange={(fmt) => setDateFormat(fmt as DateFormatKey)} />
           <TimeZoneSection />
           <DateColumnsSection initial={schedulingPrefs.printLayout} />
+          <FileMergeSection people={orderableStaff} />
           <EmailSettingsSection />
         </div>
 

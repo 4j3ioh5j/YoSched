@@ -1021,3 +1021,139 @@ model RequestDayNote {
   @@unique([staffId, date])
   @@map("request_day_notes")
 }
+
+// Card #611 slice 3: Settings › File merge (one row, id "default"). Fields and their rules:
+// src/lib/merge-settings.ts. Read tolerantly (a value no longer valid falls back to its default).
+model MergeSettings {
+  id               String   @id @default("default")
+  rangeRule        String   @default("next-month")
+  rangeDays        Int      @default(28)
+  pickYoschedOnly  String   @default("yosched")
+  pickFileOnly     String   @default("file")
+  pickConflict     String   @default("ask")
+  pickFirstSync    String   @default("ask")
+  exportBlankCells String   @default("fill")
+  staffMatchKey    String   @default("initials")
+  dateHeaders      String[] @default([])
+  dayHeaders       String[] @default([])
+  dateFormats      String[] @default([])
+  dayColumn        String   @default("auto")
+  sheetNamePattern String?
+  headerSearchRows Int      @default(10)
+  outputFormat     String   @default("yosched")
+  fileNamePattern  String   @default("{original} merged {date}")
+  maxUploadMb      Int      @default(10)
+  maxUnzippedMb    Int      @default(100)
+  maxSheets        Int      @default(60)
+  maxRows          Int      @default(2000)
+  maxCells         Int      @default(500000)
+  historyDays      Int      @default(365)
+  fileDays         Int      @default(30)
+  hardRuleMode     String   @default("warn")
+  extraPermission  String?
+  updatedAt        DateTime @updatedAt
+
+  @@map("merge_settings")
+}
+
+// Card #611: a saved column layout. `columns` maps a normalized header to a target by id
+// ({kind:"staff",staffId} | {kind:"ded",shiftTypeId} | {kind:"agg",aggId} | {kind:"count",countId}
+// | {kind:"ignore"}); a target deleted since is skipped by the matcher.
+model MergeLayout {
+  id              String      @id @default(cuid())
+  name            String      @unique
+  headerSignature String
+  columns         Json
+  dateCol         Int?
+  csvDelimiter    String?
+  csvEncoding     String?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+  files           MergeFile[]
+
+  @@index([headerSignature])
+  @@map("merge_layouts")
+}
+
+// Card #611: a file identity ("MD schedule (SharePoint)"), named once by the user. Its agreed
+// values tell a one-sided change from a conflict.
+model MergeFile {
+  id        String          @id @default(cuid())
+  name      String          @unique
+  layoutId  String?
+  layout    MergeLayout?    @relation(fields: [layoutId], references: [id], onDelete: SetNull)
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+  baselines MergeBaseline[]
+  runs      MergeRun[]
+
+  @@map("merge_files")
+}
+
+// Card #611: the last agreed value per file, person and day (a shift id; null = agreed empty).
+// staffId and value carry no foreign key on purpose: a staff remove's snapshot and Undo stay as
+// they are (a removed person's rows sit unused and apply again when Undo brings them back), and a
+// value naming a deleted shift can match neither side, so it reads as a conflict, never as agreed.
+model MergeBaseline {
+  id        String    @id @default(cuid())
+  fileId    String
+  file      MergeFile @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  staffId   String
+  date      DateTime  @db.Date
+  value     String?
+  updatedAt DateTime  @updatedAt
+
+  @@unique([fileId, staffId, date])
+  @@map("merge_baselines")
+}
+
+// Card #611: one merge, for history and Undo. Who ran it is kept as text too, so history
+// survives a deleted login; undoState is "none" | "full" | "partial".
+model MergeRun {
+  id         String         @id @default(cuid())
+  fileId     String?
+  file       MergeFile?     @relation(fields: [fileId], references: [id], onDelete: SetNull)
+  fileLabel  String
+  userId     String?
+  userName   String
+  fileName   String
+  fileHash   String
+  rangeStart DateTime       @db.Date
+  rangeEnd   DateTime       @db.Date
+  direction  String
+  counts     Json
+  undoState  String         @default("none")
+  undoneAt   DateTime?
+  createdAt  DateTime       @default(now())
+  cells      MergeRunCell[]
+
+  @@index([createdAt])
+  @@map("merge_runs")
+}
+
+// Card #611: one YoSched cell a merge changed, before and after (null = no row), for Undo.
+model MergeRunCell {
+  id       String   @id @default(cuid())
+  runId    String
+  run      MergeRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  staffId  String
+  date     DateTime @db.Date
+  before   Json?
+  after    Json?
+  follower Boolean  @default(false)
+
+  @@index([runId])
+  @@map("merge_run_cells")
+}
+
+// Card #611: another header name a person's column may carry ("Dr Baker"). No foreign key, for
+// the same reason as merge_baselines; `normalized` is the matcher's form of `alias`.
+model MergeStaffAlias {
+  id         String @id @default(cuid())
+  staffId    String
+  alias      String
+  normalized String
+
+  @@unique([staffId, normalized])
+  @@map("merge_staff_aliases")
+}
