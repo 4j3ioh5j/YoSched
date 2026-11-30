@@ -3,7 +3,7 @@
 ## What the owner asked for
 
 - Merge the YoSched schedule both ways with an outside Excel or CSV file.
-- The file usually comes from our own Excel export (or the human scheduler's copy of it). It lives in SharePoint, people edit it there, and it is copied to a local file. The same file comes back again and again.
+- The file usually comes from our own Excel export (or the human scheduler's copy of it). People keep and edit it as an Excel file. The same file comes back again and again.
 - Its columns may be in a slightly different order. Each month has exactly one row per date and one column per staff member, plus our special columns. Anything else is flagged.
 - The user picks the date range. Defaults live in Settings. Nothing that should be a user setting is hard-coded.
 - Every difference and conflict is shown, and the user approves the merge in either direction.
@@ -59,7 +59,7 @@
 ## Data (additive migrations only; rollback is code-only)
 
 - `MergeLayout`: a saved column mapping (name, header signature, column → target).
-- `MergeBaseline`: per file identity and per (staff, date), the last agreed value. A file identity is a name the user gives once, for example "MD schedule (SharePoint)". This is what lets YoSched tell a one-sided change from a conflict.
+- `MergeBaseline`: per file identity and per (staff, date), the last agreed value. A file identity is a name the user gives once, for example "Shared MD schedule". This is what lets YoSched tell a one-sided change from a conflict.
 - `MergeRun`: who, when, file name, file hash, range, direction, counts, and an undone flag.
 - `MergeRunCell`: per changed YoSched cell, before and after (shift, locked, source, notes, updatedAt), for Undo.
 - Assignments written by a merge get `source = "imported"`, which is already a known value, so older code reads them correctly.
@@ -91,7 +91,7 @@
 
   After a run, the agreed value moves forward for every cell that ends up the same on both sides, unchanged equal cells included. Skipped, missing, unreadable and out-of-range cells keep their old agreed value.
 
-  A downloaded file doesn't prove SharePoint was updated. Cells that only the new file carries are kept as "sent, not confirmed" until that file (or a later copy of it) is uploaded again, or the user marks it as saved to SharePoint. Until then, the file side's agreed value stays where it was.
+  A downloaded file doesn't prove the shared file was replaced. Cells that only the new file carries are kept as "sent, not confirmed" until that file (or a later copy of it) is uploaded again, or the user marks it as saved. Until then, the file side's agreed value stays where it was.
 - **Write set.** Apply writes the whole resolved batch in one transaction. That includes follower cells a placed shift brings with it, even outside the chosen range. It locks every affected date in date order, checks each cell's CAS under those locks, and saves the month versions and the history in the same transaction.
 
   Apply and Undo both call the request-approval sync after commit. The request changes they return go through the visibility filter, as every other writer does.

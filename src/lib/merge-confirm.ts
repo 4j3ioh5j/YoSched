@@ -1,5 +1,5 @@
 /**
- * Card #611 slice 6b-2b: "Mark as saved to SharePoint" for ONE downloaded merged file (review
+ * Card #611 slice 6b-2b: "Mark as saved" for ONE downloaded merged file (review
  * #3654). Only that download's cells can become agreed values, and each only if nothing moved
  * since the download: the agreed value still carries the revision it had then, and YoSched still
  * holds the value the file holds. Every day of the affected months is locked first; the download

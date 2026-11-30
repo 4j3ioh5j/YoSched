@@ -88,7 +88,7 @@ export async function loadMergeData(tx: Prisma.TransactionClient, a: Pick<Review
       select: { id: true, staffId: true, date: true, shiftTypeId: true, isLocked: true, source: true, autoMonth: true, autoShiftTypeId: true, notes: true, updatedBy: true, updatedAt: true },
     }),
   ]);
-  // Card #611 slice 6b-2b: this file's downloads not yet confirmed as saved to SharePoint.
+  // Card #611 slice 6b-2b: this file's downloads not yet confirmed as saved in place of the file.
   const exports = a.fileId
     ? await tx.mergeExport.findMany({
       // Bounded (review #3659): the newest few within the "merged files are kept" days, and only
@@ -229,7 +229,7 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
   const warnings = checkRows(snap, diff.rows, picks, live, a.settings);
 
   // "Sent, not confirmed": the newest unconfirmed download that holds YoSched's value here while
-  // this upload shows something else (SharePoint may not have that file yet).
+  // this upload shows something else (that download may not be in use yet).
   const sentByKey = new Map<string, { exportId: string; exportedAt: string; value: string | null }[]>();
   for (const e of snap.exports ?? []) {
     for (const c of e.cells) {
@@ -263,7 +263,7 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
       const c = live.get(k);
       return { ...r, pick: picks.get(k), version: c ? c.updatedAt.toISOString() : null, locked: !!c?.isLocked, warnings: warnings.get(k) ?? [], sent: sentNote(r) };
     }),
-    // Card #611 slice 6b-2b: downloads of this file not yet confirmed as saved to SharePoint.
+    // Card #611 slice 6b-2b: downloads of this file not yet confirmed as saved in place of the file.
     exports: (snap.exports ?? []).map((e) => ({
       id: e.id, exportedAt: e.exportedAt.toISOString(), rangeStart: day(e.rangeStart), rangeEnd: day(e.rangeEnd), layout: e.layout, fileName: e.fileName, cells: e._count?.cells ?? e.cells.length,
     })),

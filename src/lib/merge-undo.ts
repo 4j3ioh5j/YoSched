@@ -46,7 +46,7 @@ export async function undoMerge(runId: string, user: { id: string }, settings: M
   if (!head) return { ok: false, status: 404, error: "That merge is no longer in the history." };
   // Every date the run touched: its schedule cells AND its agreed values.
   const dates = [...head.cells, ...head.baselines].map((c) => day(c.date)).sort();
-  // Card #611 slice 6b-2b: undoing a "saved to SharePoint" confirmation always works, even one that
+  // Card #611 slice 6b-2b: undoing a "marked as saved" confirmation always works, even one that
   // agreed nothing: it makes that download confirmable again (review #3656).
   const confirmRun = head.direction === "confirm-export";
   if (dates.length === 0 && !confirmRun) return { ok: false, status: 409, error: "That merge changed nothing to undo." };

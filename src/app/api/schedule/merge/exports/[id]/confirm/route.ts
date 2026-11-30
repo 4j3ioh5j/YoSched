@@ -3,7 +3,7 @@ import { gated } from "@/lib/write-gate";
 import { mergeAccess } from "@/lib/merge-access";
 import { confirmExport } from "@/lib/merge-confirm";
 
-// Card #611 slice 6b-2b: "Mark as saved to SharePoint" for ONE downloaded merged file (see
+// Card #611 slice 6b-2b: "Mark as saved" for ONE downloaded merged file (see
 // src/lib/merge-confirm.ts). Agreed values only change; the schedule does not.
 
 type Ctx = { params: Promise<{ id: string }> };

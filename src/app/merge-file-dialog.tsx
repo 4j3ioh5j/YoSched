@@ -293,7 +293,7 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
   }
 
   async function confirmSaved(e: NonNullable<Review["exports"]>[number]) {
-    if (!window.confirm(`Mark the merged file downloaded ${new Date(e.exportedAt).toLocaleString(undefined, { hour12: false })} (${e.rangeStart} to ${e.rangeEnd}) as saved to SharePoint? Its ${e.cells} changed cells become the agreed values. Only do this if THIS file is the one now in SharePoint.`)) return;
+    if (!window.confirm(`Mark the merged file downloaded ${new Date(e.exportedAt).toLocaleString(undefined, { hour12: false })} (${e.rangeStart} to ${e.rangeEnd}) as saved in place of the file you merge with? Its ${e.cells} changed cells become the agreed values. Only do this if THIS file is now the one everyone uses.`)) return;
     setApplying(true);
     setError(null);
     try {
@@ -378,10 +378,18 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
         <p className="text-xs text-slate-400">Compare the schedule with an Excel or CSV file. Nothing is saved yet: this shows every difference and what each would bring.</p>
 
         <div className="flex flex-wrap items-end gap-3 text-sm text-slate-300">
-          <label className="flex flex-col gap-1">File
-            <input type="file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="text-xs"
-              onChange={(e) => { invalidate(); setColumns({}); setDateCols({}); setFile(e.target.files?.[0] ?? null); }} />
-          </label>
+          {/* Card #625: a real button; the browser's own "Choose File / No file chosen" is hidden but
+              still focusable, so the keyboard reaches it through the button's focus ring. */}
+          <div className="flex flex-col gap-1">File
+            <div className="flex items-center gap-2">
+              <label className={`${BTN} bg-slate-700 text-slate-100 hover:bg-slate-600 cursor-pointer focus-within:ring-2 focus-within:ring-blue-500`}>
+                Select file
+                <input type="file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="sr-only"
+                  onChange={(e) => { invalidate(); setColumns({}); setDateCols({}); setFile(e.target.files?.[0] ?? null); }} />
+              </label>
+              <span className="text-xs text-slate-400 max-w-[16rem] truncate" title={file?.name}>{file ? file.name : "No file selected"}</span>
+            </div>
+          </div>
           <label className="flex flex-col gap-1">From
             <input type="date" className={INPUT} value={range.start} onChange={(e) => { invalidate(); setRange({ ...range, start: e.target.value }); }} />
           </label>
@@ -441,11 +449,11 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
             {!review.listColumnsCompared && <p className="text-xs text-slate-500">List columns are not compared yet; they are never merged.</p>}
             {(review.exports?.length ?? 0) > 0 && (
               <div className="text-xs text-slate-300 space-y-1">
-                <p className="text-slate-400">Merged files downloaded for this file and not yet marked as saved to SharePoint (sent, not confirmed):</p>
+                <p className="text-slate-400">Merged files downloaded for this file and not yet marked as saved in its place (sent, not confirmed):</p>
                 {review.exports!.map((e) => (
                   <div key={e.id} className="flex flex-wrap items-center gap-2">
                     <span>{new Date(e.exportedAt).toLocaleString(undefined, { hour12: false })} · {e.rangeStart} to {e.rangeEnd} · {e.cells} changed cell{e.cells === 1 ? "" : "s"}</span>
-                    <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} disabled={applying || busy} onClick={() => void confirmSaved(e)}>Mark as saved to SharePoint</button>
+                    <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} disabled={applying || busy} onClick={() => void confirmSaved(e)}>Mark as saved</button>
                   </div>
                 ))}
               </div>
@@ -552,7 +560,7 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
                       </td>
                       <td className="p-1">
                         {r.warnings.map((w, i) => <div key={`h${i}`} className={w.blocking ? "text-red-400" : hardStale ? "text-slate-500" : "text-amber-300"}>{w.message}</div>)}
-                        {r.sent && <div className="text-sky-300">In the merged file downloaded {new Date(r.sent.exportedAt).toLocaleDateString()}, but not in this upload: SharePoint may not have that file yet.</div>}
+                        {r.sent && <div className="text-sky-300">In the merged file downloaded {new Date(r.sent.exportedAt).toLocaleDateString()}, but not in this upload: that download may not have been saved in place of the file yet.</div>}
                       </td>
                     </tr>
                   );
@@ -586,7 +594,7 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
               {start?.outputFormat === "original"
                 ? ", written into your own file: only the matched cells change; everything else stays as it was (in a CSV, only quote marks may differ)."
                 : ": whole months in YoSched's Excel layout, or the chosen days for a CSV (in the CSV's own format)."}
-              {" "}Downloading does not record that SharePoint was updated.
+              {" "}Downloading does not record that the file was replaced.
             </p>
             <p className="text-xs text-slate-500">{named
               ? "Where YoSched and the file now agree, the agreed value is remembered for this file, so the next merge can tell a change on one side from a conflict."

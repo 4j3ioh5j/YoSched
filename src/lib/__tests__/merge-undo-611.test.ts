@@ -157,7 +157,7 @@ describe("undoMerge", () => {
       expect(h.log.some((l) => l.startsWith("baseline:"))).toBe(false);
     });
   });
-  describe("undoing a 'saved to SharePoint' confirmation (slice 6b-2b, #3656)", () => {
+  describe("undoing a 'marked as saved' confirmation (slice 6b-2b, #3656)", () => {
     it("works even when it agreed nothing, and makes the download confirmable again", async () => {
       h.run = { id: "run1", undoState: "none", direction: "confirm-export" };
       h.cells = [];

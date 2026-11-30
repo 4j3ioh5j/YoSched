@@ -1075,7 +1075,7 @@ model MergeLayout {
   @@map("merge_layouts")
 }
 
-// Card #611: a file identity ("MD schedule (SharePoint)"), named once by the user. Its agreed
+// Card #611: a file identity ("Shared MD schedule"), named once by the user. Its agreed
 // values tell a one-sided change from a conflict.
 model MergeFile {
   id        String          @id @default(cuid())
@@ -1185,7 +1185,7 @@ model MergeRunBaseline {
 }
 
 // Card #611 slice 6b-2b: one downloaded merged file for a named file ("sent, not confirmed" until
-// the user marks THIS file as saved to SharePoint, or uploads a copy showing its values).
+// the user marks THIS download as saved in place of the original, or uploads a copy showing its values).
 model MergeExport {
   id             String             @id @default(cuid())
   fileId         String

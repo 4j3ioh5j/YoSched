@@ -1,7 +1,7 @@
 /**
  * Card #611 slice 6b-2b: what a downloaded merged file holds differently from the upload, per
  * person and day, exactly as the file holds it: "sent, not confirmed" until the user marks THIS
- * file as saved to SharePoint. Each cell carries the agreed value's revision when the file was
+ * download as saved in place of the original. Each cell carries the agreed value's revision when the file was
  * made, so a confirmation never overwrites an agreement made since (review #3654).
  */
 import type { ExportScheduleInput } from "./print-month-model";

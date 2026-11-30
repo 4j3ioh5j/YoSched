@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
-// Card #611 slice 6b-2b: "Mark as saved to SharePoint" confirms ONE download (review #3654): only
+// Card #611 slice 6b-2b: "Mark as saved" confirms ONE download (review #3654): only
 // its cells, each only if the agreed value has not moved since the download and YoSched still
 // holds the file's value. Locks first; claimed once; journaled for Undo.
 
