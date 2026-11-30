@@ -37,7 +37,11 @@ export type MatchContext = {
   countColumns: readonly { id: string; label: string }[];
   settings: MatchSettings;
   /** A saved layout: normalized header → target. Used first, while its target still exists. */
-  layout: { columns: Record<string, ColumnTarget>; /** 0-based; picks the date column when the header row has two. */ dateCol?: number } | null;
+  /** A saved layout's column targets. Its stored date column is NOT used here: a saved position
+   *  goes wrong once the file's columns move (card #611 slice 4). */
+  layout: { columns: Record<string, ColumnTarget>; dateCol?: number | null } | null;
+  /** This upload's choice of date column (0-based), by sheet name, for a sheet with two. */
+  dateCols?: Readonly<Record<string, number>>;
   range: { start: string; end: string };
 };
 
@@ -359,6 +363,22 @@ function addCopy<T extends { text: string; at: CellPos[]; differs?: string[] }>(
 
 // ---------------------------------------------------------------- the matcher
 
+export type SheetHeaders = { sheet: string; headerRow: number; headers: string[]; dateCols: number[] };
+
+/** Each sheet's header row (the first row near the top with a date header) and its date
+ *  columns, found whether or not the sheet can be matched; headerRow -1 when there is none. */
+export function findHeaders(sheets: readonly RawSheet[], settings: MatchSettings): SheetHeaders[] {
+  const dateHeads = new Set(settings.dateHeaders.map(normalizeHeader));
+  return sheets.map((sheet) => {
+    for (let r = 0; r < Math.min(sheet.rows.length, settings.headerSearchRows); r++) {
+      const row = sheet.rows[r] ?? [];
+      const dateCols = row.flatMap((v, i) => (dateHeads.has(normalizeHeader(cellText(v))) ? [i] : []));
+      if (dateCols.length > 0) return { sheet: sheet.name, headerRow: r, headers: row.map((v) => cellText(v)), dateCols };
+    }
+    return { sheet: sheet.name, headerRow: -1, headers: [], dateCols: [] };
+  });
+}
+
 export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext): MatchResult {
   const flags: MergeFlag[] = [];
   const out: MatchResult = {
@@ -384,26 +404,18 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
   const shiftByCode = new Map(ctx.shiftTypes.map((s) => [s.code.trim(), s]));
   const staffName = (id: string) => ctx.staff.find((s) => s.id === id)?.initials ?? id;
 
-  for (const sheet of sheets) {
+  const found = findHeaders(sheets, ctx.settings);
+  for (const [si, sheet] of sheets.entries()) {
     const rows = sheet.rows;
-    // Header row: the first row, near the top, with a date header in it.
-    let headerRow = -1;
-    let dateCols: number[] = [];
-    for (let r = 0; r < Math.min(rows.length, ctx.settings.headerSearchRows) && headerRow < 0; r++) {
-      const cs = (rows[r] ?? []).flatMap((v, i) => (dateHeads.has(normalizeHeader(cellText(v))) ? [i] : []));
-      if (cs.length > 0) {
-        headerRow = r;
-        dateCols = cs;
-      }
-    }
+    const { headerRow, dateCols } = found[si];
     if (headerRow < 0) {
       flags.push({ code: "no-header", sheet: sheet.name, message: `Sheet "${sheet.name}" has no row with a date header, so it was not read.` });
       continue;
     }
-    // Two date columns: never pick one. A saved layout may name which one is the date.
+    // Two date columns: never pick one. Only this upload's own choice settles it.
     let dateCol = dateCols[0];
     if (dateCols.length > 1) {
-      const chosen = ctx.layout?.dateCol;
+      const chosen = ctx.dateCols?.[sheet.name];
       if (chosen === undefined || !dateCols.includes(chosen)) {
         flags.push({ code: "ambiguous-date-column", sheet: sheet.name, ...pos(headerRow, dateCols[1]), message: `"${sheet.name}" has more than one date column; choose which one holds the dates. The sheet was not read.` });
         continue;

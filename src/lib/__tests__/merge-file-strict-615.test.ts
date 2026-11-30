@@ -125,9 +125,10 @@ describe("the matcher never guesses", () => {
     expect(m.flags.find((f) => f.code === "ambiguous-date-column")).toMatchObject({ sheet: "JAN 2026", cell: "C1" });
   });
 
-  it("a saved layout naming the date column settles it", () => {
+  // Card #611 slice 4: the choice is made for each upload; a saved layout's position is not used.
+  it("the date column chosen for this upload settles it", () => {
     const rows: RawCell[][] = [["DATE", "AA", "DATE"], [{ date: "2026-01-01" }, "OR", { date: "2026-01-02" }]];
-    const m = matchScheduleFile(sheet("JAN 2026", rows), ctx({ layout: { columns: {}, dateCol: 2 } }));
+    const m = matchScheduleFile(sheet("JAN 2026", rows), ctx({ dateCols: { "JAN 2026": 2 } }));
     expect(m.sheets[0].dateCol).toBe(2);
     expect(m.staffCells.get("a|2026-01-02")?.value).toMatchObject({ shiftTypeId: "or" });
     expect(m.staffCells.has("a|2026-01-01")).toBe(false);

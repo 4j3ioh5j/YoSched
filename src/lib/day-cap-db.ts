@@ -15,17 +15,19 @@ export type DayCaps = {
   dayFull: (shiftTypeId: string, date: string, extra?: Record<string, unknown>) => NextResponse;
 };
 
-export async function loadDayCaps(dates: readonly string[]): Promise<DayCaps> {
+export async function loadDayCaps(dates: readonly string[], client: Pick<typeof prisma, "staffingRequirement" | "shiftType" | "holiday"> = prisma): Promise<DayCaps> {
   const uniq = [...new Set(dates)];
+  // Card #611: a caller reading inside its own transaction passes it, so every read is one snapshot.
+  const db = client;
   const [reqs, shiftTypes, hols] = await Promise.all([
-    prisma.staffingRequirement.findMany({
+    db.staffingRequirement.findMany({
       where: { maxCount: { not: null } },
       select: { shiftTypeId: true, dayKey: true, maxCount: true },
       orderBy: [{ shiftTypeId: "asc" }, { dayKey: "asc" }],
     }),
-    prisma.shiftType.findMany({ select: { id: true, code: true } }),
+    db.shiftType.findMany({ select: { id: true, code: true } }),
     uniq.length
-      ? prisma.holiday.findMany({ where: { date: { in: uniq.map((d) => new Date(d + "T00:00:00Z")) } }, select: { date: true } })
+      ? db.holiday.findMany({ where: { date: { in: uniq.map((d) => new Date(d + "T00:00:00Z")) } }, select: { date: true } })
       : Promise.resolve([] as { date: Date }[]),
   ]);
   const holidays = hols.map((h) => h.date.toISOString().split("T")[0]);

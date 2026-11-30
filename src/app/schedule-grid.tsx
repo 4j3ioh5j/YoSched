@@ -109,6 +109,7 @@ const ALL_REQUEST_STATUSES: RequestStatus[] = ["pending", "approved", "declined"
 import { useEscape } from "@/lib/use-escape";
 import { gridModalOpen } from "@/lib/grid-modal-guard";
 import { ExportYearDialog } from "./export-year-dialog";
+import { MergeFileDialog } from "./merge-file-dialog";
 import { exportYearChoices } from "@/lib/export-filename";
 import { BASE_PATH } from "@/lib/base-path";
 
@@ -1001,8 +1002,10 @@ export function ScheduleGrid({
     if (showAlerts) setCollapsedAlertSections(new Set(ALERT_CATEGORIES));
   }, [showAlerts]);
   const [showHelp, setShowHelp] = useState(false);
+  // Card #611: the Merge with a file dialog.
+  const [showMerge, setShowMerge] = useState(false);
   // Card #299: any modal over the grid suppresses its keyboard and clipboard handlers.
-  const modalOpen = gridModalOpen({ showVersions, showAlerts, showHelp, showExport });
+  const modalOpen = gridModalOpen({ showVersions, showAlerts, showHelp, showExport, showMerge });
   // Transient highlight on the day-row a user jumps to from the Alerts modal.
   const [flashDate, setFlashDate] = useState<string | null>(null);
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -4542,6 +4545,14 @@ export function ScheduleGrid({
         >
           Export year
         </button>
+        <button
+          onClick={() => setShowMerge(true)}
+          disabled={liveMode || !canEdit}
+          className="px-3 py-1 text-sm bg-slate-700 hover:bg-slate-600 disabled:opacity-50 rounded transition-colors text-slate-300"
+          title={liveMode ? "Exit Live to merge with a file" : "Compare the schedule with an Excel or CSV file"}
+        >
+          Merge with a file
+        </button>
         {pastMonth && (
           <button
             onClick={() => { clearColFocus(); setShowAllStaff((v) => !v); }}
@@ -5651,6 +5662,21 @@ export function ScheduleGrid({
             )}
           </div>
         </div>
+      )}
+
+      {/* Card #611: Merge with a file (read only in this release). */}
+      {showMerge && !liveMode && (
+        <MergeFileDialog
+          onClose={() => setShowMerge(false)}
+          staff={staff}
+          shiftTypes={shiftTypes}
+          checkCell={(staffId, date, map) => {
+            const p = staff.find((x) => x.id === staffId);
+            const cell = map.get(`${staffId}:${date}`);
+            if (!p || !cell) return [];
+            return checkCellWarnings({ staffId, date, shiftTypeId: cell.shiftTypeId, staff: p, shiftTypeMap, assignmentMap: map, allStaff: staff, holidaySet, followRuleMap, scheduleRequests: approvedRequests.filter((r) => r.staffId === staffId) }).map((w) => w.message);
+          }}
+        />
       )}
 
       {/* Versions panel */}
