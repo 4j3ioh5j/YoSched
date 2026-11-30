@@ -39,3 +39,14 @@ describe("the merge dialog after Apply", () => {
     expect(body("const invalidate = useCallback", "}, [])")).not.toMatch(/scheduleChanged/);
   });
 });
+
+// Review #3659: a recorded download appears in the "Mark as saved" list at once; an open
+// history panel reloads after a confirmation.
+describe("the merge dialog after a download or a confirmation", () => {
+  it("adds the recorded download from the reply's header", () => {
+    expect(body("async function downloadMerged(", "\n  }\n")).toMatch(/r\.headers\.get\("x-merge-export-id"\)[\s\S]*setReview\(/);
+  });
+  it("reloads an open history after a confirmation", () => {
+    expect(body("async function confirmSaved(", "\n  }\n")).toMatch(/if \(history !== null\) void loadHistory\(\);/);
+  });
+});

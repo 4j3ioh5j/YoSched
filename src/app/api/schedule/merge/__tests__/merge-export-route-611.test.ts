@@ -5,11 +5,14 @@ import { MERGE_SETTINGS_DEFAULTS } from "@/lib/merge-settings";
 // Card #611 slice 6b-1: POST /api/schedule/merge/export. "Who may merge" before the upload is
 // read; the reply is the file with its name; nothing is written.
 
-const h = vi.hoisted(() => ({ perms: ["schedule:edit"] as string[], bodyRead: false, calls: 0, writes: 0, sent: null as unknown, exports: [] as unknown[], cells: [] as unknown[], failFk: false }));
+const h = vi.hoisted(() => ({ perms: ["schedule:edit"] as string[], bodyRead: false, calls: 0, writes: 0, sent: null as unknown, exports: [] as unknown[], cells: [] as unknown[], failFk: false, pruned: [] as unknown[] }));
 vi.mock("@/lib/auth-guard", () => ({ getSession: async () => ({ error: null, session: { user: { id: "u1" } }, userId: "u1", permissions: h.perms, staffId: null }) }));
 vi.mock("@/lib/prisma", () => {
   const tx = {
-    mergeExport: { create: async (a: { data: unknown }) => { if (h.failFk) throw Object.assign(new Error("fk"), { code: "P2003" }); h.exports.push(a.data); return { id: "e1" }; } },
+    mergeExport: {
+      create: async (a: { data: unknown }) => { if (h.failFk) throw Object.assign(new Error("fk"), { code: "P2003" }); h.exports.push(a.data); return { id: "e1" }; },
+      deleteMany: async (a: { where: unknown }) => { h.pruned.push(a.where); return { count: 0 }; },
+    },
     mergeExportCell: { createMany: async (a: { data: unknown[] }) => { h.cells.push(...a.data); return { count: a.data.length }; } },
   };
   return { prisma: { mergeSettings: { findUnique: async () => ({ ...MERGE_SETTINGS_DEFAULTS, id: "default", updatedAt: new Date(1) }) }, $transaction: async (fn: (t: unknown) => unknown) => fn(tx) } };
@@ -30,7 +33,7 @@ function upload(): NextRequest {
   const body = new ReadableStream<Uint8Array>({ async pull(c) { h.bodyRead = true; const { done, value } = await reader.read(); if (done) c.close(); else c.enqueue(value); } }, { highWaterMark: 0 });
   return { headers: new Headers(r.headers), body } as unknown as NextRequest;
 }
-beforeEach(() => { h.perms = ["schedule:edit"]; h.bodyRead = false; h.calls = 0; h.sent = null; h.exports = []; h.cells = []; h.failFk = false; });
+beforeEach(() => { h.perms = ["schedule:edit"]; h.bodyRead = false; h.calls = 0; h.sent = null; h.exports = []; h.cells = []; h.failFk = false; h.pruned = []; });
 
 describe("POST /api/schedule/merge/export", () => {
   it("returns the file with its name, type and no caching", async () => {
@@ -52,6 +55,11 @@ describe("POST /api/schedule/merge/export", () => {
     expect((await POST(upload())).status).toBe(200);
     expect(h.exports).toEqual([expect.objectContaining({ fileId: "f1", layout: "yosched", fileName: "MD merged 2026-11-30.xlsx" })]);
     expect(h.cells).toEqual([expect.objectContaining({ exportId: "e1", staffId: "a", value: "or", baselineRevision: "r1" })]);
+    // Review #3659: the reply names the recorded download; older downloads past the kept days go.
+    const r2 = await POST(upload());
+    expect(r2.headers.get("x-merge-export-id")).toBe("e1");
+    expect(r2.headers.get("x-merge-export-cells")).toBe("1");
+    expect(h.pruned[0]).toMatchObject({ fileId: "f1", exportedAt: { lt: expect.any(Date) } });
   });
   it("no file identity records nothing; a file forgotten meanwhile still downloads", async () => {
     expect((await POST(upload())).status).toBe(200);

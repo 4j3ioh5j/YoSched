@@ -76,7 +76,7 @@ export async function applyMerge(a: ApplyArgs): Promise<ApplyOk | ApplyFail> {
       const again = await tx.mergeRun.findUnique({ where: { applyKey: a.applyKey }, select: { id: true, fileId: true, cells: { select: { staffId: true, date: true } } } });
       if (again) return { ok: true as const, replay: true, runId: again.id, cells: again.cells.map((c) => ({ staffId: c.staffId, date: day(c.date) })), fileId: again.fileId };
 
-      const snap = await loadMergeData(tx, a, payPeriods);
+      const snap = await loadMergeData(tx, a, payPeriods, { exportDays: a.settings.fileDays });
       if (a.fileId && !snap.file) throw new MergeRefused({ ok: false, status: 409, error: "That file was forgotten in Settings. Choose the file again." });
       const c = computeReview(a, read.sheets, fileHash, snap, { defaults: false });
       if (!c.ok) throw new MergeRefused(c);

@@ -275,6 +275,12 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
       dlOutcome.current?.release();
       dlOutcome.current = next;
       setDownload(next);
+      // A download of a named file is recorded: list it for "Mark as saved" now (review #3659).
+      const exportId = r.headers.get("x-merge-export-id");
+      if (exportId) {
+        const entry = { id: exportId, exportedAt: new Date().toISOString(), rangeStart: range.start, rangeEnd: range.end, layout: r.headers.get("x-merge-export-layout") ?? "yosched", fileName: name, cells: Number(r.headers.get("x-merge-export-cells") ?? 0) };
+        setReview((rv) => (rv ? { ...rv, exports: [entry, ...(rv.exports ?? []).filter((x) => x.id !== exportId)] } : rv));
+      }
     } catch (e) {
       if (my === dlSeq.current && mounted.current && !(e instanceof DOMException && e.name === "AbortError")) setError(e instanceof Error ? e.message : "The merged file could not be made.");
     } finally {
@@ -294,7 +300,8 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
       const skipped = (b.skipped?.length ?? 0) as number;
       setApplyNote(`Marked as saved: ${b.agreed} agreed value${b.agreed === 1 ? "" : "s"} recorded${skipped ? `; ${skipped} left as they were (changed or agreed again since the download)` : ""}. Compare again to see the result. This can be undone in the history.`);
       invalidate();
-      setHistory(null);
+      // An open history panel reloads now (it never re-fetched after being cleared: review #3659).
+      if (history !== null) void loadHistory();
     } catch (err) {
       if (mounted.current) setError(err instanceof Error ? err.message : "Could not mark the file as saved.");
     } finally {

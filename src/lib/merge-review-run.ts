@@ -61,7 +61,10 @@ export function liveSpan(range: { start: string; end: string }, payPeriods: read
   return { start: lo, end: hi };
 }
 
-export async function loadMergeData(tx: Prisma.TransactionClient, a: Pick<ReviewArgs, "range" | "fileId">, payPeriods: readonly PayPeriodLike[]) {
+/** The newest unconfirmed downloads a review shows (review #3659: bounded). */
+export const EXPORTS_SHOWN = 20;
+
+export async function loadMergeData(tx: Prisma.TransactionClient, a: Pick<ReviewArgs, "range" | "fileId">, payPeriods: readonly PayPeriodLike[], opts: { exportDays?: number } = {}) {
   const span = liveSpan(a.range, payPeriods);
   const [printStaff, printRules, printAggs] = await Promise.all([
     tx.staff.findMany({ select: { id: true, initials: true, employmentTypeId: true, isActive: true, ftePercentage: true, fixedHoursPerPp: true, employmentType: true } }),
@@ -88,11 +91,15 @@ export async function loadMergeData(tx: Prisma.TransactionClient, a: Pick<Review
   // Card #611 slice 6b-2b: this file's downloads not yet confirmed as saved to SharePoint.
   const exports = a.fileId
     ? await tx.mergeExport.findMany({
-      where: { fileId: a.fileId, confirmedAt: null },
+      // Bounded (review #3659): the newest few within the "merged files are kept" days, and only
+      // their cells in this range.
+      where: { fileId: a.fileId, confirmedAt: null, exportedAt: { gte: new Date(Date.now() - (opts.exportDays ?? 30) * 86_400_000) } },
       orderBy: { exportedAt: "desc" },
+      take: EXPORTS_SHOWN,
       select: {
         id: true, exportedAt: true, rangeStart: true, rangeEnd: true, layout: true, fileName: true,
-        cells: { select: { staffId: true, date: true, value: true } },
+        cells: { where: { date: { gte: asDate(a.range.start), lte: asDate(a.range.end) } }, select: { staffId: true, date: true, value: true } },
+        _count: { select: { cells: true } },
       },
     })
     : [];
@@ -225,7 +232,7 @@ export function computeReview(a: ReviewArgs, sheets: readonly RawSheet[], fileHa
     }),
     // Card #611 slice 6b-2b: downloads of this file not yet confirmed as saved to SharePoint.
     exports: (snap.exports ?? []).map((e) => ({
-      id: e.id, exportedAt: e.exportedAt.toISOString(), rangeStart: day(e.rangeStart), rangeEnd: day(e.rangeEnd), layout: e.layout, fileName: e.fileName, cells: e.cells.length,
+      id: e.id, exportedAt: e.exportedAt.toISOString(), rangeStart: day(e.rangeStart), rangeEnd: day(e.rangeEnd), layout: e.layout, fileName: e.fileName, cells: e._count?.cells ?? e.cells.length,
     })),
     countDiffs: diff.countDiffs,
   };
@@ -238,7 +245,7 @@ export async function runReview(a: ReviewArgs): Promise<ReviewResult> {
   const fileHash = createHash("sha256").update(a.bytes).digest("hex");
   // getPayPeriods may regenerate rows in a transaction of its own: never inside the snapshot.
   const payPeriods = await getPayPeriods();
-  const snap = await inReviewSnapshot((tx) => loadMergeData(tx, a, payPeriods));
+  const snap = await inReviewSnapshot((tx) => loadMergeData(tx, a, payPeriods, { exportDays: a.settings.fileDays }));
   if (a.fileId && !snap.file) return { ok: false, status: 409, error: "That file was forgotten in Settings. Choose the file again." };
   const c = computeReview(a, read.sheets, fileHash, snap, { defaults: true });
   return c.ok ? { ok: true, review: c.review } : c;

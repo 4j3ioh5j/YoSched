@@ -44,7 +44,7 @@ export async function runExport(a: ExportArgs, now: Date = new Date()): Promise<
     input: await loadExportInput(tx, span),
     // The original layout needs the file matched exactly as the review matches it, and a named file
     // needs it too, to record what this download holds differently (slice 6b-2b).
-    data: original || named ? await loadMergeData(tx, { range: a.range, fileId: a.fileId ?? null }, await tx.payPeriod.findMany({ orderBy: { startDate: "asc" } })) : null,
+    data: original || named ? await loadMergeData(tx, { range: a.range, fileId: a.fileId ?? null }, await tx.payPeriod.findMany({ orderBy: { startDate: "asc" } }), { exportDays: a.settings.fileDays }) : null,
   }));
   // One clock, in the Settings zone, for the file name (and, inside print, the footer and "past month").
   const w = wallClock(now, input.zone);
