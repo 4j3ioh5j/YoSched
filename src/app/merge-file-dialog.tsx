@@ -146,8 +146,11 @@ export function MergeFileDialog({ onClose, staff, shiftTypes, checkCell }: {
   }, [review, picks, checkCell, code]);
 
   const hardStale = review !== null && JSON.stringify(picks) !== checkedPicks;
-  const setPick = (row: Row, p: ReviewPick) => setPicks((all) => ({ ...all, [`${row.staffId}|${row.date}`]: p }));
-  const setAll = (rows: readonly Row[], p: "ask" | "yosched" | "file" | "skip") =>
+  /** A pick change makes a pending Check again stale: its reply would overwrite newer picks. */
+  const cancelCheck = () => { seq.current++; abort.current?.abort(); setBusy(false); };
+  const setPick = (row: Row, p: ReviewPick) => { cancelCheck(); setPicks((all) => ({ ...all, [`${row.staffId}|${row.date}`]: p })); };
+  const setAll = (rows: readonly Row[], p: "ask" | "yosched" | "file" | "skip") => {
+    cancelCheck();
     setPicks((all) => {
       const next = { ...all };
       for (const r of rows) {
@@ -157,6 +160,7 @@ export function MergeFileDialog({ onClose, staff, shiftTypes, checkCell }: {
       }
       return next;
     });
+  };
 
   const rows = review ? review.rows.filter((r) => !classFilter || r.class === classFilter) : [];
   const twoDateSheets = review ? review.headers.filter((h) => h.dateCols.length > 1) : [];
@@ -204,6 +208,7 @@ export function MergeFileDialog({ onClose, staff, shiftTypes, checkCell }: {
             )}
             {review.layout.why === "one" && <p className="text-xs text-slate-400">Using the saved layout &quot;{review.layout.name}&quot;.</p>}
             {!review.listColumnsCompared && <p className="text-xs text-slate-500">List columns are not compared yet; they are never merged.</p>}
+            <p className="text-xs text-slate-500">Not checked yet in this preview: day staffing, pay-period hours and shift counts. They will be checked before anything is applied.</p>
 
             {twoDateSheets.map((h) => (
               <label key={h.sheet} className="flex items-center gap-2 text-sm text-amber-300">

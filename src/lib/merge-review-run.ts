@@ -132,6 +132,16 @@ export async function runReview(a: ReviewArgs): Promise<ReviewResult> {
   const requests = snap.auto.scheduleRequests ?? [];
   const pendingMode = snap.auto.schedulingPreferences.pendingRequestMode ?? "off";
   const followers = new Map((snap.auto.requiredFollowers ?? []).map((f) => [f.sourceShiftId, { followerId: f.followerShiftId, scope: f.scope }] as const));
+  // Conditional availability: who depends on whom (a rule "only while X works / is off").
+  const dependentsOf = new Map<string, string[]>();
+  for (const p of snap.auto.staff) {
+    for (const r of p.availabilityRules ?? []) {
+      if (!r.conditionStaffId || !r.conditionType) continue;
+      const list = dependentsOf.get(r.conditionStaffId) ?? [];
+      if (!list.includes(p.id)) list.push(p.id);
+      dependentsOf.set(r.conditionStaffId, list);
+    }
+  }
   const codeOf = (id: string) => snap.shiftTypes.find((s) => s.id === id)?.code ?? "?";
   const initialsOf = (id: string) => snap.staff.find((s) => s.id === id)?.initials ?? "?";
 
@@ -153,6 +163,7 @@ export async function runReview(a: ReviewArgs): Promise<ReviewResult> {
     hardRuleMode: a.settings.hardRuleMode,
     isWorking,
     isAway,
+    dependents: (id) => dependentsOf.get(id) ?? [],
   });
 
   const unmatched = match.sheets.flatMap((s) => s.columns.filter((c) => !c.target).map((c) => ({ sheet: s.name, col: c.col, header: c.header, reason: c.reason ?? "unknown" })));

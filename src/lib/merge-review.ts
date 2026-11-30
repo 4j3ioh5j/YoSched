@@ -32,6 +32,8 @@ export type HardCheckInput = {
   isWorking: (shiftTypeId: string) => boolean;
   /** Off or leave. */
   isAway: (shiftTypeId: string) => boolean;
+  /** People whose availability rules depend on this person working or not (conditional rules). */
+  dependents: (staffId: string) => readonly string[];
 };
 
 const key = (staffId: string, date: string) => `${staffId}|${date}`;
@@ -75,7 +77,10 @@ export function hardChecks(input: HardCheckInput): Map<string, HardWarning[]> {
     const k = key(staffId, date);
     return changes.has(k) ? changes.get(k)! : live.get(k)?.shiftTypeId ?? null;
   };
-  const isAssigned = (staffId: string, date: string) => at(staffId, date) !== null;
+  // As approvals judge it: a day off or leave is not "assigned" for conditional availability.
+  const workingIn = (get: (s: string, d: string) => string | null) => (s: string, d: string) => { const v = get(s, d); return v !== null && !input.isAway(v); };
+  const isAssigned = workingIn(at);
+  const liveAssigned = workingIn((s, d) => live.get(key(s, d))?.shiftTypeId ?? null);
 
   const out = new Map<string, HardWarning[]>();
   const push = (k: string, w: HardWarning) => { const l = out.get(k); if (l) l.push(w); else out.set(k, [w]); };
@@ -114,10 +119,19 @@ export function hardChecks(input: HardCheckInput): Map<string, HardWarning[]> {
     const prev = at(r.staffId, addDays(r.date, -1));
     const prevSpec = prev && input.isWorking(prev) ? input.followers.get(prev) : undefined;
     if (prev && prevSpec && !followerMet(prevSpec.followerId, placed) && (prevSpec.scope !== "each_run" || placed !== prev)) {
-      const before = live.get(k)?.shiftTypeId ?? null;
-      if (before === prevSpec.followerId || placed !== null) {
-        push(k, { kind: "follower", blocking: ruleBlocks, message: `${code(prev)} on ${addDays(r.date, -1)} needs ${code(prevSpec.followerId)} on ${r.date}; this change would leave ${placed ? code(placed) : "nothing"} there.` });
-      }
+      push(k, { kind: "follower", blocking: ruleBlocks, message: `${code(prev)} on ${addDays(r.date, -1)} needs ${code(prevSpec.followerId)} on ${r.date}; this change would leave ${placed ? code(placed) : "nothing"} there.` });
+    }
+    // People whose availability depends on this person: checked again on the proposed schedule
+    // where they work that day and are not changed themselves; only a NEW problem is reported.
+    for (const other of input.dependents(r.staffId)) {
+      const ok = key(other, r.date);
+      if (changes.has(ok)) continue;
+      const theirs = live.get(ok)?.shiftTypeId;
+      if (!theirs || !input.isWorking(theirs)) continue;
+      const now = input.legality(other, theirs, r.date, isAssigned);
+      if (now === "ok" || input.legality(other, theirs, r.date, liveAssigned) !== "ok") continue;
+      const why = now === "ineligible" ? `would not be eligible for ${code(theirs)}` : now === "unavailable" ? "would not be available" : "would be ruled out by an approved request";
+      push(k, { kind: now, blocking: ruleBlocks, message: `${name(other)} ${why} on ${r.date} once ${name(r.staffId)}'s day changes.` });
     }
   }
 
@@ -131,6 +145,7 @@ export function hardChecks(input: HardCheckInput): Map<string, HardWarning[]> {
     const dates = new Set(proposed.map((p) => p.date));
     const current: DayCapCell[] = [];
     for (const [k, c] of live) {
+      if (changes.has(k)) continue; // a picked change (a removal included) replaces this cell
       const [staffId, date] = k.split("|");
       if (dates.has(date)) current.push({ staffId, date, shiftTypeId: c.shiftTypeId });
     }

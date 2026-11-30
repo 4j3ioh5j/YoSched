@@ -36,6 +36,7 @@ function input(over: Partial<HardCheckInput> = {}): HardCheckInput {
     hardRuleMode: "warn",
     isWorking: (id) => id !== "x" && id !== "off",
     isAway: (id) => id === "x" || id === "off",
+    dependents: () => [],
     ...over,
   };
 }
@@ -145,6 +146,51 @@ describe("hardChecks", () => {
     const followers = new Map([["call", { followerId: "post", scope: "each_run" }]]);
     const m = hardChecks(input({ rows, picks, followers }));
     expect(kinds(m, k("a", "2026-01-05"))).toEqual([]);
+    expect(kinds(m, k("a", "2026-01-06"))).toEqual(["follower"]);
+  });
+});
+
+describe("hardChecks after the slice 4 review (#3600)", () => {
+  it("a picked removal frees its place under the day cap", () => {
+    const rows = [
+      row({ staffId: "a", date: "2026-01-05", yosched: "call", file: { kind: "none" }, class: "conflict" }),
+      row({ staffId: "b", date: "2026-01-05", file: { kind: "shift", shiftTypeId: "call" } }),
+    ];
+    const picks = new Map(rows.map((r) => [k(r.staffId, r.date), "file" as ReviewPick]));
+    const live = new Map([[k("a", "2026-01-05"), { shiftTypeId: "call", isLocked: false }]]);
+    const m = hardChecks(input({ rows, picks, live, capOf: (st) => (st === "call" ? 1 : null) }));
+    expect([...m.values()].flat().map((w) => w.kind)).not.toContain("day-cap");
+  });
+  it("a day off or leave is not working, for conditional availability", () => {
+    const r = row({ staffId: "a", date: "2026-01-05" });
+    const seen: boolean[] = [];
+    hardChecks(input({
+      rows: [r], picks: new Map([[k("a", "2026-01-05"), "file"]]),
+      live: new Map([[k("b", "2026-01-05"), { shiftTypeId: "x", isLocked: false }]]),
+      legality: (_s, _st, _d, isAssigned) => { seen.push(isAssigned("b", "2026-01-05")); return "ok"; },
+    }));
+    expect(seen).toEqual([false]);
+  });
+  it("someone whose availability depends on a changed person is checked again, on the changed row", () => {
+    // c may work only while a is working; the file takes a's shift away.
+    const r = row({ staffId: "a", date: "2026-01-05", yosched: "or", file: { kind: "none" }, class: "conflict" });
+    const live = new Map([[k("a", "2026-01-05"), { shiftTypeId: "or", isLocked: false }], [k("c", "2026-01-05"), { shiftTypeId: "or", isLocked: false }]]);
+    const legality: HardCheckInput["legality"] = (s, _st, d, isAssigned) => (s === "c" && !isAssigned("a", d) ? "unavailable" : "ok");
+    const m = hardChecks(input({ rows: [r], picks: new Map([[k("a", "2026-01-05"), "file"]]), live, legality, dependents: (id) => (id === "a" ? ["c"] : []) }));
+    expect(kinds(m, k("a", "2026-01-05"))).toEqual(["unavailable"]);
+    expect(m.get(k("a", "2026-01-05"))![0].message).toMatch(/^C /);
+  });
+  it("a dependent already unavailable live is not reported again", () => {
+    const r = row({ staffId: "a", date: "2026-01-05", yosched: "or", file: { kind: "none" }, class: "conflict" });
+    const live = new Map([[k("a", "2026-01-05"), { shiftTypeId: "or", isLocked: false }], [k("c", "2026-01-05"), { shiftTypeId: "or", isLocked: false }]]);
+    const m = hardChecks(input({ rows: [r], picks: new Map([[k("a", "2026-01-05"), "file"]]), live, legality: (s) => (s === "c" ? "unavailable" : "ok"), dependents: () => ["c"] }));
+    expect(m.size).toBe(0);
+  });
+  it("removing the last day of a run needs the run's follower on that day", () => {
+    const r = row({ staffId: "a", date: "2026-01-06", yosched: "call", file: { kind: "none" }, class: "conflict" });
+    const live = new Map([[k("a", "2026-01-05"), { shiftTypeId: "call", isLocked: false }], [k("a", "2026-01-06"), { shiftTypeId: "call", isLocked: false }], [k("a", "2026-01-07"), { shiftTypeId: "post", isLocked: false }]]);
+    const followers = new Map([["call", { followerId: "post", scope: "each_run" }]]);
+    const m = hardChecks(input({ rows: [r], picks: new Map([[k("a", "2026-01-06"), "file"]]), live, followers }));
     expect(kinds(m, k("a", "2026-01-06"))).toEqual(["follower"]);
   });
 });
