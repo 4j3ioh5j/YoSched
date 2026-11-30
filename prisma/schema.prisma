@@ -1051,6 +1051,9 @@ model MergeSettings {
   fileDays         Int      @default(30)
   hardRuleMode     String   @default("warn")
   extraPermission  String?
+  // Card #631: which columns a merge imports.
+  importStaffColumns Boolean  @default(true)
+  skipDedicatedIds   String[] @default([])
   updatedAt        DateTime @updatedAt
 
   @@map("merge_settings")

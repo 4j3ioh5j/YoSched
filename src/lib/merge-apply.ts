@@ -28,6 +28,8 @@ export type ApplyArgs = ReviewArgs & {
   /** "staffId|date" → the value the page showed this pick placing (null: removes the cell). */
   expect: Record<string, string | null>;
   seenWarnings: readonly string[];
+  /** Card #631: what the review imported (its importKey); null from a page older than this. */
+  importKey: string | null;
   applyKey: string;
   newFileName: string | null;
   user: { id: string; name: string };
@@ -81,6 +83,9 @@ export async function applyMerge(a: ApplyArgs): Promise<ApplyOk | ApplyFail> {
       const c = computeReview(a, read.sheets, fileHash, snap, { defaults: false });
       if (!c.ok) throw new MergeRefused(c);
       if (c.match.datesSeen.length === 0) throw new MergeRefused({ ok: false, status: 400, error: NOTHING_COMPARED });
+      // Card #631 (review #3716): the columns imported must be the ones the review showed, or a
+      // newly imported column could move agreed values nobody saw.
+      if (a.importKey !== c.importKey) throw new MergeRefused({ ok: false, status: 409, error: "The columns a merge imports changed in Settings after the review. Review again." });
 
       const rowByKey = new Map<string, (typeof c.rows)[number]>(c.rows.map((r) => [`${r.staffId}|${r.date}`, r]));
       const vanished: string[] = [];

@@ -64,9 +64,11 @@ async function call(url: string, method = "GET", body?: unknown): Promise<Reply>
 }
 const why = (r: Reply) => (typeof r.body?.error === "string" ? r.body.error : `The server answered ${r.status}.`);
 
-export function FileMergePanel({ canEdit, people, onStatus }: {
+export function FileMergePanel({ canEdit, people, dedicated, onStatus }: {
   canEdit: boolean;
   people: readonly Person[];
+  /** Card #631: the dedicated columns (ICU, CARD, ...) in shift order. */
+  dedicated: readonly { id: string; code: string }[];
   onStatus: (status: FileMergeStatus, error?: string) => void;
 }) {
   const [saved, setSaved] = useState<Saved | null>(null);
@@ -188,6 +190,23 @@ export function FileMergePanel({ canEdit, people, onStatus }: {
       ), "Blank: the export's own sheet names. Use {MON}, {MONTH}, {MM} or {M} for the month and {YYYY} for the year.")}
       {number("headerSearchRows")}
 
+      <h3 className={H3}>Columns a merge imports</h3>
+      <div className="space-y-1 text-sm text-slate-300">
+        <label className="flex items-center gap-2">
+          <input type="checkbox" className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" disabled={off} checked={draft.importStaffColumns} onChange={(e) => set("importStaffColumns", e.target.checked)} />
+          Staff columns (each person&apos;s own column)
+        </label>
+        {dedicated.map((d) => (
+          <label key={d.id} className="flex items-center gap-2">
+            <input type="checkbox" className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" disabled={off} checked={!draft.skipDedicatedIds.includes(d.id)}
+              onChange={(e) => set("skipDedicatedIds", e.target.checked ? draft.skipDedicatedIds.filter((x) => x !== d.id) : [...draft.skipDedicatedIds, d.id])} />
+            {d.code} column
+          </label>
+        ))}
+        <p className="text-xs text-slate-500">A column not ticked is still compared and shown, but never merged, and a merged file in your own layout leaves it as it is. List columns and count columns are never imported.</p>
+        {!draft.importStaffColumns && dedicated.every((d) => draft.skipDedicatedIds.includes(d.id)) && <p className="text-xs text-amber-300">Nothing will be imported.</p>}
+      </div>
+
       <h3 className={H3}>The merged file</h3>
       {row("Write it in", select("outputFormat", OUTPUT_LABELS))}
       {row("Blank cells in the file", select("exportBlankCells", BLANK_LABELS))}
@@ -215,7 +234,7 @@ export function FileMergePanel({ canEdit, people, onStatus }: {
 
       <div className="flex gap-2 pt-3">
         <button type="button" className={BTN_SAVE} disabled={off || !dirty} onClick={() => void write(
-          () => call("/api/settings/file-merge", "PUT", { settings: fromDraft(draft), updatedAtAtLoad: saved.updatedAt }),
+          () => call("/api/settings/file-merge", "PUT", { settings: { ...fromDraft(draft), skipDedicatedIds: draft.skipDedicatedIds.filter((id) => dedicated.some((d) => d.id === id)) }, updatedAtAtLoad: saved.updatedAt }),
           (r) => { const next = r.body as unknown as Saved; setSaved(next); draftBase.current = next.updatedAt; setDraft(toDraft(next.settings)); },
         )}>Save</button>
         <button type="button" className={BTN_PLAIN} disabled={off || !dirty} onClick={() => setDraft(toDraft(saved.settings))}>Cancel</button>

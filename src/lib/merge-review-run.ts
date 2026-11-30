@@ -15,7 +15,7 @@ import { readScheduleFile, type RawSheet } from "./merge-file-read";
 import { findHeaders, matchScheduleFile, sheetsForRange, type ColumnTarget, type MatchResult, type SheetOutside } from "./merge-file-match";
 import { diffSchedule, type DiffRow } from "./merge-file-diff";
 import { parseLayout } from "./merge-layouts";
-import { defaultPick, matchSettingsFrom, readLimitsFrom, type MergeSettings } from "./merge-settings";
+import { defaultPick, importKeyFor, importsFrom, matchSettingsFrom, readLimitsFrom, type MergeSettings } from "./merge-settings";
 import { chooseLayout, inReviewSnapshot, staffWithAliases } from "./merge-context";
 import { hardChecks, placedValue, type HardWarning, type ReviewPick } from "./merge-review";
 import { softChecks, type GridCell, type SoftWarning } from "./merge-soft-checks";
@@ -127,6 +127,8 @@ export type Computed =
     match: MatchResult;
     /** Everyone's initials, as the match read them (the merged file's "X" check uses the same). */
     initials: string[];
+    /** Card #631: what this review imported (Apply must see the same). */
+    importKey: string;
   };
 
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -246,7 +248,9 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
     const byCol = listMembersForMonth(printInput, Number(ym.slice(0, 4)), Number(ym.slice(5, 7)) - 1, now);
     for (const [aggId, byDate] of byCol) for (const [d, ids] of byDate) if (inRange(d)) yoschedAgg.set(`${aggId}|${d}`, ids);
   }
-  const diff = diffSchedule({ match, yosched, yoschedAgg, yoschedCount, baseline });
+  const imports = importsFrom(a.settings);
+  const diff = diffSchedule({ match, yosched, yoschedAgg, yoschedCount, baseline, imports });
+  const importKey = importKeyFor(a.settings, targets.dedIds);
 
   const picks = new Map<string, ReviewPick>();
   for (const r of diff.rows) {
@@ -280,8 +284,9 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
     layout: layoutInfo,
     headers,
     sheets: match.sheets.map((s) => ({ name: s.name, year: s.year, month: s.month, headerRow: s.headerRow, dateCol: s.dateCol, dayCol: s.dayCol })),
-    flags: match.flags,
-    staffWithoutColumn: match.staffWithoutColumn,
+    // Card #631: with staff columns not imported, a missing staff column is nothing to look at.
+    flags: imports.staff ? match.flags : match.flags.filter((f) => f.code !== "staff-no-column"),
+    staffWithoutColumn: imports.staff ? match.staffWithoutColumn : [],
     staffOnlyInLists: match.staffOnlyInLists,
     // Card #629: each person's other names (the "Remember" saves name the list they replace), and
     // whether this person may save them (Settings editors only).
@@ -304,8 +309,12 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
       id: e.id, exportedAt: e.exportedAt.toISOString(), rangeStart: day(e.rangeStart), rangeEnd: day(e.rangeEnd), layout: e.layout, fileName: e.fileName, cells: e._count?.cells ?? e.cells.length,
     })),
     countDiffs: diff.countDiffs,
+    // Card #631: differences in columns Settings do not import (shown only), and what was imported.
+    staffShown: diff.staffShown.filter((x) => inRange(x.date)),
+    dedShown: diff.dedShown.filter((x) => inRange(x.date)),
+    importKey,
   };
-  return { ok: true, review, rows: diff.rows, picks, warnings, live, equal: diff.equal.filter((e) => inRange(e.date)), match, initials: snap.staff.map((p) => p.initials) };
+  return { ok: true, review, rows: diff.rows, picks, warnings, live, equal: diff.equal.filter((e) => inRange(e.date)), match, initials: snap.staff.map((p) => p.initials), importKey };
 }
 
 export async function runReview(a: ReviewArgs): Promise<ReviewResult> {

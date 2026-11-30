@@ -29,6 +29,11 @@ async function handlePUT(req: NextRequest) {
   if (!body) return bad("Send the File merge settings.");
   const parsed = parseMergeSettings(body.settings);
   if (!parsed.ok) return bad(parsed.error);
+  // Card #631: only a current dedicated column can be left out of the import.
+  if (parsed.value.skipDedicatedIds.length) {
+    const ded = await prisma.shiftType.findMany({ where: { id: { in: parsed.value.skipDedicatedIds }, dedicatedColumn: true }, select: { id: true } });
+    if (ded.length !== parsed.value.skipDedicatedIds.length) return bad("A column in \"Columns a merge imports\" is no longer a dedicated column. Reload the page and try again.");
+  }
   const atLoad = parseStamp(body.updatedAtAtLoad);
   if (!atLoad.ok) return bad("Reload the page and try again (the page did not say when it loaded the settings).");
   if (atLoad.value === null) {

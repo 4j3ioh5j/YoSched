@@ -58,7 +58,15 @@ export type DiffInput = {
   yoschedCount: ReadonlyMap<string, number>;
   /** The last agreed value: "staffId|date" → shiftTypeId, or null for agreed empty. */
   baseline: ReadonlyMap<string, string | null>;
+  /** Card #631: the columns imported (Settings › File merge). Absent: every staff and dedicated
+   *  column. A column not imported makes no claim: it is only compared (staffShown, dedShown). */
+  imports?: { staff: boolean; skipDed: ReadonlySet<string> };
 };
+
+/** Card #631: a staff cell not imported that differs from YoSched (shown only). */
+export type StaffShown = { staffId: string; date: string; file: string; yosched: string | null; at: CellPos[] };
+/** Card #631: a dedicated cell not imported whose list differs from YoSched's (shown only). */
+export type DedShown = { shiftTypeId: string; date: string; onlyInFile: string[]; onlyInYoSched: string[]; unknown: string[]; text: string; at: CellPos[] };
 
 export type DiffResult = {
   rows: DiffRow[];
@@ -67,6 +75,8 @@ export type DiffResult = {
   equal: { staffId: string; date: string; shiftTypeId: string | null }[];
   listDiffs: ListDiff[];
   countDiffs: CountDiff[];
+  staffShown: StaffShown[];
+  dedShown: DedShown[];
 };
 
 type Claims = {
@@ -84,6 +94,10 @@ const sameValue = (a: FileValue, b: FileValue) => a.kind === b.kind && (a.kind =
 
 export function diffSchedule(input: DiffInput): DiffResult {
   const { match, yosched, baseline } = input;
+  const importStaff = input.imports?.staff ?? true;
+  const skipDed = input.imports?.skipDed ?? new Set<string>();
+  const staffShown: StaffShown[] = [];
+  const dedShown: DedShown[] = [];
   const claims = new Map<string, Claims>();
   const claim = (key: string): Claims => {
     let c = claims.get(key);
@@ -93,6 +107,14 @@ export function diffSchedule(input: DiffInput): DiffResult {
 
   // Each staff member's own column.
   for (const [key, cell] of match.staffCells) {
+    if (!importStaff) {
+      if (cell.differs || cell.value.kind === "blank") continue;
+      const y = yosched.get(key) ?? null;
+      if (cell.value.kind === "code" && cell.value.shiftTypeId === y) continue;
+      const [staffId, date] = split(key);
+      staffShown.push({ staffId, date, file: cell.text, yosched: y, at: cell.at });
+      continue;
+    }
     const c = claim(key);
     c.ownAt = cell.at;
     if (cell.differs || cell.value.kind === "unknown-code") c.own = { kind: "skip" };
@@ -112,9 +134,24 @@ export function diffSchedule(input: DiffInput): DiffResult {
   };
   for (const [key, shiftTypeId] of yosched) { const [staffId, date] = split(key); hold(staffId, shiftTypeId, date); }
   for (const [key, c] of claims) if (c.own?.kind === "shift") { const [staffId, date] = split(key); hold(staffId, c.own.shiftTypeId, date); }
+  // YoSched's own holders, for a dedicated column only compared.
+  const yoHolders = new Map<string, Set<string>>();
+  for (const [key, shiftTypeId] of yosched) {
+    const [staffId, date] = split(key);
+    const k = `${shiftTypeId}|${date}`;
+    (yoHolders.get(k) ?? yoHolders.set(k, new Set()).get(k)!).add(staffId);
+  }
   for (const [key, cell] of match.dedCells) {
     if (cell.differs || cell.text.trim() === "") continue;
     const [shiftTypeId, date] = split(key);
+    if (skipDed.has(shiftTypeId)) {
+      const yo = yoHolders.get(key) ?? new Set<string>();
+      const fi = new Set(cell.staffIds);
+      const onlyInFile = cell.staffIds.filter((s) => !yo.has(s));
+      const onlyInYoSched = [...yo].filter((s) => !fi.has(s)).sort();
+      if (onlyInFile.length || onlyInYoSched.length || cell.unknown.length) dedShown.push({ shiftTypeId, date, onlyInFile, onlyInYoSched, unknown: [...cell.unknown], text: cell.text, at: cell.at });
+      continue;
+    }
     for (const staffId of cell.staffIds) claim(`${staffId}|${date}`).listed.push({ shiftTypeId, at: cell.at });
     if (cell.unknown.length > 0) continue;
     const listed = new Set(cell.staffIds);
@@ -202,5 +239,7 @@ export function diffSchedule(input: DiffInput): DiffResult {
   }
   countDiffs.sort((p, q) => p.date.localeCompare(q.date) || p.countId.localeCompare(q.countId));
 
-  return { rows, equal, listDiffs, countDiffs };
+  staffShown.sort(order);
+  dedShown.sort((p, q) => p.date.localeCompare(q.date) || p.shiftTypeId.localeCompare(q.shiftTypeId));
+  return { rows, equal, listDiffs, countDiffs, staffShown, dedShown };
 }

@@ -3,7 +3,7 @@
  * shows them) are written into exactly the cells the review matched: a person's column gets the
  * shift code; a dedicated column gets print's text for that column on that date. List and count
  * columns are worked out by YoSched: the review shows where they differ, but they are never written
- * (card #627). An off code ("X") in a dedicated cell where YoSched has nobody is kept.
+ * (card #627), nor is a column Settings do not import (card #631). An off code ("X") in a dedicated cell where YoSched has nobody is kept.
  * A cell blank in the upload is filled only when the setting says "fill"; a nonblank cell always
  * gets YoSched's value (cleared when YoSched has none). Nothing else changes: Excel is patched at
  * the XML level (xlsx-patch.ts), a CSV keeps its own format, columns and other cells.
@@ -51,6 +51,8 @@ export function originalWrites(a: Omit<OriginalArgs, "bytes">): OriginalWrite[] 
       for (const c of s.columns) {
         const t = c.target;
         if (!t || t.kind === "ignore" || t.kind === "agg" || t.kind === "count") continue;
+        // Card #631: a column Settings do not import is left as it is in the file.
+        if (t.kind === "staff" ? !a.settings.importStaffColumns : a.settings.skipDedicatedIds.includes(t.shiftTypeId)) continue;
         let yo: string;
         if (t.kind === "staff") yo = initials.has(t.staffId) ? code.get(`${t.staffId}|${iso}`) ?? "" : "";
         else {

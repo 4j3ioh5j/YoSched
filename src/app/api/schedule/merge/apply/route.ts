@@ -37,13 +37,15 @@ async function handlePOST(req: NextRequest) {
   }
   const applyKey = v.form.get("applyKey");
   if (typeof applyKey !== "string" || !KEY.test(applyKey)) return bad("Reload the review and try again.");
+  const importRaw = v.form.get("importKey");
+  const importKey = typeof importRaw === "string" && importRaw.length > 0 && importRaw.length <= 20_000 ? importRaw : null;
   const nameRaw = v.form.get("newFileName");
   const newFileName = typeof nameRaw === "string" && nameRaw.trim() ? nameRaw.trim().replace(/\s+/g, " ") : null;
   if (newFileName && newFileName.length > FILE_NAME_MAX) return bad(`Use at most ${FILE_NAME_MAX} characters for the file's name.`);
 
   const r = await applyMerge({
     fileName: v.fileName, bytes: v.bytes, range: v.range, fileId: v.fileId, columns: v.columns, dateCols: v.dateCols, settings: v.settings,
-    picks: v.picks, versions, expect: expectMap, seenWarnings: seen as string[], applyKey, newFileName,
+    picks: v.picks, versions, expect: expectMap, seenWarnings: seen as string[], applyKey, newFileName, importKey,
     user: { id: v.userId, name: v.userName },
   });
   if (!r.ok) {

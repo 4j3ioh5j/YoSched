@@ -34,7 +34,7 @@ vi.mock("../day-cap-db", async (orig) => ({
 vi.mock("../merge-review-run", async (orig) => ({
   ...(await orig<typeof import("../merge-review-run")>()),
   loadMergeData: async () => { h.log.push("read"); return { file: h.file, baselines: h.baselines.map((b) => ({ ...b })) }; },
-  computeReview: () => ({ ok: true, review: {}, rows: h.rows, picks: new Map(), warnings: h.warnings, live: h.live, equal: h.equal, match: { datesSeen: h.datesSeen } }),
+  computeReview: () => ({ ok: true, review: {}, rows: h.rows, picks: new Map(), warnings: h.warnings, live: h.live, equal: h.equal, match: { datesSeen: h.datesSeen }, importKey: "staff:1;ded:" }),
 }));
 vi.mock("../prisma", () => {
   const tx = {
@@ -76,7 +76,7 @@ const liveCell = (shiftTypeId: string, updatedAt: number, over: Row = {}) => ({ 
 const args = (over: Partial<ApplyArgs> = {}): ApplyArgs => ({
   fileName: "MD.xlsx", bytes: new Uint8Array([1]), range: { start: "2026-12-01", end: "2026-12-31" }, fileId: null, settings: MERGE_SETTINGS_DEFAULTS,
   picks: { "a|2026-12-05": "file" }, versions: { "a|2026-12-05": null }, expect: { "a|2026-12-05": "or" }, seenWarnings: [],
-  applyKey: "k1", newFileName: null, user: { id: "u1", name: "The owner" }, ...over,
+  applyKey: "k1", newFileName: null, importKey: "staff:1;ded:", user: { id: "u1", name: "The owner" }, ...over,
 });
 
 beforeEach(() => {
@@ -219,5 +219,20 @@ describe("applyMerge", () => {
       expect(r).toMatchObject({ ok: false, status: 400, error: "Nothing was compared yet: choose the file's date column, then compare again." });
       expect(h.log.some((l) => l.startsWith("backup") || l.startsWith("write"))).toBe(false);
     });
+  });
+});
+
+describe("card #631: the columns imported must not change between the review and Apply (review #3716)", () => {
+  it("a different import set → 409, nothing written and no agreed value moved", async () => {
+    h.file = { id: "f1", name: "MD" };
+    h.rows = []; h.equal = [{ staffId: "a", date: "2026-12-05", shiftTypeId: "icu" }];
+    const r = await applyMerge(args({ fileId: "f1", picks: {}, versions: {}, expect: {}, importKey: "staff:1;ded:card" }));
+    expect(r).toMatchObject({ ok: false, status: 409 });
+    expect(h.log.some((x) => x.startsWith("baselines") || x.startsWith("upsert") || x.startsWith("backup"))).toBe(false);
+  });
+  it("a page older than this sends none → 409", async () => {
+    const r = await applyMerge(args({ importKey: null }));
+    expect(r).toMatchObject({ ok: false, status: 409 });
+    expect(h.assignments).toEqual([]);
   });
 });

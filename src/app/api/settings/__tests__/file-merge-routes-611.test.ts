@@ -147,6 +147,17 @@ describe("GET/PUT /api/settings/file-merge", () => {
     const got = await json(await settingsRoute.GET());
     expect(got.updatedAt).toBe((await json(second)).updatedAt);
   });
+  it("card #631: a dedicated column can be left out of the import; any other id is refused (400)", async () => {
+    const ok = await settingsRoute.PUT(req({ settings: { ...MERGE_SETTINGS_DEFAULTS, importStaffColumns: false, skipDedicatedIds: ["card"] }, updatedAtAtLoad: null }));
+    expect(ok.status).toBe(200);
+    expect(db.t.merge_settings[0]).toMatchObject({ importStaffColumns: false, skipDedicatedIds: ["card"] });
+    const at = (await json(ok)).updatedAt;
+    for (const id of ["d", "gone"]) {
+      const r = await settingsRoute.PUT(req({ settings: { ...MERGE_SETTINGS_DEFAULTS, skipDedicatedIds: [id] }, updatedAtAtLoad: at }));
+      expect(r.status).toBe(400);
+    }
+    expect(db.t.merge_settings[0].skipDedicatedIds).toEqual(["card"]);
+  });
   it("a page loaded before someone else saved is refused (409), and nothing changes", async () => {
     const a = await json(await settingsRoute.PUT(req({ settings: MERGE_SETTINGS_DEFAULTS, updatedAtAtLoad: null })));
     await settingsRoute.PUT(req({ settings: { ...MERGE_SETTINGS_DEFAULTS, rangeDays: 7 }, updatedAtAtLoad: a.updatedAt }));

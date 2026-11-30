@@ -7,7 +7,7 @@
  * (applying the picks comes next). Every reply is bound to the request that asked for it; a
  * change to the file, dates, file name, mapping or picks makes a pending reply stale.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { useEscape } from "@/lib/use-escape";
 import { browserExportEnv, startDownloads, type ExportOutcome } from "@/lib/save-export";
 import { bulkPick, placedValue, type ReviewPick } from "@/lib/merge-review";
@@ -34,6 +34,11 @@ type Review = {
   compared?: boolean;
   listDiffs?: { aggId: string; date: string; onlyInFile: string[]; onlyInYoSched: string[]; unknown: string[]; text: string }[];
   rows: Row[];
+  /** Card #631: differences in columns Settings do not import (shown only), and what the review
+   *  imported (sent back with Apply; older servers omit these). */
+  staffShown?: { staffId: string; date: string; file: string; yosched: string | null }[];
+  dedShown?: { shiftTypeId: string; date: string; onlyInFile: string[]; onlyInYoSched: string[]; unknown: string[]; text: string }[];
+  importKey?: string;
   countDiffs: { countId: string; date: string; file: number; yosched: number }[];
   exports?: { id: string; exportedAt: string; rangeStart: string; rangeEnd: string; layout: string; fileName: string; cells: number }[];
   live: { staffId: string; date: string; shiftTypeId: string; isLocked: boolean }[];
@@ -70,7 +75,7 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
   const [review, setReview] = useState<Review | null>(null);
   // Card #629 (review #3703): the column picker outlives a cleared review, so choosing a column
   // never hides the picker or its "Remember" boxes. It is reset with the file.
-  const [kept, setKept] = useState<Pick<Review, "unmatched" | "columnChoices" | "staffAliases" | "mayRemember"> | null>(null);
+  const [kept, setKept] = useState<Pick<Review, "unmatched" | "columnChoices" | "staffAliases" | "mayRemember" | "headers"> | null>(null);
   const [remember, setRemember] = useState<Record<string, boolean>>({});
   const [rememberNote, setRememberNote] = useState<string | null>(null);
   const [picks, setPicks] = useState<Record<string, ReviewPick>>({});
@@ -177,7 +182,7 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
       const next: Record<string, ReviewPick> = {};
       for (const row of rv.rows) next[`${row.staffId}|${row.date}`] = row.pick;
       setReview(rv);
-      setKept({ unmatched: rv.unmatched, columnChoices: rv.columnChoices, staffAliases: rv.staffAliases, mayRemember: rv.mayRemember });
+      setKept({ unmatched: rv.unmatched, columnChoices: rv.columnChoices, staffAliases: rv.staffAliases, mayRemember: rv.mayRemember, headers: rv.headers });
       setPicks(next);
       setCheckedPicks(JSON.stringify(next));
       applyKey.current = crypto.randomUUID();
@@ -243,6 +248,7 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
     form.set("expect", JSON.stringify(plan.expect));
     form.set("seenWarnings", JSON.stringify(review.rows.flatMap((r) => r.warnings.map((w) => w.id))));
     form.set("applyKey", applyKey.current);
+    if (review.importKey !== undefined) form.set("importKey", review.importKey);
     if (fileId === "" && newFileName.trim()) form.set("newFileName", newFileName.trim());
     setApplying(true);
     setError(null);
@@ -366,10 +372,12 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
   }
 
   async function saveLayout() {
-    if (!review) return;
+    // Review #3715: choosing a column clears the review; the picker's own copy has the headers.
+    const src = review ?? kept;
+    if (!src) return;
     const name = window.prompt("A name for this column layout:")?.trim();
     if (!name) return;
-    const head = review.headers.find((h) => h.headerRow >= 0);
+    const head = src.headers.find((h) => h.headerRow >= 0);
     const r = await fetch("/api/settings/file-merge/layouts", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name, headers: head?.headers ?? [], columns, dateCol: null, csvDelimiter: null, csvEncoding: null }),
@@ -393,7 +401,12 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
     });
   };
 
-  const rows = review ? review.rows.filter((r) => !classFilter || r.class === classFilter) : [];
+  const shownRows = review ? review.rows.filter((r) => !classFilter || r.class === classFilter) : [];
+  // Card #631: differences from a dedicated column (ICU, CARD) come first, under their own heading.
+  const fromDed = (r: Row) => r.from.includes("ded");
+  const dedRows = shownRows.filter(fromDed);
+  const rows = [...dedRows, ...shownRows.filter((r) => !fromDed(r))];
+  const dedCodes = [...new Set(dedRows.map((r) => (r.file?.kind === "shift" ? r.file.shiftTypeId : r.yosched)).filter((id): id is string => !!id && !!shiftTypes.find((s) => s.id === id)?.dedicatedColumn).map((id) => code(id)))].sort();
   const twoDateSheets = review ? review.headers.filter((h) => h.dateCols.length > 1) : [];
   // Card #624: nothing compared yet (a date column to choose): no Apply, no Download.
   const notCompared = review?.compared === false;
@@ -572,15 +585,20 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
                 <tr><th className="text-left p-1">Person</th><th className="text-left p-1">Date</th><th className="p-1">YoSched</th><th className="p-1">File</th><th className="p-1">Agreed</th><th className="text-left p-1">Kind</th><th className="p-1">Pick</th><th className="text-left p-1">Warnings</th></tr>
               </thead>
               <tbody>
-                {rows.map((r) => {
+                {rows.map((r, i) => {
                   const k = `${r.staffId}|${r.date}`;
+                  const heading = dedRows.length > 0 && (i === 0 || i === dedRows.length)
+                    ? (i === 0 ? `From the ${dedCodes.length ? dedCodes.join(" / ") : "dedicated"} column${dedCodes.length === 1 ? "" : "s"} (${dedRows.length})` : `Other differences (${rows.length - dedRows.length})`)
+                    : null;
                   const p = picks[k] ?? "ask";
                   const blocked = r.warnings.some((w) => w.blocking);
                   const fileText = r.class === "in-file-conflict"
                     ? (r.fileOptions ?? []).map((o) => (o.kind === "shift" ? code(o.shiftTypeId) : "none")).join(" / ")
                     : r.file ? (r.file.kind === "shift" ? code(r.file.shiftTypeId) : "none") : "blank";
                   return (
-                    <tr key={k} className="border-t border-slate-800">
+                    <Fragment key={k}>
+                    {heading && <tr><td colSpan={8} className={`p-1 pt-2 text-left font-semibold ${i === 0 ? "text-sky-300" : "text-slate-400"}`}>{heading}</td></tr>}
+                    <tr className="border-t border-slate-800">
                       <td className="p-1">{initials(r.staffId)}</td>
                       <td className="p-1">{r.date}</td>
                       <td className="p-1 text-center">{code(r.yosched)}</td>
@@ -599,14 +617,32 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
                         </select>
                       </td>
                       <td className="p-1">
-                        {r.warnings.map((w, i) => <div key={`h${i}`} className={w.blocking ? "text-red-400" : hardStale ? "text-slate-500" : "text-amber-300"}>{w.message}</div>)}
+                        {r.warnings.map((w, j) => <div key={`h${j}`} className={w.blocking ? "text-red-400" : hardStale ? "text-slate-500" : "text-amber-300"}>{w.message}</div>)}
                         {r.sent && <div className="text-sky-300">In the merged file downloaded {new Date(r.sent.exportedAt).toLocaleDateString()}, but not in this upload: that download may not have been saved in place of the file yet.</div>}
                       </td>
                     </tr>
+                    </Fragment>
                   );
                 })}
               </tbody>
             </table>
+            {((review.staffShown?.length ?? 0) + (review.dedShown?.length ?? 0)) > 0 && (
+              <details className="text-xs text-slate-400">
+                <summary className="cursor-pointer text-amber-300">{(review.staffShown?.length ?? 0) + (review.dedShown?.length ?? 0)} cell{(review.staffShown?.length ?? 0) + (review.dedShown?.length ?? 0) === 1 ? "" : "s"} differ in columns Settings do not import (shown only; never merged, and left as they are in a merged file in your own layout)</summary>
+                <ul className="list-disc pl-5 mt-1 space-y-0.5">
+                  {(review.dedShown ?? []).map((d, i) => (
+                    <li key={`d${i}`}>{d.date}, {code(d.shiftTypeId)} column: the file has &quot;{d.text}&quot;
+                      {d.onlyInFile.length > 0 && <> · only in the file: {d.onlyInFile.map(initials).join(", ")}</>}
+                      {d.onlyInYoSched.length > 0 && <> · only in YoSched: {d.onlyInYoSched.map(initials).join(", ")}</>}
+                      {d.unknown.length > 0 && <> · not known: {d.unknown.join(", ")}</>}
+                    </li>
+                  ))}
+                  {(review.staffShown ?? []).map((d, i) => (
+                    <li key={`s${i}`}>{d.date}, {initials(d.staffId)}: the file has &quot;{d.file}&quot;, YoSched has {code(d.yosched)}</li>
+                  ))}
+                </ul>
+              </details>
+            )}
             {review.countDiffs.length > 0 && (
               <p className="text-xs text-slate-400">{review.countDiffs.length} count{review.countDiffs.length === 1 ? "" : "s"} in the file differ from YoSched&apos;s; counts are worked out again from the schedule, never imported or written to the merged file.</p>
             )}

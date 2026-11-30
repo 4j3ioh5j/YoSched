@@ -55,6 +55,11 @@ export type MergeSettings = {
   fileDays: number;
   hardRuleMode: (typeof MERGE_HARD_RULE_MODES)[number];
   extraPermission: MergeExtraPermission | null;
+  /** Card #631: whether each person's own column is imported (one switch for all of them). */
+  importStaffColumns: boolean;
+  /** Card #631: the dedicated columns (shift type ids) NOT imported. An exclusion list, so a new
+   *  dedicated column is imported until someone unticks it; an id no longer in use narrows nothing. */
+  skipDedicatedIds: string[];
 };
 
 const MB = 1024 * 1024;
@@ -86,6 +91,8 @@ export const MERGE_SETTINGS_DEFAULTS: MergeSettings = {
   fileDays: 30,
   hardRuleMode: "warn",
   extraPermission: null,
+  importStaffColumns: true,
+  skipDedicatedIds: [],
 };
 
 /** [min, max] of each whole-number setting. The caps' upper bounds keep the server's memory safe. */
@@ -117,6 +124,8 @@ export const NUMBER_LABELS: Record<BoundKey, string> = {
 export const HEADER_NAME_MAX = 60;
 export const HEADER_LIST_MAX = 20;
 export const PATTERN_MAX = 60;
+export const SKIP_IDS_MAX = 200;
+export const SKIP_ID_LEN_MAX = 64;
 const SHEET_MONTH_TOKENS = ["{MON}", "{MONTH}", "{MM}", "{M}"];
 
 const KEYS = Object.keys(MERGE_SETTINGS_DEFAULTS) as (keyof MergeSettings)[];
@@ -170,6 +179,11 @@ function checkField(k: keyof MergeSettings, v: unknown): { ok: true; value: unkn
     case "dateHeaders": case "dayHeaders": {
       const list = headerList(v);
       return list ? { ok: true, value: list } : bad(`Header names are text, at most ${HEADER_NAME_MAX} characters each and ${HEADER_LIST_MAX} in all.`);
+    }
+    case "importStaffColumns": return typeof v === "boolean" ? { ok: true, value: v } : bad("Choose whether staff columns are imported.");
+    case "skipDedicatedIds": {
+      if (!Array.isArray(v) || v.length > SKIP_IDS_MAX || !v.every((x) => typeof x === "string" && x.length > 0 && x.length <= SKIP_ID_LEN_MAX)) return bad("Choose the imported columns from the list.");
+      return { ok: true, value: [...new Set(v as string[])] };
     }
     case "dateFormats": {
       if (!Array.isArray(v) || !v.every(isDateColumnFormat)) return bad("Choose date formats from the list.");
@@ -277,6 +291,18 @@ export function defaultMergeRange(
 export function mergeFileName(pattern: string, originalName: string, date: string): string {
   const base = originalName.replace(/\.[^.]*$/, "").replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, "_");
   return pattern.replaceAll("{original}", base).replaceAll("{date}", date).trim();
+}
+
+/** Card #631: the switches the diff and the merged file's writer read. */
+export function importsFrom(s: Pick<MergeSettings, "importStaffColumns" | "skipDedicatedIds">): { staff: boolean; skipDed: ReadonlySet<string> } {
+  return { staff: s.importStaffColumns, skipDed: new Set(s.skipDedicatedIds) };
+}
+
+/** Card #631 (review #3716): what a review imported, so Apply refuses when the Settings changed
+ *  after it (a newly imported column could otherwise move agreed values nobody saw). */
+export function importKeyFor(s: Pick<MergeSettings, "importStaffColumns" | "skipDedicatedIds">, dedicatedIds: readonly string[]): string {
+  const skip = new Set(s.skipDedicatedIds);
+  return `staff:${s.importStaffColumns ? 1 : 0};ded:${dedicatedIds.filter((id) => !skip.has(id)).sort().join(",")}`;
 }
 
 /** Schedule editing is always needed; the Setting can only add a permission on top. */
