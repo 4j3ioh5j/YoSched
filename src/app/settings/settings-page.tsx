@@ -6470,7 +6470,7 @@ const AUTO_VERSION_CHOICES: { value: AutoVersionMode; label: string; help: strin
   { value: "off", label: "Off", help: "Never save a version on Print or Export (versions are saved by hand only)." },
 ];
 // Card #611: Settings › File merge (merging the schedule with an outside Excel or CSV file).
-function FileMergeSection({ people, dedicated }: { people: readonly { id: string; name: string; initials: string }[]; dedicated: readonly { id: string; code: string }[] }) {
+function FileMergeSection({ people, dedicated, shifts }: { people: readonly { id: string; name: string; initials: string }[]; dedicated: readonly { id: string; code: string }[]; shifts: readonly { id: string; code: string }[] }) {
   const canEdit = useCanEdit();
   const [status, setStatus] = useState<FileMergeStatus>("idle");
   const [error, setError] = useState<string | undefined>();
@@ -6483,7 +6483,7 @@ function FileMergeSection({ people, dedicated }: { people: readonly { id: string
       status={status}
       error={error}
     >
-      <FileMergePanel canEdit={canEdit} people={people} dedicated={dedicated} onStatus={onStatus} />
+      <FileMergePanel canEdit={canEdit} people={people} dedicated={dedicated} shifts={shifts} onStatus={onStatus} />
     </CollapsibleSection>
   );
 }
@@ -7304,7 +7304,7 @@ export function SettingsPage({ shiftTypes: initialShiftTypes, staffingReqs, payP
           <DateFormatSection selected={dateFormat} onChange={(fmt) => setDateFormat(fmt as DateFormatKey)} />
           <TimeZoneSection />
           <DateColumnsSection initial={schedulingPrefs.printLayout} />
-          <FileMergeSection people={orderableStaff} dedicated={shiftTypes.filter((st) => st.dedicatedColumn).map((st) => ({ id: st.id, code: st.code }))} />
+          <FileMergeSection people={orderableStaff} dedicated={shiftTypes.filter((st) => st.dedicatedColumn).map((st) => ({ id: st.id, code: st.code }))} shifts={shiftTypes.map((st) => ({ id: st.id, code: st.code }))} />
           <EmailSettingsSection />
         </div>
 

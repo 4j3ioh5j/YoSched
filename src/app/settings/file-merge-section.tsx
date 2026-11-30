@@ -64,11 +64,13 @@ async function call(url: string, method = "GET", body?: unknown): Promise<Reply>
 }
 const why = (r: Reply) => (typeof r.body?.error === "string" ? r.body.error : `The server answered ${r.status}.`);
 
-export function FileMergePanel({ canEdit, people, dedicated, onStatus }: {
+export function FileMergePanel({ canEdit, people, dedicated, shifts = [], onStatus }: {
   canEdit: boolean;
   people: readonly Person[];
   /** Card #631: the dedicated columns (ICU, CARD, ...) in shift order. */
   dedicated: readonly { id: string; code: string }[];
+  /** Card #629 slice 2: every shift type, for its other codes. */
+  shifts?: readonly { id: string; code: string }[];
   onStatus: (status: FileMergeStatus, error?: string) => void;
 }) {
   const [saved, setSaved] = useState<Saved | null>(null);
@@ -76,6 +78,7 @@ export function FileMergePanel({ canEdit, people, dedicated, onStatus }: {
   const [files, setFiles] = useState<FileRow[]>([]);
   const [layouts, setLayouts] = useState<LayoutRow[]>([]);
   const [aliases, setAliases] = useState<Record<string, string[]>>({});
+  const [codeAliases, setCodeAliases] = useState<Record<string, string[]>>({});
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const mounted = useRef(true);
@@ -90,12 +93,13 @@ export function FileMergePanel({ canEdit, people, dedicated, onStatus }: {
 
   const loadAll = useCallback(async () => {
     try {
-      const [s, f, l, a] = await Promise.all([
+      const [s, f, l, a, c] = await Promise.all([
         call("/api/settings/file-merge"), call("/api/settings/file-merge/files"),
         call("/api/settings/file-merge/layouts"), call("/api/settings/file-merge/aliases"),
+        call("/api/settings/file-merge/code-aliases"),
       ]);
       if (!mounted.current) return;
-      const bad = [s, f, l, a].find((r) => !r.ok);
+      const bad = [s, f, l, a, c].find((r) => !r.ok);
       if (bad) { setLoadError(why(bad)); return; }
       const next = s.body as unknown as Saved;
       setSaved(next);
@@ -103,6 +107,7 @@ export function FileMergePanel({ canEdit, people, dedicated, onStatus }: {
       setFiles((f.body?.files ?? []) as FileRow[]);
       setLayouts((l.body?.layouts ?? []) as LayoutRow[]);
       setAliases((a.body?.aliases ?? {}) as Record<string, string[]>);
+      setCodeAliases((c.body?.aliases ?? {}) as Record<string, string[]>);
       setLoadError(null);
     } catch (e) {
       if (mounted.current) setLoadError(e instanceof Error ? e.message : "Could not load the File merge settings.");
@@ -243,6 +248,7 @@ export function FileMergePanel({ canEdit, people, dedicated, onStatus }: {
       <FilesBlock files={files} layouts={layouts} off={off} write={write} setFiles={setFiles} />
       <LayoutsBlock layouts={layouts} off={off} write={write} setLayouts={setLayouts} setFiles={setFiles} />
       <AliasesBlock people={people} aliases={aliases} off={off} write={write} setAliases={setAliases} />
+      <CodeAliasesBlock shifts={shifts} aliases={codeAliases} off={off} write={write} setAliases={setCodeAliases} />
     </div>
   );
 }
@@ -372,6 +378,50 @@ function AliasesBlock({ people, aliases, off, write, setAliases }: {
                 (r) => {
                   setAliases((all) => ({ ...all, [forId]: (r.body?.aliases ?? []) as string[] }));
                   setEdit((cur) => (cur && cur.staffId === forId ? null : cur));
+                },
+              );
+            }}>Save</button>
+          </>
+        )}
+      </div>
+    </>
+  );
+}
+
+/** Card #629 slice 2: other codes a file may write for a shift type ("PREOP" for PRE). */
+function CodeAliasesBlock({ shifts, aliases, off, write, setAliases }: {
+  shifts: readonly { id: string; code: string }[]; aliases: Record<string, string[]>; off: boolean; write: Write;
+  setAliases: React.Dispatch<React.SetStateAction<Record<string, string[]>>>;
+}) {
+  const [shiftTypeId, setShiftTypeId] = useState("");
+  // The text being edited belongs to one shift type; switching starts from that one's saved list.
+  const [edit, setEdit] = useState<{ shiftTypeId: string; text: string; base: string } | null>(null);
+  const savedList = aliases[shiftTypeId] ?? [];
+  const savedText = savedList.join("\n");
+  const text = edit && edit.shiftTypeId === shiftTypeId && edit.base === savedText ? edit.text : savedText;
+  const changed = text !== savedText;
+  if (shifts.length === 0) return null;
+  return (
+    <>
+      <h3 className={H3}>Other codes for a shift</h3>
+      <p className={HELP}>A file may write a shift with a code other than YoSched&apos;s (&quot;PREOP&quot; for PRE). A code can mean one shift only, and a real shift code always means that shift.</p>
+      <div className="flex flex-wrap items-start gap-2 mt-2 text-sm">
+        <select className={INPUT} disabled={off} value={shiftTypeId} onChange={(e) => setShiftTypeId(e.target.value)}>
+          <option value="">Choose a shift</option>
+          {shifts.map((t) => (
+            <option key={t.id} value={t.id}>{t.code}{aliases[t.id]?.length ? ` (${aliases[t.id].length})` : ""}</option>
+          ))}
+        </select>
+        {shiftTypeId && (
+          <>
+            <textarea className={`${INPUT} w-64 h-20`} disabled={off} value={text} placeholder="One code per line" onChange={(e) => setEdit({ shiftTypeId, text: e.target.value, base: savedText })} />
+            <button type="button" className={BTN_SAVE} disabled={off || !changed} onClick={() => {
+              const forId = shiftTypeId;
+              void write(
+                () => call("/api/settings/file-merge/code-aliases", "PUT", { shiftTypeId: forId, aliases: aliasesFromText(text), aliasesAtLoad: savedList }),
+                (r) => {
+                  setAliases((all) => ({ ...all, [forId]: (r.body?.aliases ?? []) as string[] }));
+                  setEdit((cur) => (cur && cur.shiftTypeId === forId ? null : cur));
                 },
               );
             }}>Save</button>

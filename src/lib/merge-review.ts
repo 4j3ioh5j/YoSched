@@ -175,6 +175,24 @@ export function parsePicks(v: unknown): Record<string, ReviewPick> | null {
 }
 
 /** This upload's date column per sheet: sheet name → 0-based column. */
+/** Card #629 slice 2: this upload's reading of texts that are no shift code, as posted
+ *  ({ text: shiftTypeId }). Keys are normalized as the matcher compares them. undefined: none
+ *  posted; null: malformed. Whether each id is a current shift type is checked by the review. */
+export const CODES_MAX = 200;
+export function parseCodes(v: unknown): Record<string, string> | undefined | null {
+  if (v === undefined) return undefined;
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const entries = Object.entries(v as Record<string, unknown>);
+  if (entries.length > CODES_MAX) return null;
+  const out: Record<string, string> = {};
+  for (const [k, id] of entries) {
+    const key = k.normalize("NFC").trim().replace(/\s+/g, " ").toUpperCase();
+    if (!key || key.length > 60 || typeof id !== "string" || !id || id.length > 64) return null;
+    out[key] = id;
+  }
+  return out;
+}
+
 export function parseDateCols(v: unknown, maxSheets: number): Record<string, number> | null {
   if (!v || typeof v !== "object" || Array.isArray(v)) return null;
   const entries = Object.entries(v as Record<string, unknown>);

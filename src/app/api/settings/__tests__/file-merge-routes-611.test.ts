@@ -29,6 +29,7 @@ vi.mock("@/lib/prisma", () => {
   const same = (a: unknown, b: unknown) => (a instanceof Date && b instanceof Date ? a.getTime() === b.getTime() : a === b);
   const matches = (r: Row, where: Row = {}) => Object.entries(where).every(([k, v]) => {
     if (v && typeof v === "object" && !(v instanceof Date) && "in" in (v as Row)) return ((v as { in: unknown[] }).in).includes(r[k]);
+    if (v && typeof v === "object" && !(v instanceof Date) && "notIn" in (v as Row)) return !((v as { notIn: unknown[] }).notIn).includes(r[k]);
     return same(r[k] ?? null, v);
   });
   const p2002 = () => Object.assign(new Error("unique"), { code: "P2002" });
@@ -38,6 +39,7 @@ vi.mock("@/lib/prisma", () => {
     merge_layouts: [["name"]],
     merge_files: [["name"]],
     merge_staff_aliases: [["staffId", "normalized"]],
+    merge_code_aliases: [["normalized"]],
   };
   const clash = (name: string, row: Row, except?: Row) =>
     (unique[name] ?? []).some((keys) => tbl(name).some((r) => r !== except && keys.every((k) => r[k] === row[k])));
@@ -85,6 +87,7 @@ vi.mock("@/lib/prisma", () => {
     mergeLayout: delegate("merge_layouts"),
     mergeFile: delegate("merge_files"),
     mergeStaffAlias: delegate("merge_staff_aliases"),
+    mergeCodeAlias: delegate("merge_code_aliases"),
     staff: delegate("staff"),
     shiftType: delegate("shift_types"),
     printAggregateColumn: delegate("print_aggregate_columns"),
@@ -101,6 +104,7 @@ import * as layoutRoute from "../file-merge/layouts/[id]/route";
 import * as filesRoute from "../file-merge/files/route";
 import * as fileRoute from "../file-merge/files/[id]/route";
 import * as aliasesRoute from "../file-merge/aliases/route";
+import * as codeAliasesRoute from "../file-merge/code-aliases/route";
 
 const req = (body?: unknown) => ({ json: async () => (body === undefined ? Promise.reject(new Error("no body")) : body) }) as unknown as NextRequest;
 const ctx = (id: string) => ({ params: Promise.resolve({ id }) });
@@ -352,5 +356,46 @@ describe("/api/settings/file-merge/aliases", () => {
     expect((await aliasesRoute.GET()).status).toBe(403);
     db.perms = ["settings:view"];
     expect((await aliasesRoute.PUT(req({ staffId: "s1", aliases: [] }))).status).toBe(403);
+  });
+});
+
+describe("/api/settings/file-merge/code-aliases (card #629 slice 2)", () => {
+  const put = (body: unknown) => codeAliasesRoute.PUT(req(body));
+  it("replaces a shift type's other codes, under one lock, and lists them by shift type", async () => {
+    db.t.merge_code_aliases = [{ id: "c0", shiftTypeId: "d", alias: "Old", normalized: "OLD" }];
+    const r = await put({ shiftTypeId: "d", aliases: ["Day shift", " dy "], aliasesAtLoad: ["Old"] });
+    expect(r.status).toBe(200);
+    expect(await json(r)).toEqual({ shiftTypeId: "d", aliases: ["Day shift", "dy"] });
+    expect(db.locks.some((l) => /pg_advisory_xact_lock/.test(l) && l.includes(String(0x59534d43)))).toBe(true);
+    expect((await json(await codeAliasesRoute.GET())).aliases).toEqual({ d: ["Day shift", "dy"] });
+  });
+  it("a real code (any case) or another shift's other code is refused, and nothing changes", async () => {
+    db.t.merge_code_aliases = [{ id: "c0", shiftTypeId: "card", alias: "Cardiac", normalized: "CARDIAC" }];
+    for (const bad of ["card", "CARDIAC", "d"]) expect((await put({ shiftTypeId: "d", aliases: [bad], aliasesAtLoad: [] })).status).toBe(400);
+    expect(db.t.merge_code_aliases.map((a) => a.alias)).toEqual(["Cardiac"]);
+  });
+  it("a deleted shift type's other codes are released by the next save, and can be reused (review #3726)", async () => {
+    db.t.merge_code_aliases = [{ id: "c0", shiftTypeId: "gone", alias: "Preop", normalized: "PREOP" }];
+    expect((await json(await codeAliasesRoute.GET())).aliases).toEqual({});
+    const r = await put({ shiftTypeId: "d", aliases: ["PREOP"], aliasesAtLoad: [] });
+    expect(r.status).toBe(200);
+    expect(db.t.merge_code_aliases.map((a) => [a.shiftTypeId, a.normalized])).toEqual([["d", "PREOP"]]);
+  });
+  it("a page that loaded another list is refused (409); an unknown shift type is refused (400)", async () => {
+    db.t.merge_code_aliases = [{ id: "c0", shiftTypeId: "d", alias: "Elsewhere", normalized: "ELSEWHERE" }];
+    expect((await put({ shiftTypeId: "d", aliases: ["Mine"], aliasesAtLoad: [] })).status).toBe(409);
+    expect(db.t.merge_code_aliases.map((a) => a.alias)).toEqual(["Elsewhere"]);
+    expect((await put({ shiftTypeId: "nope", aliases: ["X1"], aliasesAtLoad: [] })).status).toBe(400);
+  });
+  it("a malformed body is refused (400)", async () => {
+    expect((await put({ shiftTypeId: 5, aliases: [], aliasesAtLoad: [] })).status).toBe(400);
+    expect((await put({ shiftTypeId: "d", aliases: "A", aliasesAtLoad: [] })).status).toBe(400);
+    expect((await put({ shiftTypeId: "d", aliases: [] })).status).toBe(400);
+  });
+  it("reading needs settings:view; saving needs settings:edit", async () => {
+    db.perms = [];
+    expect((await codeAliasesRoute.GET()).status).toBe(403);
+    db.perms = ["settings:view"];
+    expect((await put({ shiftTypeId: "d", aliases: [], aliasesAtLoad: [] })).status).toBe(403);
   });
 });

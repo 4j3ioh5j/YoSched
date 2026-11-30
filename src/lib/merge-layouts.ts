@@ -11,6 +11,8 @@ export const LAYOUT_NAME_MAX = 80;
 export const LAYOUT_COLUMNS_MAX = 400;
 export const ALIAS_MAX = 60;
 export const ALIASES_PER_PERSON_MAX = 10;
+/** Card #629 slice 2: other names one shift type may have ("PREOP" for PRE). */
+export const CODE_ALIASES_PER_SHIFT_MAX = 50;
 export const CSV_DELIMITERS = [",", ";", "\t", "|"] as const;
 export const CSV_ENCODINGS: readonly CsvEncoding[] = ["utf-8", "utf-16le", "utf-16be", "windows-1252"];
 
@@ -137,5 +139,38 @@ export function parseAliases(
     out.push(t);
   }
   if (out.length > ALIASES_PER_PERSON_MAX) return bad(`A person can have at most ${ALIASES_PER_PERSON_MAX} other names.`);
+  return { ok: true, value: out };
+}
+
+/** Card #629 slice 2: a shift type's other names, the texts a file may write for it. A real code
+ *  (any case) is refused, since real codes always win; so is another shift type's other name, so
+ *  one text means one shift everywhere. */
+export function parseCodeAliases(
+  shiftTypeId: string,
+  aliases: readonly unknown[],
+  types: readonly { id: string; code: string; aliases: readonly string[] }[],
+): Result<string[]> {
+  if (!types.some((t) => t.id === shiftTypeId)) return bad("That shift type no longer exists. Reload and try again.");
+  if (!Array.isArray(aliases)) return bad("Send a list of codes.");
+  const codes = new Map(types.map((t) => [normalizeHeader(t.code), t.code]));
+  const taken = new Map<string, string>();
+  for (const t of types) if (t.id !== shiftTypeId) for (const a of t.aliases) taken.set(normalizeHeader(a), t.code);
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const a of aliases) {
+    if (typeof a !== "string") return bad("Each other code is text.");
+    const t = a.trim().replace(/\s+/g, " ");
+    if (!t) continue;
+    if (t.length > ALIAS_MAX) return bad(`Use at most ${ALIAS_MAX} characters for each other code.`);
+    const key = normalizeHeader(t);
+    if (seen.has(key)) continue;
+    const real = codes.get(key);
+    if (real !== undefined) return bad(`"${t}" is the shift code ${real} itself, which is always read as ${real}.`);
+    const owner = taken.get(key);
+    if (owner) return bad(`"${t}" is already another code for ${owner}. A code can mean only one shift.`);
+    seen.add(key);
+    out.push(t);
+  }
+  if (out.length > CODE_ALIASES_PER_SHIFT_MAX) return bad(`A shift type can have at most ${CODE_ALIASES_PER_SHIFT_MAX} other codes.`);
   return { ok: true, value: out };
 }

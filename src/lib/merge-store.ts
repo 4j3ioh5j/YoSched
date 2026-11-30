@@ -11,6 +11,7 @@ import type { Prisma } from "@/generated/prisma/client";
 export const FILE_NAME_MAX = 80;
 /** One lock for every write of other header names: a name may belong to one person only. */
 export const MERGE_ALIAS_LOCK_KEY = 0x59534d41; // "YSMA"
+export const MERGE_CODE_ALIAS_LOCK_KEY = 0x59534d43; // "YSMC" (card #629 slice 2)
 
 type Tx = Pick<typeof prisma, "staff" | "shiftType" | "printAggregateColumn" | "countColumn">;
 

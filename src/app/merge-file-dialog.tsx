@@ -12,9 +12,10 @@ import { useEscape } from "@/lib/use-escape";
 import { browserExportEnv, startDownloads, type ExportOutcome } from "@/lib/save-export";
 import { bulkPick, placedValue, type ReviewPick } from "@/lib/merge-review";
 import type { DiffRow } from "@/lib/merge-file-diff";
-import { groupUnmatched, listsOnlyText, noColumnText, rememberAliasBodies, type NoColumn, type OnlyInLists } from "@/lib/merge-dialog-text";
+import { groupUnmatched, listsOnlyText, noColumnText, rememberAliasBodies, rememberCodeBodies, type NoColumn, type OnlyInLists } from "@/lib/merge-dialog-text";
 
 type Warning = { kind: string; id: string; blocking: boolean; message: string };
+type UnknownCode = { text: string; normalized: string; cells: { sheet: string; row: number; col: number }[] };
 type Row = DiffRow & { pick: ReviewPick; version: string | null; locked: boolean; warnings: Warning[]; sent?: { exportId: string; exportedAt: string } | null };
 type Review = {
   fileHash: string;
@@ -39,6 +40,9 @@ type Review = {
   staffShown?: { staffId: string; date: string; file: string; yosched: string | null }[];
   dedShown?: { shiftTypeId: string; date: string; onlyInFile: string[]; onlyInYoSched: string[]; unknown: string[]; text: string }[];
   importKey?: string;
+  /** Card #629 slice 2: texts no shift code matched, and each shift type's other codes. */
+  unknownCodes?: UnknownCode[];
+  codeAliases?: Record<string, string[]>;
   countDiffs: { countId: string; date: string; file: number; yosched: number }[];
   exports?: { id: string; exportedAt: string; rangeStart: string; rangeEnd: string; layout: string; fileName: string; cells: number }[];
   live: { staffId: string; date: string; shiftTypeId: string; isLocked: boolean }[];
@@ -75,7 +79,11 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
   const [review, setReview] = useState<Review | null>(null);
   // Card #629 (review #3703): the column picker outlives a cleared review, so choosing a column
   // never hides the picker or its "Remember" boxes. It is reset with the file.
-  const [kept, setKept] = useState<Pick<Review, "unmatched" | "columnChoices" | "staffAliases" | "mayRemember" | "headers"> | null>(null);
+  const [kept, setKept] = useState<Pick<Review, "unmatched" | "columnChoices" | "staffAliases" | "mayRemember" | "headers" | "unknownCodes" | "codeAliases"> | null>(null);
+  // Card #629 slice 2: this upload's reading of codes YoSched could not read (normalized text →
+  // shift type id), and which of them to remember in Settings. Reset with the file.
+  const [codes, setCodes] = useState<Record<string, string>>({});
+  const [rememberCode, setRememberCode] = useState<Record<string, boolean>>({});
   const [remember, setRemember] = useState<Record<string, boolean>>({});
   const [rememberNote, setRememberNote] = useState<string | null>(null);
   const [picks, setPicks] = useState<Record<string, ReviewPick>>({});
@@ -152,6 +160,7 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
     form.set("fileId", fileId);
     if (Object.keys(columns).length) form.set("columns", JSON.stringify(columns));
     if (Object.keys(dateCols).length) form.set("dateCols", JSON.stringify(dateCols));
+    if (Object.keys(codes).length) form.set("codes", JSON.stringify(codes));
     if (withPicks) form.set("picks", JSON.stringify(picks));
     setBusy(true);
     setError(null);
@@ -169,10 +178,21 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
         const s = await fetch("/api/settings/file-merge/aliases", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: ac.signal });
         if (!s.ok) refused.push(`${initials(body.staffId)}: ${(await s.json().catch(() => null))?.error ?? `the server answered ${s.status}`}`);
       }
+      // Card #629 slice 2: then the ticked codes as other codes, one save per shift type.
+      const codeSaves = kept?.mayRemember ? rememberCodeBodies(
+        kept.codeAliases ?? {},
+        (kept.unknownCodes ?? []).flatMap((u) => (rememberCode[u.normalized] && codes[u.normalized] ? [[u.text, codes[u.normalized]] as const] : [])),
+        Object.fromEntries(shiftTypes.map((t) => [t.id, t.code])),
+      ) : [];
+      for (const body of codeSaves) {
+        const s = await fetch("/api/settings/file-merge/code-aliases", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: ac.signal });
+        if (!s.ok) refused.push(`${code(body.shiftTypeId)}: ${(await s.json().catch(() => null))?.error ?? `the server answered ${s.status}`}`);
+      }
       if (my !== seq.current || !mounted.current) return;
-      if (saves.length > 0) {
+      if (saves.length > 0 || codeSaves.length > 0) {
         setRememberNote(refused.length ? `Not remembered: ${refused.join("; ")}` : null);
         setRemember({});
+        setRememberCode({});
       }
       const r = await fetch("/api/schedule/merge/review", { method: "POST", body: form, signal: ac.signal });
       const b = await r.json().catch(() => null);
@@ -182,7 +202,11 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
       const next: Record<string, ReviewPick> = {};
       for (const row of rv.rows) next[`${row.staffId}|${row.date}`] = row.pick;
       setReview(rv);
-      setKept({ unmatched: rv.unmatched, columnChoices: rv.columnChoices, staffAliases: rv.staffAliases, mayRemember: rv.mayRemember, headers: rv.headers });
+      // A code read through this upload's choice is no longer unknown; keep it listed so the choice
+      // can still be changed.
+      const stillChosen = (kept?.unknownCodes ?? []).filter((u) => codes[u.normalized] && !(rv.unknownCodes ?? []).some((x) => x.normalized === u.normalized));
+      const unknownCodes = [...(rv.unknownCodes ?? []), ...stillChosen].sort((p, q) => p.normalized.localeCompare(q.normalized));
+      setKept({ unmatched: rv.unmatched, columnChoices: rv.columnChoices, staffAliases: rv.staffAliases, mayRemember: rv.mayRemember, headers: rv.headers, unknownCodes, codeAliases: rv.codeAliases });
       setPicks(next);
       setCheckedPicks(JSON.stringify(next));
       applyKey.current = crypto.randomUUID();
@@ -243,6 +267,7 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
     form.set("fileId", fileId);
     if (Object.keys(columns).length) form.set("columns", JSON.stringify(columns));
     if (Object.keys(dateCols).length) form.set("dateCols", JSON.stringify(dateCols));
+    if (Object.keys(codes).length) form.set("codes", JSON.stringify(codes));
     form.set("picks", JSON.stringify(picks));
     form.set("versions", JSON.stringify(plan.versions));
     form.set("expect", JSON.stringify(plan.expect));
@@ -300,6 +325,7 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
     // The review's own column and date-column choices: the file is written into the reviewed cells.
     if (Object.keys(columns).length) form.set("columns", JSON.stringify(columns));
     if (Object.keys(dateCols).length) form.set("dateCols", JSON.stringify(dateCols));
+    if (Object.keys(codes).length) form.set("codes", JSON.stringify(codes));
     setDownloading(true);
     setError(null);
     try {
@@ -429,7 +455,7 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
               <label className={`${BTN} bg-slate-700 text-slate-100 hover:bg-slate-600 cursor-pointer focus-within:ring-2 focus-within:ring-blue-500`}>
                 Select file
                 <input type="file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="sr-only"
-                  onChange={(e) => { invalidate(); setColumns({}); setDateCols({}); setKept(null); setRemember({}); setRememberNote(null); setFile(e.target.files?.[0] ?? null); }} />
+                  onChange={(e) => { invalidate(); setColumns({}); setDateCols({}); setKept(null); setRemember({}); setCodes({}); setRememberCode({}); setRememberNote(null); setFile(e.target.files?.[0] ?? null); }} />
               </label>
               <span className="text-xs text-slate-400 max-w-[16rem] truncate" title={file?.name}>{file ? file.name : "No file selected"}</span>
             </div>
@@ -504,6 +530,27 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
             ))}
             <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} disabled={busy || Object.keys(columns).length === 0} onClick={() => void post(false)}>Compare with these columns</button>
             <button type="button" className={`${BTN} bg-slate-700 text-slate-200 ml-2`} disabled={busy || Object.keys(columns).length === 0} onClick={() => void saveLayout()}>Save these columns as a layout</button>
+          </div>
+        )}
+        {kept && (kept.unknownCodes ?? []).length > 0 && (
+          <div className="text-sm text-slate-300 space-y-1">
+            <p className="text-amber-300">Codes YoSched could not read:</p>
+            {(kept.unknownCodes ?? []).map((u) => (
+              <label key={u.normalized} className="flex items-center gap-2">
+                <span className="w-72 truncate" title={[...new Set(u.cells.map((c) => c.sheet))].join(", ")}>&quot;{u.text}&quot; ({u.cells.length} {u.cells.length === 1 ? "cell" : "cells"})</span>
+                <select className={INPUT} value={codes[u.normalized] ?? ""} onChange={(e) => { const v = e.target.value; invalidate(); setCodes((c) => { const n = { ...c }; if (v === "") delete n[u.normalized]; else n[u.normalized] = v; return n; }); }}>
+                  <option value="">Leave unread</option>
+                  {shiftTypes.map((t) => <option key={t.id} value={t.id}>{t.code}</option>)}
+                </select>
+                {kept.mayRemember && codes[u.normalized] && (
+                  <span className="flex items-center gap-1 text-xs text-slate-400">
+                    <input type="checkbox" checked={!!rememberCode[u.normalized]} onChange={(e) => { const on = e.target.checked; setRememberCode((m) => ({ ...m, [u.normalized]: on })); }} />
+                    Remember &quot;{u.text}&quot; as {code(codes[u.normalized])}
+                  </span>
+                )}
+              </label>
+            ))}
+            <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} disabled={busy || Object.keys(codes).length === 0} onClick={() => void post(false)}>Compare with these codes</button>
           </div>
         )}
         {rememberNote && <p className="text-xs text-amber-300">{rememberNote}</p>}

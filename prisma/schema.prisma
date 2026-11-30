@@ -1168,6 +1168,18 @@ model MergeStaffAlias {
   @@map("merge_staff_aliases")
 }
 
+// Card #629 slice 2: another code a file may write for a shift type ("PREOP" for PRE). One text
+// means one shift type everywhere; a row whose shift type was deleted is reclaimed by the next save.
+model MergeCodeAlias {
+  id          String @id @default(cuid())
+  shiftTypeId String
+  alias       String
+  normalized  String @unique
+
+  @@index([shiftTypeId])
+  @@map("merge_code_aliases")
+}
+
 // Card #611 slice 6a: each agreed value a merge wrote, with what was there before, for Undo.
 // existed false = there was no agreed value (Undo deletes the row); a null before with existed
 // true = "agreed empty". Undo restores only while the row still carries afterRevision.

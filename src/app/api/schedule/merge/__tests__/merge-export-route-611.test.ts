@@ -5,7 +5,7 @@ import { MERGE_SETTINGS_DEFAULTS } from "@/lib/merge-settings";
 // Card #611 slice 6b-1: POST /api/schedule/merge/export. "Who may merge" before the upload is
 // read; the reply is the file with its name; nothing is written.
 
-const h = vi.hoisted(() => ({ perms: ["schedule:edit"] as string[], bodyRead: false, calls: 0, writes: 0, sent: null as unknown, exports: [] as unknown[], cells: [] as unknown[], failFk: false, pruned: [] as unknown[] }));
+const h = vi.hoisted(() => ({ perms: ["schedule:edit"] as string[], bodyRead: false, calls: 0, writes: 0, sent: null as unknown, exports: [] as unknown[], cells: [] as unknown[], failFk: false, pruned: [] as unknown[], args: null as unknown }));
 vi.mock("@/lib/auth-guard", () => ({ getSession: async () => ({ error: null, session: { user: { id: "u1" } }, userId: "u1", permissions: h.perms, staffId: null }) }));
 vi.mock("@/lib/prisma", () => {
   const tx = {
@@ -19,13 +19,14 @@ vi.mock("@/lib/prisma", () => {
 });
 vi.mock("@/lib/merge-export-run", async (orig) => ({
   ...(await orig<typeof import("@/lib/merge-export-run")>()),
-  runExport: async () => { h.calls++; return { ok: true, bytes: new Uint8Array([1, 2]), name: "MD merged 2026-11-30.xlsx", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", sent: h.sent }; },
+  runExport: async (a: unknown) => { h.calls++; h.args = a; return { ok: true, bytes: new Uint8Array([1, 2]), name: "MD merged 2026-11-30.xlsx", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", sent: h.sent }; },
 }));
 
 import { POST } from "../export/route";
 
-function upload(): NextRequest {
+function upload(extra: Record<string, string> = {}): NextRequest {
   const form = new FormData();
+  for (const [k, v] of Object.entries(extra)) form.set(k, v);
   form.set("rangeStart", "2026-12-01"); form.set("rangeEnd", "2026-12-31"); form.set("fileId", "");
   form.set("file", new Blob([new Uint8Array(10)]), "MD.xlsx");
   const r = new Request("http://x", { method: "POST", body: form });
@@ -36,6 +37,11 @@ function upload(): NextRequest {
 beforeEach(() => { h.perms = ["schedule:edit"]; h.bodyRead = false; h.calls = 0; h.sent = null; h.exports = []; h.cells = []; h.failFk = false; h.pruned = []; });
 
 describe("POST /api/schedule/merge/export", () => {
+  it("card #629 slice 2: the codes chosen in the review reach the merged file, normalized", async () => {
+    expect((await POST(upload({ codes: JSON.stringify({ " preop ": "pre" }) }))).status).toBe(200);
+    expect((h.args as { codes?: unknown }).codes).toEqual({ PREOP: "pre" });
+    expect((await POST(upload({ codes: "[1]" }))).status).toBe(400);
+  });
   it("returns the file with its name, type and no caching", async () => {
     const r = await POST(upload());
     expect(r.status).toBe(200);

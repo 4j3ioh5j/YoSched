@@ -59,3 +59,25 @@ export function rememberAliasBodies(
   }
   return [...out.values()];
 }
+
+/** Card #629 slice 2: the saves that remember texts as other codes for the shifts chosen for them.
+ *  One save per shift type (a save replaces its whole list), each naming the list the review
+ *  loaded. A text already remembered, or the shift's own code, is left out. */
+export function rememberCodeBodies(
+  codeAliases: Readonly<Record<string, readonly string[]>>,
+  choices: readonly (readonly [text: string, shiftTypeId: string])[],
+  codeById: Readonly<Record<string, string>>,
+): { shiftTypeId: string; aliases: string[]; aliasesAtLoad: string[] }[] {
+  const norm = (s: string) => s.normalize("NFC").trim().replace(/\s+/g, " ").toUpperCase();
+  const out = new Map<string, { shiftTypeId: string; aliases: string[]; aliasesAtLoad: string[] }>();
+  for (const [text, shiftTypeId] of choices) {
+    const atLoad = [...(codeAliases[shiftTypeId] ?? [])];
+    const body = out.get(shiftTypeId) ?? { shiftTypeId, aliases: [...atLoad], aliasesAtLoad: atLoad };
+    const known = new Set([...body.aliases, codeById[shiftTypeId] ?? ""].map(norm));
+    const t = text.trim();
+    if (t === "" || known.has(norm(t))) continue;
+    body.aliases.push(t);
+    out.set(shiftTypeId, body);
+  }
+  return [...out.values()];
+}

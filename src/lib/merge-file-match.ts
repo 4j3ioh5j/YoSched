@@ -34,7 +34,10 @@ export type MatchContext = {
   /** `expected` false: this person needs no column of their own (inactive, no work in the range). */
   staff: readonly { id: string; initials: string; name: string; aliases: readonly string[]; expected?: boolean }[];
   /** `isOffShift` (card #627): its code alone in a dedicated or list cell means nobody. */
-  shiftTypes: readonly { id: string; code: string; dedicatedColumn: boolean; isOffShift?: boolean }[];
+  shiftTypes: readonly { id: string; code: string; dedicatedColumn: boolean; isOffShift?: boolean; aliases?: readonly string[] }[];
+  /** Card #629 slice 2: this upload's own reading of a text that is not a shift code
+   *  (normalizeHeader text → shift type id). Used before a remembered other name. */
+  codes?: Readonly<Record<string, string>>;
   aggColumns: readonly { id: string; label: string }[];
   countColumns: readonly { id: string; label: string }[];
   settings: MatchSettings;
@@ -123,6 +126,9 @@ export type MatchResult = {
   /** Card #627: people with no column of their own whom the sheet names in its dedicated or list
    *  columns (on dates in the range): compared only there. `headers` in column order. */
   staffOnlyInLists: { sheet: string; staffIds: string[]; headers: string[] }[];
+  /** Card #629 slice 2: each text in a staff cell that is no shift code, with every cell that
+   *  holds it (copies on other sheets included), by its normalized text. */
+  unknownCodes: { text: string; normalized: string; cells: CellPos[] }[];
   flags: MergeFlag[];
 };
 
@@ -473,6 +479,7 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
     datesSeen: [],
     staffWithoutColumn: [],
     staffOnlyInLists: [],
+    unknownCodes: [],
     flags,
   };
   const staffCopies = new Map<string, Copy<StaffCell>>();
@@ -487,6 +494,11 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
   const entryStaff = ctx.staff.map((s) => ({ id: s.id, initials: s.initials }));
   const entryInitials = entryStaff.map((s) => s.initials);
   const shiftByCode = new Map(ctx.shiftTypes.map((s) => [s.code.trim(), s]));
+  // Card #629 slice 2: after the real codes, this upload's choices, then remembered other names.
+  const shiftById = new Map(ctx.shiftTypes.map((s) => [s.id, s]));
+  const byAlias = new Map<string, (typeof ctx.shiftTypes)[number]>();
+  for (const s of ctx.shiftTypes) for (const a of s.aliases ?? []) byAlias.set(normalizeHeader(a), s);
+  const unknownCodes = new Map<string, { text: string; normalized: string; cells: CellPos[] }>();
   const staffName = (id: string) => ctx.staff.find((s) => s.id === id)?.initials ?? id;
 
   const found = findHeaders(sheets, ctx.settings);
@@ -643,9 +655,17 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
               const ci = ctx.shiftTypes.filter((s) => s.code.trim().toUpperCase() === text.toUpperCase());
               if (ci.length === 1) st = ci[0];
             }
+            if (!st) {
+              const norm = normalizeHeader(text);
+              const chosen = ctx.codes?.[norm];
+              st = (chosen !== undefined ? shiftById.get(chosen) : undefined) ?? byAlias.get(norm);
+            }
             if (st) value = { kind: "code", shiftTypeId: st.id, text };
             else {
               value = { kind: "unknown-code", text };
+              const norm = normalizeHeader(text);
+              const u = unknownCodes.get(norm) ?? unknownCodes.set(norm, { text, normalized: norm, cells: [] }).get(norm)!;
+              u.cells.push(where);
               flags.push({ code: "unknown-code", sheet: sheet.name, ...at, date: iso, staffId: t.staffId, message: `"${text}" in ${at.cell} on "${sheet.name}" is not a shift code.` });
             }
           }
@@ -698,6 +718,7 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
   }
 
   out.datesSeen = [...seen].sort();
+  out.unknownCodes = [...unknownCodes.values()].sort((p, q) => p.normalized.localeCompare(q.normalized));
 
   // Missing dates and months.
   const rangeDates: string[] = [];

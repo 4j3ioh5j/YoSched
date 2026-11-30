@@ -37,6 +37,8 @@ export type ReviewArgs = {
   dateCols?: Record<string, number>;
   picks?: Record<string, ReviewPick>;
   settings: MergeSettings;
+  /** Card #629 slice 2: this upload's reading of texts that are no shift code (text → shift id). */
+  codes?: Record<string, string>;
   /** Card #629: the person may edit Settings, so the window offers "Remember this name". */
   mayRemember?: boolean;
 };
@@ -73,7 +75,7 @@ export async function loadMergeData(tx: Prisma.TransactionClient, a: Pick<Review
     tx.printColumnRule.findMany({ orderBy: { sortOrder: "asc" } }),
     tx.printAggregateColumn.findMany({ orderBy: { sortOrder: "asc" } }),
   ]);
-  const [prefs, staff, aliases, shiftTypes, aggColumns, countColumns, layouts, baselines, file, cells] = await Promise.all([
+  const [prefs, staff, aliases, shiftTypes, aggColumns, countColumns, layouts, baselines, file, cells, codeAliases] = await Promise.all([
     tx.schedulingPreferences.findFirst(),
     tx.staff.findMany({ select: { id: true, initials: true, name: true, isActive: true }, orderBy: { initials: "asc" } }),
     tx.mergeStaffAlias.findMany({ select: { staffId: true, alias: true } }),
@@ -89,6 +91,7 @@ export async function loadMergeData(tx: Prisma.TransactionClient, a: Pick<Review
       where: { date: { gte: asDate(span.start), lte: asDate(span.end) } },
       select: { id: true, staffId: true, date: true, shiftTypeId: true, isLocked: true, source: true, autoMonth: true, autoShiftTypeId: true, notes: true, updatedBy: true, updatedAt: true },
     }),
+    tx.mergeCodeAlias.findMany({ select: { shiftTypeId: true, alias: true }, orderBy: { alias: "asc" } }),
   ]);
   // Card #611 slice 6b-2b: this file's downloads not yet confirmed as saved in place of the file.
   const exports = a.fileId
@@ -107,7 +110,7 @@ export async function loadMergeData(tx: Prisma.TransactionClient, a: Pick<Review
     : [];
   const auto = await buildAutoScheduleInput(a.range.start, a.range.end, { client: tx, payPeriods });
   const caps = await loadDayCaps(datesIn(a.range.start, a.range.end), tx);
-  return { prefs, staff, aliases, shiftTypes, aggColumns, countColumns, layouts, baselines, file, cells, auto, caps, printStaff, printRules, printAggs, exports };
+  return { prefs, staff, aliases, shiftTypes, aggColumns, countColumns, layouts, baselines, file, cells, auto, caps, printStaff, printRules, printAggs, exports, codeAliases };
 }
 export type MergeData = Awaited<ReturnType<typeof loadMergeData>>;
 export type LiveRow = MergeData["cells"][number];
@@ -127,7 +130,8 @@ export type Computed =
     match: MatchResult;
     /** Everyone's initials, as the match read them (the merged file's "X" check uses the same). */
     initials: string[];
-    /** Card #631: what this review imported (Apply must see the same). */
+    /** What this review imported and how it read the file (cards #631, #629): Apply must see the
+     *  same, or values could move that nobody reviewed. */
     importKey: string;
   };
 
@@ -191,6 +195,14 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
   if (fit.keep.length === 0) return { ok: false, status: 400, error: outsideRangeError(a.range, fit.outside) };
   const sheets = fit.keep;
   const headers = findHeaders(sheets, matchSettings);
+  // Card #629 slice 2: a chosen code names a shift type that exists now.
+  const typeIds = new Set(snap.shiftTypes.map((s) => s.id));
+  if (a.codes && Object.values(a.codes).some((id) => !typeIds.has(id))) {
+    return { ok: false, status: 400, error: "A shift chosen for a code no longer exists. Choose it again, then compare again." };
+  }
+  // Other codes remembered in Settings (a deleted shift type's are never used).
+  const codeAliases: Record<string, string[]> = {};
+  for (const x of snap.codeAliases ?? []) if (typeIds.has(x.shiftTypeId)) (codeAliases[x.shiftTypeId] ??= []).push(x.alias);
   const targets = {
     staffIds: snap.staff.map((s) => s.id),
     dedIds: snap.shiftTypes.filter((s) => s.dedicatedColumn).map((s) => s.id),
@@ -218,7 +230,8 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
   const match = matchScheduleFile(sheets, {
     expectedFor: reviewExpectedFor(snap, span, now),
     staff: staffWithAliases(snap.staff, snap.aliases).map((s) => ({ ...s, expected: (s as { isActive?: boolean }).isActive !== false || worksInRange.has(s.id) })),
-    shiftTypes: snap.shiftTypes,
+    shiftTypes: snap.shiftTypes.map((s) => ({ ...s, aliases: codeAliases[s.id] ?? [] })),
+    codes: a.codes,
     aggColumns: snap.aggColumns,
     countColumns: snap.countColumns,
     settings: matchSettings,
@@ -250,7 +263,7 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
   }
   const imports = importsFrom(a.settings);
   const diff = diffSchedule({ match, yosched, yoschedAgg, yoschedCount, baseline, imports });
-  const importKey = importKeyFor(a.settings, targets.dedIds);
+  const importKey = reviewKeyFor(importKeyFor(a.settings, targets.dedIds), match);
 
   const picks = new Map<string, ReviewPick>();
   for (const r of diff.rows) {
@@ -292,6 +305,10 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
     // whether this person may save them (Settings editors only).
     staffAliases: snap.aliases.reduce<Record<string, string[]>>((o, x) => ((o[x.staffId] ??= []).push(x.alias), o), {}),
     mayRemember: a.mayRemember === true,
+    // Card #629 slice 2: texts no shift code matched (with each cell), and each shift type's other
+    // codes (the "Remember" saves name the list they replace).
+    unknownCodes: match.unknownCodes,
+    codeAliases,
     // Card #627: the count and list columns an unmatched header can be matched to.
     columnChoices: { counts: snap.countColumns.map((c) => ({ id: c.id, label: c.label })), lists: snap.aggColumns.map((c) => ({ id: c.id, label: c.label })) },
     unmatched,
@@ -315,6 +332,22 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
     importKey,
   };
   return { ok: true, review, rows: diff.rows, picks, warnings, live, equal: diff.equal.filter((e) => inRange(e.date)), match, initials: snap.staff.map((p) => p.initials), importKey };
+}
+
+/** Cards #631 and #629: one key for what a review imported and how it read the file. It hashes the
+ *  import switches and the file as matched (each sheet's columns and the value read from every staff
+ *  and dedicated cell), so any change that alters what the file says (a renamed code, another
+ *  name or code remembered, a layout, the matcher settings, a chosen date column or code) changes
+ *  it, without listing every input that could. */
+export function reviewKeyFor(importKey: string, match: MatchResult): string {
+  const h = createHash("sha256");
+  const line = (v: unknown) => h.update(JSON.stringify(v) + "\n");
+  line(importKey);
+  for (const s of match.sheets) line(["sheet", s.name, s.dateCol, s.columns.map((c) => [c.col, c.target])]);
+  const sorted = <T,>(m: ReadonlyMap<string, T>) => [...m].sort(([p], [q]) => (p < q ? -1 : p > q ? 1 : 0));
+  for (const [k, c] of sorted(match.staffCells ?? new Map())) line(["staff", k, c.value, c.differs ?? null]);
+  for (const [k, c] of sorted(match.dedCells ?? new Map())) line(["ded", k, c.staffIds, c.unknown, c.differs ?? null]);
+  return `v2:${h.digest("hex")}`;
 }
 
 export async function runReview(a: ReviewArgs): Promise<ReviewResult> {

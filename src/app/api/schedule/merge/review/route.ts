@@ -13,7 +13,7 @@ async function handlePOST(req: NextRequest) {
   const v = f.value;
   const r = await runReview({
     fileName: v.fileName, bytes: v.bytes, range: v.range, fileId: v.fileId,
-    columns: v.columns, dateCols: v.dateCols, picks: v.picks, settings: v.settings,
+    columns: v.columns, dateCols: v.dateCols, codes: v.codes, picks: v.picks, settings: v.settings,
     // Card #629: Settings editors may save a header as someone's other name.
     mayRemember: v.permissions.includes("settings:edit"),
   });
