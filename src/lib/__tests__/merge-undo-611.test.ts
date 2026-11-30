@@ -5,7 +5,16 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 // provenance, notes, who and when): a notes-only edit, or an edit away and back, leaves it alone.
 
 type Row = Record<string, unknown>;
-const h = vi.hoisted(() => ({ log: [] as string[], run: null as Row | null, cells: [] as Row[], current: new Map<string, Row>() }));
+const h = vi.hoisted(() => ({
+  log: [] as string[], run: null as Row | null, cells: [] as Row[], current: new Map<string, Row>(),
+  staffIds: ["a", "b"], shiftIds: ["or", "call"], warnings: new Map<string, { message: string }[]>(),
+}));
+vi.mock("../pay-periods-server", () => ({ getPayPeriods: async () => [] }));
+vi.mock("../merge-review-run", async (orig) => ({
+  ...(await orig<typeof import("../merge-review-run")>()),
+  loadMergeData: async () => ({ cells: [] }),
+  checkRows: () => h.warnings,
+}));
 
 vi.mock("../versions-db", () => ({ saveBackupVersions: async (_t: unknown, months: { year: number; month: number }[]) => { h.log.push(`backup:${months.map((m) => `${m.year}-${m.month}`).join(",")}`); } }));
 vi.mock("../day-cap-db", async (orig) => ({
@@ -24,6 +33,8 @@ vi.mock("../prisma", () => {
         return { count: 1 };
       },
     },
+    staff: { findMany: async () => h.staffIds.map((id) => ({ id })) },
+    shiftType: { findMany: async () => h.shiftIds.map((id) => ({ id })) },
     assignment: {
       findMany: async () => [...h.current.values()],
       deleteMany: async (a: { where: { staffId: string; date: Date; isLocked: boolean } }) => { h.log.push(`delete:${a.where.staffId}`); h.current.delete(key(a.where.staffId, a.where.date)); return { count: 1 }; },
@@ -41,7 +52,7 @@ const before = { shiftTypeId: "call", isLocked: false, source: "manual", autoMon
 const liveAs = (staffId: string, s: typeof after, over: Row = {}) => ({ staffId, date: D, ...s, updatedAt: new Date(s.updatedAt), ...over });
 
 beforeEach(() => {
-  h.log = [];
+  h.log = []; h.staffIds = ["a", "b"]; h.shiftIds = ["or", "call"]; h.warnings = new Map();
   h.run = { id: "run1", undoState: "none" };
   h.cells = [
     // JSON from the database: keys in another order than the code writes them.
@@ -82,5 +93,18 @@ describe("undoMerge", () => {
     expect(await undoMerge("run1", { id: "u2" })).toMatchObject({ ok: false, status: 409 });
     h.run = null;
     expect(await undoMerge("nope", { id: "u2" })).toMatchObject({ ok: false, status: 404 });
+  });
+  it("a cell whose original shift or person was deleted since is left alone and listed, not an error (#3615)", async () => {
+    h.shiftIds = ["or"]; // "call", a's shift before the merge, is gone
+    const r = await undoMerge("run1", { id: "u2" });
+    expect(r).toMatchObject({ ok: true, state: "partial", leftAlone: [{ staffId: "a", date: "2026-12-05", why: "deleted" }] });
+    expect(h.log).not.toContain("restore:a");
+    expect(h.log).toContain("delete:b");
+  });
+  it("scheduling rules are reported, never blocking (#3615)", async () => {
+    h.warnings = new Map([["a|2026-12-05", [{ message: "AA is not eligible for CALL on 2026-12-05." }]]]);
+    const r = await undoMerge("run1", { id: "u2" });
+    expect(r).toMatchObject({ ok: true, state: "full", warnings: ["AA is not eligible for CALL on 2026-12-05."] });
+    expect(h.log).toContain("restore:a");
   });
 });

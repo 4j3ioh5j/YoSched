@@ -217,7 +217,10 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
       const b = await r.json().catch(() => null);
       if (!mounted.current) return;
       if (!r.ok) { setError(b?.error ?? `The server answered ${r.status}.`); void loadHistory(); return; }
-      if (b.leftAlone?.length) window.alert(`${b.leftAlone.length} cell${b.leftAlone.length === 1 ? " was" : "s were"} changed after the merge and left as they are.`);
+      const notes: string[] = [];
+      if (b.leftAlone?.length) notes.push(`${b.leftAlone.length} cell${b.leftAlone.length === 1 ? " was" : "s were"} changed after the merge (or the person or shift was deleted) and left as they are.`);
+      if (b.warnings?.length) notes.push(`The schedule now breaks these rules:\n${(b.warnings as string[]).join("\n")}`);
+      if (notes.length) window.alert(notes.join("\n\n"));
       window.location.reload();
     } catch (e) {
       if (mounted.current) { setError(e instanceof Error ? e.message : "Undo failed."); void loadHistory(); }

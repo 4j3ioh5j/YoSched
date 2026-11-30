@@ -10,11 +10,20 @@
 import { prisma } from "./prisma";
 import { DAY_CAP_TX, lockDayCaps } from "./day-cap-db";
 import { saveBackupVersions } from "./versions-db";
-import { addDays } from "./merge-review-run";
+import { checkRows, liveSpan, loadMergeData, type LiveRow } from "./merge-review-run";
 import { monthDays, stateOf, type CellState } from "./merge-apply";
+import { getPayPeriods } from "./pay-periods-server";
+import { MERGE_SETTINGS_DEFAULTS, type MergeSettings } from "./merge-settings";
+import type { DiffRow } from "./merge-file-diff";
+import type { ReviewPick } from "./merge-review";
 
 export type UndoResult =
-  | { ok: true; state: "full" | "partial"; restored: { staffId: string; date: string }[]; leftAlone: { staffId: string; date: string }[] }
+  | {
+    ok: true; state: "full" | "partial"; restored: { staffId: string; date: string }[];
+    leftAlone: { staffId: string; date: string; why: "changed" | "deleted" }[];
+    /** Scheduling rules the restored cells break: reported, never blocking. */
+    warnings: string[];
+  }
   | { ok: false; status: number; error: string };
 
 const FIELDS = ["shiftTypeId", "isLocked", "source", "autoMonth", "autoShiftTypeId", "notes", "updatedBy", "updatedAt"] as const;
@@ -30,12 +39,15 @@ const same = (a: CellState, b: CellState) =>
 
 class Refused extends Error { constructor(public readonly status: number, msg: string) { super(msg); } }
 
-export async function undoMerge(runId: string, user: { id: string }): Promise<UndoResult> {
+export async function undoMerge(runId: string, user: { id: string }, settings: MergeSettings = MERGE_SETTINGS_DEFAULTS): Promise<UndoResult> {
   const head = await prisma.mergeRun.findUnique({ where: { id: runId }, select: { id: true, cells: { select: { date: true } } } });
   if (!head) return { ok: false, status: 404, error: "That merge is no longer in the history." };
   const dates = head.cells.map((c) => day(c.date)).sort();
   if (dates.length === 0) return { ok: false, status: 409, error: "That merge changed nothing to undo." };
-  const lock = monthDays(addDays(dates[0], -1), addDays(dates[dates.length - 1], 1));
+  // getPayPeriods may regenerate rows in a transaction of its own: never inside ours.
+  const payPeriods = await getPayPeriods();
+  const span = liveSpan({ start: dates[0], end: dates[dates.length - 1] }, payPeriods);
+  const lock = monthDays(span.start, span.end); // every month the rule report reads
 
   try {
     return await prisma.$transaction(async (tx) => {
@@ -47,12 +59,31 @@ export async function undoMerge(runId: string, user: { id: string }): Promise<Un
         select: { id: true, staffId: true, date: true, shiftTypeId: true, isLocked: true, source: true, autoMonth: true, autoShiftTypeId: true, notes: true, updatedBy: true, updatedAt: true },
       });
       const now = new Map(current.map((c) => [`${c.staffId}|${day(c.date)}`, c] as const));
-      const restore: { staffId: string; date: Date; before: CellState }[] = [];
-      const leftAlone: { staffId: string; date: string }[] = [];
+      // A person or shift deleted since the merge cannot take a cell back (no foreign key to point at).
+      const [staffRows, shiftRows] = await Promise.all([tx.staff.findMany({ select: { id: true } }), tx.shiftType.findMany({ select: { id: true } })]);
+      const staffIds = new Set(staffRows.map((x) => x.id));
+      const shiftIds = new Set(shiftRows.map((x) => x.id));
+      const restore: { staffId: string; date: Date; before: CellState; current: string | null }[] = [];
+      const leftAlone: { staffId: string; date: string; why: "changed" | "deleted" }[] = [];
       for (const c of run.cells) {
-        const live = stateOf(now.get(`${c.staffId}|${day(c.date)}`) as never);
-        if (same(live, asState(c.after))) restore.push({ staffId: c.staffId, date: c.date, before: asState(c.before) });
-        else leftAlone.push({ staffId: c.staffId, date: day(c.date) });
+        const cur = now.get(`${c.staffId}|${day(c.date)}`);
+        const before = asState(c.before);
+        if (!same(stateOf(cur as never), asState(c.after))) leftAlone.push({ staffId: c.staffId, date: day(c.date), why: "changed" });
+        else if (before && (!staffIds.has(c.staffId) || !shiftIds.has(before.shiftTypeId))) leftAlone.push({ staffId: c.staffId, date: day(c.date), why: "deleted" });
+        else restore.push({ staffId: c.staffId, date: c.date, before, current: cur?.shiftTypeId ?? null });
+      }
+      // The scheduling rules the restored cells break, on the whole resulting schedule: reported only.
+      let warnings: string[] = [];
+      if (restore.length) {
+        const snap = await loadMergeData(tx, { range: { start: dates[0], end: dates[dates.length - 1] }, fileId: null }, payPeriods);
+        const rows = restore.map((r) => ({
+          staffId: r.staffId, date: day(r.date), class: "file-only", yosched: r.current,
+          file: r.before ? { kind: "shift", shiftTypeId: r.before.shiftTypeId } : { kind: "none" }, baseline: null, from: "staff", at: [],
+        }) as unknown as DiffRow);
+        const picks = new Map<string, ReviewPick>(rows.map((r) => [`${r.staffId}|${r.date}`, "file"]));
+        const live = new Map<string, LiveRow>((snap.cells ?? []).map((c) => [`${c.staffId}|${day(c.date)}`, c]));
+        const found = checkRows(snap, rows, picks, live, settings);
+        warnings = [...new Set([...found.values()].flat().map((w) => w.message))];
       }
       const state = leftAlone.length === 0 ? "full" : "partial";
       // Claim the run (undone once): a second Undo, or one racing this, finds it no longer "none".
@@ -74,7 +105,7 @@ export async function undoMerge(runId: string, user: { id: string }): Promise<Un
           await tx.assignment.upsert({ where: { staffId_date: { staffId: r.staffId, date: r.date } }, update: data, create: { staffId: r.staffId, date: r.date, ...data } });
         }
       }
-      return { ok: true as const, state, restored: restore.map((r) => ({ staffId: r.staffId, date: day(r.date) })), leftAlone };
+      return { ok: true as const, state, restored: restore.map((r) => ({ staffId: r.staffId, date: day(r.date) })), leftAlone, warnings };
     }, DAY_CAP_TX);
   } catch (e) {
     if (e instanceof Refused) return { ok: false, status: e.status, error: e.message };

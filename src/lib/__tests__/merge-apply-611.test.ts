@@ -17,10 +17,11 @@ const h = vi.hoisted(() => ({
   runs: [] as Row[],
   runCells: [] as Row[],
   assignments: [] as Row[],
+  periods: [] as { startDate: Date; endDate: Date; targetHours: number }[],
 }));
 
 vi.mock("../merge-file-read", async (orig) => ({ ...(await orig<typeof import("../merge-file-read")>()), readScheduleFile: async () => ({ ok: true, sheets: [] }) }));
-vi.mock("../pay-periods-server", () => ({ getPayPeriods: async () => { h.log.push("payPeriods"); return []; } }));
+vi.mock("../pay-periods-server", () => ({ getPayPeriods: async () => { h.log.push("payPeriods"); return h.periods; } }));
 vi.mock("../versions-db", () => ({ saveBackupVersions: async (_tx: unknown, months: { year: number; month: number }[]) => { h.log.push(`backup:${months.map((m) => `${m.year}-${m.month}`).join(",")}`); } }));
 vi.mock("../day-cap-db", async (orig) => ({
   ...(await orig<typeof import("../day-cap-db")>()),
@@ -68,7 +69,7 @@ const args = (over: Partial<ApplyArgs> = {}): ApplyArgs => ({
 
 beforeEach(() => {
   h.log = []; h.rows = [row("a", "2026-12-05")]; h.live = new Map(); h.warnings = new Map(); h.file = null;
-  h.runs = []; h.runCells = []; h.assignments = [];
+  h.runs = []; h.runCells = []; h.assignments = []; h.periods = [];
 });
 
 describe("monthDays", () => {
@@ -142,5 +143,17 @@ describe("applyMerge", () => {
     await applyMerge(args({ newFileName: "Shared MD schedule" }));
     expect(h.log).toContain("file:Shared MD schedule");
     expect(h.runs[0]).toMatchObject({ fileId: "newfile", fileLabel: "Shared MD schedule" });
+  });
+  it("an explicit file pick that can no longer be placed is refused, never skipped (#3615)", async () => {
+    h.rows = [row("a", "2026-12-05", { class: "file-blank", file: null, yosched: "or" })];
+    expect(await applyMerge(args())).toMatchObject({ ok: false, status: 409, vanished: ["a|2026-12-05"] });
+    h.rows = [row("a", "2026-12-05", { class: "in-file-conflict", file: null, fileOptions: [{ kind: "shift", shiftTypeId: "or" }] })];
+    expect(await applyMerge(args({ picks: { "a|2026-12-05": { option: 3 } } }))).toMatchObject({ ok: false, status: 409, vanished: ["a|2026-12-05"] });
+    expect(h.log.some((l) => l.startsWith("upsert"))).toBe(false);
+  });
+  it("the locks cover the whole pay periods read for the checks, beyond the range's months (#3615)", async () => {
+    h.periods = [{ startDate: new Date("2026-11-22T00:00:00Z"), endDate: new Date("2026-12-05T00:00:00Z"), targetHours: 80 }, { startDate: new Date("2026-12-27T00:00:00Z"), endDate: new Date("2027-02-06T00:00:00Z"), targetHours: 80 }];
+    await applyMerge(args());
+    expect(h.log).toContain("lock:2026-11-01..2027-02-28:120");
   });
 });

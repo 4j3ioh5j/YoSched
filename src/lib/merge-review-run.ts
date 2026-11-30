@@ -142,59 +142,7 @@ export function computeReview(a: ReviewArgs, sheets: readonly RawSheet[], fileHa
     picks.set(k, posted ?? (opts.defaults ? defaultPick(a.settings, r.class) : "ask"));
   }
 
-  const auto = snap.auto;
-  const stById = new Map(auto.shiftTypes.map((s) => [s.id, s] as const));
-  const staffById = new Map(auto.staff.map((s) => [s.id, s] as const));
-  const isWorking = (id: string) => { const st = stById.get(id); return !!st && !st.isOffShift && !st.isLeave; };
-  const isAway = (id: string) => { const st = stById.get(id); return !!st && (st.isOffShift || st.isLeave); };
-  const ppRanges = auto.payPeriods.map((p) => ({ startDate: p.startDate, endDate: p.endDate }));
-  const requests = auto.scheduleRequests ?? [];
-  const pendingMode = auto.schedulingPreferences.pendingRequestMode ?? "off";
-  const followers = new Map((auto.requiredFollowers ?? []).map((f) => [f.sourceShiftId, { followerId: f.followerShiftId, scope: f.scope }] as const));
-  // Conditional availability: who depends on whom (a rule "only while X works / is off").
-  const dependentsOf = new Map<string, string[]>();
-  for (const p of auto.staff) {
-    for (const r of p.availabilityRules ?? []) {
-      if (!r.conditionStaffId || !r.conditionType) continue;
-      const list = dependentsOf.get(r.conditionStaffId) ?? [];
-      if (!list.includes(p.id)) list.push(p.id);
-      dependentsOf.set(r.conditionStaffId, list);
-    }
-  }
-  const codeOf = (id: string) => snap.shiftTypes.find((s) => s.id === id)?.code ?? "?";
-  const initialsOf = (id: string) => snap.staff.find((s) => s.id === id)?.initials ?? "?";
-
-  const hard = hardChecks({
-    rows: diff.rows,
-    picks,
-    live: new Map([...live].map(([k, c]) => [k, { shiftTypeId: c.shiftTypeId, isLocked: c.isLocked }] as const)),
-    shiftCode: codeOf,
-    staffInitials: initialsOf,
-    legality: (staffId, shiftTypeId, date, isAssigned) => {
-      const staff = staffById.get(staffId);
-      const st = stById.get(shiftTypeId);
-      // Someone not on the scheduling roster, or a shift the engine does not know: not checkable here.
-      if (!staff || !st) return "ok";
-      return pinHardLegality(staff, st, date, ppRanges, isAssigned, requests, pendingMode, isAway);
-    },
-    capOf: snap.caps.capOf,
-    followers,
-    hardRuleMode: a.settings.hardRuleMode,
-    isWorking,
-    isAway,
-    dependents: (id) => dependentsOf.get(id) ?? [],
-  });
-
-  const changes = diff.rows.flatMap((r) => {
-    const p = placedValue(r, picks.get(`${r.staffId}|${r.date}`) ?? "ask");
-    return p.change ? [{ staffId: r.staffId, date: r.date, shiftTypeId: p.shiftTypeId }] : [];
-  });
-  const grid = new Map<string, GridCell>([...live.values()].map((c) => [`${c.staffId}:${day(c.date)}`, { shiftTypeId: c.shiftTypeId, code: codeOf(c.shiftTypeId) }]));
-  const soft = softChecks({ changes, live: grid, codeOf, hardRuleMode: a.settings.hardRuleMode, ...serverCheckFns(auto) });
-
-  const warnings = new Map<string, Warning[]>();
-  for (const [k, list] of hard) warnings.set(k, list.map((w) => ({ ...w, id: `${w.kind}|${k}|${w.message}` })));
-  for (const [k, list] of soft) warnings.set(k, [...(warnings.get(k) ?? []), ...list]);
+  const warnings = checkRows(snap, diff.rows, picks, live, a.settings);
 
   const unmatched = match.sheets.flatMap((s) => s.columns.filter((c) => !c.target).map((c) => ({ sheet: s.name, col: c.col, header: c.header, reason: c.reason ?? "unknown" })));
   const review = {
@@ -229,4 +177,62 @@ export async function runReview(a: ReviewArgs): Promise<ReviewResult> {
   if (a.fileId && !snap.file) return { ok: false, status: 409, error: "That file was forgotten in Settings. Choose the file again." };
   const c = computeReview(a, read.sheets, fileHash, snap, { defaults: true });
   return c.ok ? { ok: true, review: c.review } : c;
+}
+
+/** The blocking and everyday checks of a set of picked rows, on the whole proposed schedule. */
+export function checkRows(snap: MergeData, rows: readonly DiffRow[], picks: ReadonlyMap<string, ReviewPick>, live: ReadonlyMap<string, LiveRow>, settings: MergeSettings): Map<string, Warning[]> {
+  const auto = snap.auto;
+  const stById = new Map(auto.shiftTypes.map((s) => [s.id, s] as const));
+  const staffById = new Map(auto.staff.map((s) => [s.id, s] as const));
+  const isWorking = (id: string) => { const st = stById.get(id); return !!st && !st.isOffShift && !st.isLeave; };
+  const isAway = (id: string) => { const st = stById.get(id); return !!st && (st.isOffShift || st.isLeave); };
+  const ppRanges = auto.payPeriods.map((p) => ({ startDate: p.startDate, endDate: p.endDate }));
+  const requests = auto.scheduleRequests ?? [];
+  const pendingMode = auto.schedulingPreferences.pendingRequestMode ?? "off";
+  const followers = new Map((auto.requiredFollowers ?? []).map((f) => [f.sourceShiftId, { followerId: f.followerShiftId, scope: f.scope }] as const));
+  // Conditional availability: who depends on whom (a rule "only while X works / is off").
+  const dependentsOf = new Map<string, string[]>();
+  for (const p of auto.staff) {
+    for (const r of p.availabilityRules ?? []) {
+      if (!r.conditionStaffId || !r.conditionType) continue;
+      const list = dependentsOf.get(r.conditionStaffId) ?? [];
+      if (!list.includes(p.id)) list.push(p.id);
+      dependentsOf.set(r.conditionStaffId, list);
+    }
+  }
+  const codeOf = (id: string) => snap.shiftTypes.find((s) => s.id === id)?.code ?? "?";
+  const initialsOf = (id: string) => snap.staff.find((s) => s.id === id)?.initials ?? "?";
+
+  const hard = hardChecks({
+    rows: rows,
+    picks,
+    live: new Map([...live].map(([k, c]) => [k, { shiftTypeId: c.shiftTypeId, isLocked: c.isLocked }] as const)),
+    shiftCode: codeOf,
+    staffInitials: initialsOf,
+    legality: (staffId, shiftTypeId, date, isAssigned) => {
+      const staff = staffById.get(staffId);
+      const st = stById.get(shiftTypeId);
+      // Someone not on the scheduling roster, or a shift the engine does not know: not checkable here.
+      if (!staff || !st) return "ok";
+      return pinHardLegality(staff, st, date, ppRanges, isAssigned, requests, pendingMode, isAway);
+    },
+    capOf: snap.caps.capOf,
+    followers,
+    hardRuleMode: settings.hardRuleMode,
+    isWorking,
+    isAway,
+    dependents: (id) => dependentsOf.get(id) ?? [],
+  });
+
+  const changes = rows.flatMap((r) => {
+    const p = placedValue(r, picks.get(`${r.staffId}|${r.date}`) ?? "ask");
+    return p.change ? [{ staffId: r.staffId, date: r.date, shiftTypeId: p.shiftTypeId }] : [];
+  });
+  const grid = new Map<string, GridCell>([...live.values()].map((c) => [`${c.staffId}:${day(c.date)}`, { shiftTypeId: c.shiftTypeId, code: codeOf(c.shiftTypeId) }]));
+  const soft = softChecks({ changes, live: grid, codeOf, hardRuleMode: settings.hardRuleMode, ...serverCheckFns(auto) });
+
+  const warnings = new Map<string, Warning[]>();
+  for (const [k, list] of hard) warnings.set(k, list.map((w) => ({ ...w, id: `${w.kind}|${k}|${w.message}` })));
+  for (const [k, list] of soft) warnings.set(k, [...(warnings.get(k) ?? []), ...list]);
+  return warnings;
 }

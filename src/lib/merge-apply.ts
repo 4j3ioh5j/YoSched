@@ -16,7 +16,7 @@ import { getPayPeriods } from "./pay-periods-server";
 import { readScheduleFile } from "./merge-file-read";
 import { readLimitsFrom } from "./merge-settings";
 import { placedValue, type ReviewPick } from "./merge-review";
-import { computeReview, loadMergeData, addDays, type LiveRow, type ReviewArgs } from "./merge-review-run";
+import { computeReview, loadMergeData, liveSpan, type LiveRow, type ReviewArgs } from "./merge-review-run";
 import { DAY_CAP_TX, dateKeysBetween, lockDayCaps } from "./day-cap-db";
 import { saveBackupVersions } from "./versions-db";
 import { resolveAutoOverride } from "./assignment-attribution";
@@ -66,7 +66,9 @@ export async function applyMerge(a: ApplyArgs): Promise<ApplyOk | ApplyFail> {
   if (earlier) return { ok: true, replay: true, runId: earlier.id, cells: earlier.cells.map((c) => ({ staffId: c.staffId, date: day(c.date) })) };
   // getPayPeriods may regenerate rows in a transaction of its own: never inside ours.
   const payPeriods = await getPayPeriods();
-  const lock = monthDays(addDays(a.range.start, -1), addDays(a.range.end, 1));
+  // Every month the checks read (whole pay periods and a day either side), not only the range's.
+  const span = liveSpan(a.range, payPeriods);
+  const lock = monthDays(span.start, span.end);
 
   try {
     return await prisma.$transaction(async (tx) => {
@@ -88,7 +90,9 @@ export async function applyMerge(a: ApplyArgs): Promise<ApplyOk | ApplyFail> {
         const wantsChange = pick === "file" || typeof pick === "object";
         if (!row) { if (wantsChange) vanished.push(k); continue; }
         const p = placedValue(row, pick);
-        if (!p.change) continue;
+        // An explicit file pick that no longer places anything (the cell went blank, an option is
+        // gone) is refused like a vanished row, never silently skipped while the rest commits.
+        if (!p.change) { if (wantsChange) vanished.push(k); continue; }
         if (!(k in a.versions) || !(k in a.expect)) throw new MergeRefused({ ok: false, status: 400, error: "The page did not say what it showed for every pick. Review again." });
         if (a.expect[k] !== p.shiftTypeId) { vanished.push(k); continue; }
         const now = c.live.get(k);

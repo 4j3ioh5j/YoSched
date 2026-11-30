@@ -13,11 +13,11 @@ async function handlePOST(_req: NextRequest, { params }: Ctx) {
   const a = await mergeAccess();
   if (!a.ok) return a.response;
   const { id } = await params;
-  const r = await undoMerge(id, { id: a.userId });
+  const r = await undoMerge(id, { id: a.userId }, a.settings);
   if (!r.ok) return NextResponse.json({ error: r.error }, { status: r.status });
   const changes = r.restored.length ? await syncRequestApprovalsAfterCommit("merge-undo", r.restored, a.userId) : [];
   return NextResponse.json({
-    state: r.state, restored: r.restored.length, leftAlone: r.leftAlone,
+    state: r.state, restored: r.restored.length, leftAlone: r.leftAlone, warnings: r.warnings,
     requestChanges: visibleRequestChanges(changes, { permissions: a.permissions, staffId: a.staffId }),
   });
 }
