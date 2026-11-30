@@ -31,6 +31,41 @@ describe("limits apply while decoding", () => {
     expect(scanZip(bytes, limits())).toEqual({ ok: true });
   });
 
+  // Review round 2 (#3545): structures exceljs expands on load must be bounded before it loads.
+  const book = async (fill: (ws: ExcelJS.Worksheet) => void) => {
+    const wb = new ExcelJS.Workbook();
+    fill(wb.addWorksheet("JAN 2026"));
+    return new Uint8Array((await wb.xlsx.writeBuffer()) as ArrayBuffer);
+  };
+
+  it("formula cells with no cached value count as cells", async () => {
+    const bytes = await book((ws) => { for (let r = 1; r <= 10; r++) ws.getCell(r, 1).value = { formula: "1+1" } as ExcelJS.CellFormulaValue; });
+    expect(scanZip(bytes, { ...limits(), maxCells: 5 })).toMatchObject({ ok: false, code: "too-many-cells" });
+  });
+
+  it("a sparse row number counts as that many rows", async () => {
+    const bytes = await book((ws) => { ws.getCell("A10").value = "OR"; });
+    expect(scanZip(bytes, { ...limits(), maxRows: 3 })).toMatchObject({ ok: false, code: "too-many-rows" });
+  });
+
+  it("a merged range counts every cell it covers, and its last row", async () => {
+    const bytes = await book((ws) => { ws.getCell("A1").value = "x"; ws.mergeCells("A1:Z50"); });
+    expect(scanZip(bytes, { ...limits(), maxCells: 100 })).toMatchObject({ ok: false, code: "too-many-cells" });
+    expect(scanZip(bytes, { ...limits(), maxRows: 20 })).toMatchObject({ ok: false, code: "too-many-rows" });
+  });
+
+  it("a cell far to the right counts its whole row width", async () => {
+    const bytes = await book((ws) => { ws.getCell("ZZ1").value = "x"; });
+    expect(scanZip(bytes, { ...limits(), maxCells: 100 })).toMatchObject({ ok: false, code: "too-many-cells" });
+  });
+
+  it("our own export still passes the preflight with the default limits", async () => {
+    const { exportYearXlsx } = await import("../export-xlsx");
+    const { buildPrintedYear } = await import("../print-month-model");
+    const { input, NOW } = await import("./fixtures/export-input");
+    expect(scanZip(await exportYearXlsx(buildPrintedYear(input(), 2026, NOW)), limits())).toEqual({ ok: true });
+  });
+
   it("too many worksheets are refused from the zip listing", () => {
     const files: Record<string, Uint8Array> = { "[Content_Types].xml": strToU8("<x/>") };
     for (let i = 1; i <= 5; i++) files[`xl/worksheets/sheet${i}.xml`] = strToU8("<worksheet/>");

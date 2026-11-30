@@ -66,15 +66,72 @@ export async function readScheduleFile(name: string, bytes: Uint8Array, limits: 
 type ZipScan = { ok: true } | { ok: false; code: "unzipped-too-large" | "macros" | "corrupt" | "too-many-sheets" | "too-many-rows" | "too-many-cells"; error: string };
 
 const WORKSHEET = /^xl\/worksheets\/[^/]+\.xml$/i;
-const ROW_TAG = /<row[\s>/]/g;
-const VALUE_TAG = /<v[\s>]|<is>/g;
-const TAIL = 4; // one less than the longest tag pattern, so a tag split across two chunks is seen once
+const SHEET_TAG = /<(row|c|mergeCell)\b([^<>]*)>/g;
+const MAX_TAG = 16384; // an open tag longer than this is not a worksheet we can read
+
+/** "AB12" → { col: 28, row: 12 } (1-based). */
+function cellRef(ref: string): { col: number; row: number } | null {
+  const m = /^\$?([A-Z]{1,3})\$?(\d{1,7})$/i.exec(ref);
+  if (!m) return null;
+  let col = 0;
+  for (const ch of m[1].toUpperCase()) col = col * 26 + (ch.charCodeAt(0) - 64);
+  return { col, row: Number(m[2]) };
+}
+
+/**
+ * Counts what exceljs will build from one worksheet's XML, chunk by chunk: the highest row
+ * number (a sparse <row r="5000"> counts as 5000 rows), every <c> element (styled blanks and
+ * formulas without a cached value included), each row's width up to its rightmost cell, and every
+ * cell a merged range covers. An open tag split across two chunks is carried to the next one.
+ */
+class SheetCounter {
+  private tail = "";
+  private lastRow = 0;
+  private rowWidth = 0;
+  maxRow = 0;
+  cells = 0;
+  width = 0;
+  merged = 0;
+  feed(chunk: string): boolean {
+    const text = this.tail + chunk;
+    const lt = text.lastIndexOf("<");
+    const cut = lt >= 0 && text.indexOf(">", lt) < 0 ? lt : text.length;
+    this.tail = text.slice(cut);
+    if (this.tail.length > MAX_TAG) return false;
+    for (const m of text.slice(0, cut).matchAll(SHEET_TAG)) {
+      const ref = /\b(?:r|ref)="([^"]*)"/.exec(m[2])?.[1];
+      if (m[1] === "row") {
+        this.width += this.rowWidth;
+        this.rowWidth = 0;
+        const n = ref && /^\d+$/.test(ref) ? Number(ref) : this.lastRow + 1;
+        this.lastRow = n;
+        this.maxRow = Math.max(this.maxRow, n);
+      } else if (m[1] === "c") {
+        this.cells++;
+        const at = ref ? cellRef(ref) : null;
+        this.rowWidth = Math.max(this.rowWidth + (at ? 0 : 1), at?.col ?? 0);
+        if (at) this.maxRow = Math.max(this.maxRow, at.row);
+      } else if (ref) {
+        const [a, b] = ref.split(":").map(cellRef);
+        if (a && b) {
+          this.merged += (Math.abs(b.col - a.col) + 1) * (Math.abs(b.row - a.row) + 1);
+          this.maxRow = Math.max(this.maxRow, a.row, b.row);
+        }
+      }
+    }
+    return true;
+  }
+  /** Cells exceljs may hold, at the most. */
+  get size(): number {
+    return Math.max(this.cells + this.merged, this.width + this.rowWidth + this.merged);
+  }
+}
 
 /**
  * Inflate every entry once, counting real bytes and stopping at the cap; refuse macros. The input
  * is pushed in small slices so no single inflated chunk can be far larger than the cap (deflate
- * expands at most about 1032 to 1). While a worksheet inflates, its rows and filled cells are
- * counted from the XML, so a sheet over the row or cell cap stops here, before exceljs parses it.
+ * expands at most about 1032 to 1). While a worksheet inflates, SheetCounter measures what exceljs
+ * would build from it, so a sheet over the row or cell cap stops here, before exceljs loads it.
  * `observe` sees each inflated chunk's size (tests).
  */
 export function scanZip(bytes: Uint8Array, limits: Pick<ReadLimits, "maxUnzippedBytes" | "maxSheets" | "maxRows" | "maxCells">, observe?: (chunk: number) => void): ZipScan {
@@ -97,8 +154,7 @@ export function scanZip(bytes: Uint8Array, limits: Pick<ReadLimits, "maxUnzipped
         stop = { ok: false, code: "too-many-sheets", error: `The workbook has more than ${limits.maxSheets} sheets.` };
         return;
       }
-      let rows = 0;
-      let tail = "";
+      const counter = isSheet ? new SheetCounter() : null;
       file.ondata = (err, data) => {
         if (stop) return;
         if (err) { broken = true; return; }
@@ -109,17 +165,18 @@ export function scanZip(bytes: Uint8Array, limits: Pick<ReadLimits, "maxUnzipped
           file.terminate();
           return;
         }
-        if (!isSheet) return;
-        const text = tail + latin1.decode(data);
-        const fresh = (m: RegExpExecArray) => m.index + m[0].length > tail.length;
-        for (const m of text.matchAll(ROW_TAG)) if (fresh(m)) rows++;
-        for (const m of text.matchAll(VALUE_TAG)) if (fresh(m)) cells++;
-        tail = text.slice(-TAIL);
-        if (rows > limits.maxRows) {
+        if (!counter) return;
+        cells -= counter.size;
+        const fine = counter.feed(latin1.decode(data));
+        cells += counter.size;
+        if (!fine) {
+          broken = true;
+          file.terminate();
+        } else if (counter.maxRow > limits.maxRows) {
           stop = { ok: false, code: "too-many-rows", error: `A sheet has more than ${limits.maxRows} rows.` };
           file.terminate();
         } else if (cells > limits.maxCells) {
-          stop = { ok: false, code: "too-many-cells", error: `The workbook has more than ${limits.maxCells} filled cells.` };
+          stop = { ok: false, code: "too-many-cells", error: `The workbook has more than ${limits.maxCells} cells.` };
           file.terminate();
         }
       };
