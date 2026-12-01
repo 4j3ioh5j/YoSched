@@ -607,9 +607,11 @@ export function ScheduleGrid({
   const [requestMenuOpen, setRequestMenuOpen] = useState(false);
   // Card #623: Print, Export year and Merge with a file sit under one Import/Export menu.
   const [ioMenuOpen, setIoMenuOpen] = useState(false);
+  const ioMenuButtonRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!ioMenuOpen) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); setIoMenuOpen(false); } };
+    // Escape hands focus back to the button, so a keyboard user is not left on a removed item (review #3744).
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); setIoMenuOpen(false); ioMenuButtonRef.current?.focus(); } };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [ioMenuOpen]);
@@ -4540,6 +4542,7 @@ export function ScheduleGrid({
         </button>
         <div className="relative">
           <button
+            ref={ioMenuButtonRef}
             onClick={() => setIoMenuOpen((o) => !o)}
             className="px-3 py-1 text-sm bg-slate-700 hover:bg-slate-600 rounded transition-colors text-slate-300"
             title="Print, export or merge with a file"

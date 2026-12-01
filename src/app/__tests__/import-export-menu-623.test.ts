@@ -46,6 +46,13 @@ describe("one Import/Export menu above the schedule (card #623)", () => {
     expect(esc).toContain('removeEventListener("keydown"');
   });
 
+  it("Escape gives keyboard focus back to the Import/Export button (review #3744)", () => {
+    const esc = grid.slice(grid.indexOf("if (!ioMenuOpen) return;"), grid.indexOf("}, [ioMenuOpen]);"));
+    expect(esc).toMatch(/setIoMenuOpen\(false\);\s*ioMenuButtonRef\.current\?\.focus\(\)/);
+    expect(grid).toMatch(/const ioMenuButtonRef = useRef<HTMLButtonElement>\(null\)/);
+    expect(grid).toMatch(/ref=\{ioMenuButtonRef\}\s*onClick=\{\(\) => setIoMenuOpen\(\(o\) => !o\)\}/);
+  });
+
   it("the grid's keys stay quiet while the menu is open (no typing into a cell behind it)", () => {
     const none = { showVersions: false, showAlerts: false, showHelp: false, showExport: false, showMerge: false, showIoMenu: false };
     expect(gridModalOpen(none)).toBe(false);
