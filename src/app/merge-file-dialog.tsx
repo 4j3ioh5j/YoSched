@@ -12,7 +12,7 @@ import { useEscape } from "@/lib/use-escape";
 import { browserExportEnv, startDownloads, type ExportOutcome } from "@/lib/save-export";
 import { bulkPick, placedValue, type ReviewPick } from "@/lib/merge-review";
 import type { DiffRow } from "@/lib/merge-file-diff";
-import { groupUnmatched, listsOnlyText, noColumnText, rememberAliasBodies, rememberCodeBodies, type NoColumn, type OnlyInLists } from "@/lib/merge-dialog-text";
+import { groupUnmatched, listsOnlyText, noColumnText, rememberAliasBodies, rememberCodeBodies, rememberedCodeFor, type NoColumn, type OnlyInLists } from "@/lib/merge-dialog-text";
 
 type Warning = { kind: string; id: string; blocking: boolean; message: string };
 type UnknownCode = { text: string; normalized: string; cells: { sheet: string; row: number; col: number }[] };
@@ -539,10 +539,10 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
               <label key={u.normalized} className="flex items-center gap-2">
                 <span className="w-72 truncate" title={[...new Set(u.cells.map((c) => c.sheet))].join(", ")}>&quot;{u.text}&quot; ({u.cells.length} {u.cells.length === 1 ? "cell" : "cells"})</span>
                 <select className={INPUT} value={codes[u.normalized] ?? ""} onChange={(e) => { const v = e.target.value; invalidate(); setCodes((c) => { const n = { ...c }; if (v === "") delete n[u.normalized]; else n[u.normalized] = v; return n; }); }}>
-                  <option value="">Leave unread</option>
+                  <option value="">{rememberedCodeFor(kept.codeAliases, u.normalized) ? `As remembered (${code(rememberedCodeFor(kept.codeAliases, u.normalized)!)})` : "Leave unread"}</option>
                   {shiftTypes.map((t) => <option key={t.id} value={t.id}>{t.code}</option>)}
                 </select>
-                {kept.mayRemember && codes[u.normalized] && (
+                {kept.mayRemember && codes[u.normalized] && codes[u.normalized] !== rememberedCodeFor(kept.codeAliases, u.normalized) && (
                   <span className="flex items-center gap-1 text-xs text-slate-400">
                     <input type="checkbox" checked={!!rememberCode[u.normalized]} onChange={(e) => { const on = e.target.checked; setRememberCode((m) => ({ ...m, [u.normalized]: on })); }} />
                     Remember &quot;{u.text}&quot; as {code(codes[u.normalized])}

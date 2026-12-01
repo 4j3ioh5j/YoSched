@@ -346,7 +346,9 @@ export function reviewKeyFor(importKey: string, match: MatchResult): string {
   for (const s of match.sheets) line(["sheet", s.name, s.dateCol, s.columns.map((c) => [c.col, c.target])]);
   const sorted = <T,>(m: ReadonlyMap<string, T>) => [...m].sort(([p], [q]) => (p < q ? -1 : p > q ? 1 : 0));
   for (const [k, c] of sorted(match.staffCells ?? new Map())) line(["staff", k, c.value, c.differs ?? null]);
-  for (const [k, c] of sorted(match.dedCells ?? new Map())) line(["ded", k, c.staffIds, c.unknown, c.differs ?? null]);
+  // A blank cell (no information) and one that says nobody ("X") hold the same empty lists, but the
+  // review treats them differently (review #3737).
+  for (const [k, c] of sorted(match.dedCells ?? new Map())) line(["ded", k, c.text.trim() === "" ? "blank" : "said", c.staffIds, c.unknown, c.differs ?? null]);
   return `v2:${h.digest("hex")}`;
 }
 

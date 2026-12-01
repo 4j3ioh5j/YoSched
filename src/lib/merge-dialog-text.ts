@@ -81,3 +81,12 @@ export function rememberCodeBodies(
   }
   return [...out.values()];
 }
+
+/** Review #3737: the shift a text is already remembered for, if any. The dialog's empty choice
+ *  then reads "As remembered", since leaving it unchosen still uses the remembered code. */
+export function rememberedCodeFor(codeAliases: Readonly<Record<string, readonly string[]>> | undefined, normalized: string): string | undefined {
+  const norm = (s: string) => s.normalize("NFC").trim().replace(/\s+/g, " ").toUpperCase();
+  const want = norm(normalized);
+  for (const [id, list] of Object.entries(codeAliases ?? {})) if (list.some((a) => norm(a) === want)) return id;
+  return undefined;
+}

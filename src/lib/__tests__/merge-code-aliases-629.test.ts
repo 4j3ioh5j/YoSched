@@ -2,9 +2,9 @@ import { describe, it, expect } from "vitest";
 import { matchScheduleFile, defaultMatchSettings, type MatchContext } from "../merge-file-match";
 import { parseCodeAliases } from "../merge-layouts";
 import { parseCodes } from "../merge-review";
-import { rememberCodeBodies } from "../merge-dialog-text";
+import { rememberCodeBodies, rememberedCodeFor } from "../merge-dialog-text";
 import type { RawSheet } from "../merge-file-read";
-import { computeReview, type MergeData } from "../merge-review-run";
+import { computeReview, reviewKeyFor, type MergeData } from "../merge-review-run";
 import { MERGE_SETTINGS_DEFAULTS } from "../merge-settings";
 
 // Card #629 slice 2: a shift code the file uses that YoSched doesn't know ("PREOP" for PRE). The
@@ -126,6 +126,17 @@ describe("rememberCodeBodies: one save per shift type", () => {
   });
 });
 
+describe("rememberedCodeFor: what a remembered text already means (review #3737)", () => {
+  it("finds the shift a text is remembered for, however it is written", () => {
+    expect(rememberedCodeFor({ pre: ["Pre-op", "Preop"], or: ["Theatre"] }, "PREOP")).toBe("pre");
+    expect(rememberedCodeFor({ pre: ["Pre  op"] }, "PRE OP")).toBe("pre");
+  });
+  it("is undefined for a text nobody remembered", () => {
+    expect(rememberedCodeFor({ pre: ["Preop"] }, "THEATRE")).toBeUndefined();
+    expect(rememberedCodeFor(undefined, "PREOP")).toBeUndefined();
+  });
+});
+
 // ------------------------------------------------------------------ the review
 
 const pstaff = (id: string, initials: string) => ({ id, initials, employmentTypeId: "et1", isActive: true, ftePercentage: 1, fixedHoursPerPp: null, employmentType: { usesFtePercentage: true, allowsFixedHours: false, defaultFtePercentage: 1 } });
@@ -195,6 +206,12 @@ describe("the review key: anything that changes what the file says changes it (r
     expect(review({ columns: { AA: { kind: "staff", staffId: "b" }, BB: { kind: "staff", staffId: "a" } } }).importKey).not.toBe(base);
     const named = [{ name: "JAN 2027", rows: [["DATE", "AA", "Bo2"], [{ date: "2027-01-04" }, "OR", "OR"]] }] as RawSheet[];
     expect(review({}, snap({ aliases: [{ staffId: "b", alias: "Bo2" }] }), named).importKey).not.toBe(review({}, snap(), named).importKey);
+  });
+  it("tells a blank dedicated cell from one that says nobody (review #3737)", () => {
+    const m = (text: string) => ({ sheets: [], staffCells: new Map(), dedCells: new Map([["icu|2027-01-04", { staffIds: [], unknown: [], text, at: [] }]]) }) as never;
+    expect(reviewKeyFor("k", m(""))).not.toBe(reviewKeyFor("k", m("X")));
+    expect(reviewKeyFor("k", m(" "))).toBe(reviewKeyFor("k", m("")));
+    expect(reviewKeyFor("k", m("X"))).toBe(reviewKeyFor("k", m("x")));
   });
   it("changes when the columns a merge imports change", () => {
     expect(review({ settings: { ...MERGE_SETTINGS_DEFAULTS, importStaffColumns: false } }).importKey).not.toBe(base);
