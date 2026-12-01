@@ -333,6 +333,19 @@ describe("/api/settings/file-merge/aliases", () => {
     }
     expect(db.t.merge_staff_aliases.map((a) => a.alias)).toEqual(["Dr Dunn"]);
   });
+  it("a column header of the file is refused: a list or count label, a dedicated code, the date header (card #628)", async () => {
+    db.t.print_aggregate_columns = [{ id: "ag1", label: "OTHER" }];
+    db.t.count_columns = [{ id: "cc1", label: "" }];
+    db.t.shift_types = [{ id: "icu", code: "ICU", dedicatedColumn: true }, { id: "or", code: "OR", dedicatedColumn: false }];
+    db.t.merge_staff_aliases = [];
+    for (const bad of ["other", "#", "Icu", "date"]) {
+      const r = await aliasesRoute.PUT(req({ staffId: "s1", aliases: [bad], aliasesAtLoad: [] }));
+      expect(r.status, bad).toBe(400);
+      expect((await json(r)).error, bad).toMatch(/is the name of a column in the file/);
+    }
+    expect(db.t.merge_staff_aliases).toHaveLength(0);
+    expect((await aliasesRoute.PUT(req({ staffId: "s1", aliases: ["CWr", "or"], aliasesAtLoad: [] }))).status).toBe(200);
+  });
   it("an empty list clears them; an unknown person is refused", async () => {
     db.t.merge_staff_aliases = [{ id: "a0", staffId: "s1", alias: "Old", normalized: "OLD" }];
     expect((await aliasesRoute.PUT(req({ staffId: "s1", aliases: [], aliasesAtLoad: ["Old"] }))).status).toBe(200);

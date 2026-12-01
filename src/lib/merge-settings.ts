@@ -60,6 +60,8 @@ export type MergeSettings = {
   /** Card #631: the dedicated columns (shift type ids) NOT imported. An exclusion list, so a new
    *  dedicated column is imported until someone unticks it; an id no longer in use narrows nothing. */
   skipDedicatedIds: string[];
+  /** Card #628: the characters, besides spaces, between names in a list cell ("PN:CW"). */
+  nameSeparators: string;
 };
 
 const MB = 1024 * 1024;
@@ -93,6 +95,7 @@ export const MERGE_SETTINGS_DEFAULTS: MergeSettings = {
   extraPermission: null,
   importStaffColumns: true,
   skipDedicatedIds: [],
+  nameSeparators: ",",
 };
 
 /** [min, max] of each whole-number setting. The caps' upper bounds keep the server's memory safe. */
@@ -126,6 +129,7 @@ export const HEADER_LIST_MAX = 20;
 export const PATTERN_MAX = 60;
 export const SKIP_IDS_MAX = 200;
 export const SKIP_ID_LEN_MAX = 64;
+export const NAME_SEPARATORS_MAX = 8;
 const SHEET_MONTH_TOKENS = ["{MON}", "{MONTH}", "{MM}", "{M}"];
 
 const KEYS = Object.keys(MERGE_SETTINGS_DEFAULTS) as (keyof MergeSettings)[];
@@ -184,6 +188,10 @@ function checkField(k: keyof MergeSettings, v: unknown): { ok: true; value: unkn
     case "skipDedicatedIds": {
       if (!Array.isArray(v) || v.length > SKIP_IDS_MAX || !v.every((x) => typeof x === "string" && x.length > 0 && x.length <= SKIP_ID_LEN_MAX)) return bad("Choose the imported columns from the list.");
       return { ok: true, value: [...new Set(v as string[])] };
+    }
+    case "nameSeparators": {
+      if (typeof v !== "string" || [...v].length > NAME_SEPARATORS_MAX || /[\p{L}\p{N}\s]/u.test(v)) return bad(`Use up to ${NAME_SEPARATORS_MAX} punctuation characters between names (no letters, digits or spaces).`);
+      return { ok: true, value: [...new Set([...v])].join("") };
     }
     case "dateFormats": {
       if (!Array.isArray(v) || !v.every(isDateColumnFormat)) return bad("Choose date formats from the list.");
@@ -253,7 +261,22 @@ export function matchSettingsFrom(s: MergeSettings, dateColumnFormat: DateColumn
     dateColumnFormats: s.dateFormats.length ? [...s.dateFormats] : d.dateColumnFormats,
     sheetNamePattern: s.sheetNamePattern ?? d.sheetNamePattern,
     headerSearchRows: s.headerSearchRows,
+    nameSeparators: s.nameSeparators,
   };
+}
+
+/** Card #628: every header the matcher reads as a column of its own, not a person: the dedicated
+ *  columns' codes, the list and count columns' labels (a blank count label is "#"), and the date
+ *  and day headers in effect (the defaults when none are set). */
+export function columnHeadersFrom(
+  s: MergeSettings,
+  cols: { dedicatedCodes: readonly string[]; aggLabels: readonly string[]; countLabels: readonly string[] },
+): string[] {
+  const d = DEFAULT_MATCH;
+  return [
+    ...cols.dedicatedCodes, ...cols.aggLabels, ...cols.countLabels.map((l) => l || "#"),
+    ...(s.dateHeaders.length ? s.dateHeaders : d.dateHeaders), ...(s.dayHeaders.length ? s.dayHeaders : d.dayHeaders),
+  ];
 }
 
 export function readLimitsFrom(s: MergeSettings): ReadLimits {

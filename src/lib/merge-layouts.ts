@@ -116,8 +116,12 @@ export function parseAliases(
   staffId: string,
   aliases: readonly unknown[],
   people: readonly { id: string; initials: string; name: string; aliases: readonly string[] }[],
+  /** Card #628: the file's own column headers (dedicated codes, list and count labels, date and
+   *  day headers). A person's other name equal to one would make that header ambiguous (review #3753). */
+  headers: readonly string[] = [],
 ): Result<string[]> {
   if (!people.some((p) => p.id === staffId)) return bad("That person is no longer on the staff list. Reload and try again.");
+  const columnNames = new Set(headers.map(normalizeHeader));
   if (!Array.isArray(aliases)) return bad("Send a list of names.");
   const taken = new Map<string, string>();
   for (const p of people) {
@@ -133,6 +137,7 @@ export function parseAliases(
     if (t.length > ALIAS_MAX) return bad(`Use at most ${ALIAS_MAX} characters for each other name.`);
     const key = normalizeHeader(t);
     if (seen.has(key)) continue;
+    if (columnNames.has(key)) return bad(`"${t}" is the name of a column in the file. A person's other name must differ from it.`);
     const owner = taken.get(key);
     if (owner) return bad(`"${t}" already matches ${owner}. A header can match only one person.`);
     seen.add(key);

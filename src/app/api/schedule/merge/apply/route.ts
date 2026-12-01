@@ -44,7 +44,7 @@ async function handlePOST(req: NextRequest) {
   if (newFileName && newFileName.length > FILE_NAME_MAX) return bad(`Use at most ${FILE_NAME_MAX} characters for the file's name.`);
 
   const r = await applyMerge({
-    fileName: v.fileName, bytes: v.bytes, range: v.range, fileId: v.fileId, columns: v.columns, dateCols: v.dateCols, codes: v.codes, settings: v.settings,
+    fileName: v.fileName, bytes: v.bytes, range: v.range, fileId: v.fileId, columns: v.columns, dateCols: v.dateCols, codes: v.codes, names: v.names, settings: v.settings,
     picks: v.picks, versions, expect: expectMap, seenWarnings: seen as string[], applyKey, newFileName, importKey,
     user: { id: v.userId, name: v.userName },
   });

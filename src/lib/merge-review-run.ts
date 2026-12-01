@@ -39,6 +39,8 @@ export type ReviewArgs = {
   settings: MergeSettings;
   /** Card #629 slice 2: this upload's reading of texts that are no shift code (text → shift id). */
   codes?: Record<string, string>;
+  /** Card #628: this upload's picks for names in list cells (normalized text → staff id). */
+  names?: Record<string, string>;
   /** Card #629: the person may edit Settings, so the window offers "Remember this name". */
   mayRemember?: boolean;
 };
@@ -200,6 +202,11 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
   if (a.codes && Object.values(a.codes).some((id) => !typeIds.has(id))) {
     return { ok: false, status: 400, error: "A shift chosen for a code no longer exists. Choose it again, then compare again." };
   }
+  // Card #628: a name picked for this upload names someone on the staff list now.
+  const staffIds = new Set(snap.staff.map((s) => s.id));
+  if (a.names && Object.values(a.names).some((id) => !staffIds.has(id))) {
+    return { ok: false, status: 400, error: "A person chosen for a name is no longer on the staff list. Choose again, then compare again." };
+  }
   // Other codes remembered in Settings (a deleted shift type's are never used).
   const codeAliases: Record<string, string[]> = {};
   for (const x of snap.codeAliases ?? []) if (typeIds.has(x.shiftTypeId)) (codeAliases[x.shiftTypeId] ??= []).push(x.alias);
@@ -232,6 +239,7 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
     staff: staffWithAliases(snap.staff, snap.aliases).map((s) => ({ ...s, expected: (s as { isActive?: boolean }).isActive !== false || worksInRange.has(s.id) })),
     shiftTypes: snap.shiftTypes.map((s) => ({ ...s, aliases: codeAliases[s.id] ?? [] })),
     codes: a.codes,
+    names: a.names,
     aggColumns: snap.aggColumns,
     countColumns: snap.countColumns,
     settings: matchSettings,
@@ -308,6 +316,7 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
     // Card #629 slice 2: texts no shift code matched (with each cell), and each shift type's other
     // codes (the "Remember" saves name the list they replace).
     unknownCodes: match.unknownCodes,
+    unknownNames: match.unknownNames,
     codeAliases,
     // Card #627: the count and list columns an unmatched header can be matched to.
     columnChoices: { counts: snap.countColumns.map((c) => ({ id: c.id, label: c.label })), lists: snap.aggColumns.map((c) => ({ id: c.id, label: c.label })) },
@@ -336,7 +345,7 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
 
 /** Cards #631 and #629: one key for what a review imported and how it read the file. It hashes the
  *  import switches and the file as matched (each sheet's columns and the value read from every staff
- *  and dedicated cell), so any change that alters what the file says (a renamed code, another
+ *  dedicated and list cell), so any change that alters what the file says (a renamed code, another
  *  name or code remembered, a layout, the matcher settings, a chosen date column or code) changes
  *  it, without listing every input that could. */
 export function reviewKeyFor(importKey: string, match: MatchResult): string {
@@ -349,6 +358,9 @@ export function reviewKeyFor(importKey: string, match: MatchResult): string {
   // A blank cell (no information) and one that says nobody ("X") hold the same empty lists, but the
   // review treats them differently (review #3737).
   for (const [k, c] of sorted(match.dedCells ?? new Map())) line(["ded", k, c.text.trim() === "" ? "blank" : "said", c.staffIds, c.unknown, c.differs ?? null]);
+  // Card #628: list cells (OTHER) too, so a separator, a picked name or a remembered one that
+  // changes only them still changes the key (review #3753).
+  for (const [k, c] of sorted(match.aggCells ?? new Map())) line(["agg", k, c.text.trim() === "" ? "blank" : "said", c.staffIds, c.unknown, c.differs ?? null]);
   return `v2:${h.digest("hex")}`;
 }
 

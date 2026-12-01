@@ -23,7 +23,7 @@ export const CSV_MIME = "text/csv";
 export type ExportArgs = {
   fileName: string; bytes: Uint8Array; range: { start: string; end: string }; settings: MergeSettings;
   /** The review's own choices, so the original layout is written into the cells the user reviewed. */
-  fileId?: string | null; columns?: Record<string, unknown>; dateCols?: Record<string, number>; codes?: Record<string, string>;
+  fileId?: string | null; columns?: Record<string, unknown>; dateCols?: Record<string, number>; codes?: Record<string, string>; names?: Record<string, string>;
 };
 /** Card #611 slice 6b-2b: for a named file, the cells the downloaded file holds differently from the
  *  upload (recorded by the route as one export, "sent, not confirmed"). */
@@ -53,7 +53,7 @@ export async function runExport(a: ExportArgs, now: Date = new Date()): Promise<
   const limits = { maxSheets: a.settings.maxSheets, maxRows: a.settings.maxRows, maxCells: a.settings.maxCells, maxBytes: a.settings.maxUploadMb * 4 * MB, upload: readLimitsFrom(a.settings) };
 
   const revisions = new Map<string, string | null>((data.baselines ?? []).map((b) => [`${b.staffId}|${b.date.toISOString().slice(0, 10)}`, b.revision ?? null]));
-  const c = computeReview({ fileName: a.fileName, bytes: a.bytes, range: a.range, fileId: a.fileId ?? null, columns: a.columns, dateCols: a.dateCols, codes: a.codes, settings: a.settings }, read.sheets, "", data, { defaults: true });
+  const c = computeReview({ fileName: a.fileName, bytes: a.bytes, range: a.range, fileId: a.fileId ?? null, columns: a.columns, dateCols: a.dateCols, codes: a.codes, names: a.names, settings: a.settings }, read.sheets, "", data, { defaults: true });
   if (!c.ok) return { ok: false, status: c.status, error: c.error };
   if (c.match.datesSeen.length === 0) return { ok: false, status: 400, error: NOTHING_COMPARED };
   const sentFor = (cells: SentCell[]): ExportSent | null => (named && a.fileId ? { fileId: a.fileId, layout: original ? "original" : "yosched", cells } : null);

@@ -194,6 +194,9 @@ export function FileMergePanel({ canEdit, people, dedicated, shifts = [], onStat
         <input type="text" className={`${INPUT} w-64`} disabled={off} value={draft.sheetNamePattern} placeholder="{MON} {YYYY}" onChange={(e) => set("sheetNamePattern", e.target.value)} />
       ), "Blank: the export's own sheet names. Use {MON}, {MONTH}, {MM} or {M} for the month and {YYYY} for the year.")}
       {number("headerSearchRows")}
+      {row("Between names", (
+        <input type="text" className={`${INPUT} w-24`} disabled={off} value={draft.nameSeparators} maxLength={8} placeholder="," aria-label="Characters between names in a list cell" onChange={(e) => set("nameSeparators", e.target.value)} />
+      ), "The characters, besides spaces, that sit between names in a dedicated or list column. Add : to read \"AB:CD\" as AB and CD. Punctuation only, at most 8.")}
 
       <h3 className={H3}>Columns a merge imports</h3>
       <div className="space-y-1 text-sm text-slate-300">

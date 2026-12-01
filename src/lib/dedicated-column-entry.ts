@@ -20,12 +20,22 @@ export type ResolveResult = {
  * unknowns (the caller treats that as "clear this column for the date"). Tokens
  * and matches are de-duplicated so repeated initials don't double-apply.
  */
-export function resolveInitials(raw: string, staff: readonly EntryStaff[]): ResolveResult {
+export type ResolveOptions = {
+  /** Card #628: the characters, besides whitespace, between names. Absent: a comma (the grid's own). */
+  separators?: string;
+  /** Card #628: who a token that is no one's initials is (given the token in upper case), if anyone. */
+  byText?: (upper: string) => EntryStaff | undefined;
+};
+
+export function resolveInitials(raw: string, staff: readonly EntryStaff[], opts: ResolveOptions = {}): ResolveResult {
   const byInitials = new Map<string, EntryStaff>();
   for (const s of staff) byInitials.set(s.initials.trim().toUpperCase(), s);
+  // Each character is escaped, so "]", "^", "-" and "\" separate literally.
+  const extra = [...(opts.separators ?? ",")].map((c) => `\\u{${c.codePointAt(0)!.toString(16)}}`).join("");
+  const splitter = new RegExp(`[\\s${extra}]+`, "u");
 
   const tokens = raw
-    .split(/[\s,]+/)
+    .split(splitter)
     .map((t) => t.trim())
     .filter((t) => t.length > 0);
 
@@ -35,7 +45,7 @@ export function resolveInitials(raw: string, staff: readonly EntryStaff[]): Reso
   const seenUnknown = new Set<string>();
 
   for (const token of tokens) {
-    const match = byInitials.get(token.toUpperCase());
+    const match = byInitials.get(token.toUpperCase()) ?? opts.byText?.(token.toUpperCase());
     if (match) {
       if (!seenResolved.has(match.id)) {
         seenResolved.add(match.id);

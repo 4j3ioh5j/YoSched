@@ -90,3 +90,18 @@ export function rememberedCodeFor(codeAliases: Readonly<Record<string, readonly 
   for (const [id, list] of Object.entries(codeAliases ?? {})) if (list.some((a) => norm(a) === want)) return id;
   return undefined;
 }
+
+/** Card #628: the person a name is already remembered for (staff id), if any. Names compare as
+ *  the matcher compares them (case and spaces ignored). */
+export function rememberedNameFor(staffAliases: Readonly<Record<string, readonly string[]>> | undefined, normalized: string): string | undefined {
+  const norm = (s: string) => s.normalize("NFC").trim().replace(/\s+/g, " ").toUpperCase();
+  for (const [staffId, list] of Object.entries(staffAliases ?? {})) if (list.some((a) => norm(a) === normalized)) return staffId;
+  return undefined;
+}
+
+/** Card #628: whether a name is also one of the file's column headers. Such a name cannot be
+ *  remembered as a person's other name (the server refuses it), so the window does not offer it. */
+export function isFileHeader(sheets: readonly { headers: readonly string[] }[], normalized: string): boolean {
+  const norm = (s: string) => s.normalize("NFC").trim().replace(/\s+/g, " ").toUpperCase();
+  return sheets.some((s) => s.headers.some((h) => norm(h) === normalized));
+}

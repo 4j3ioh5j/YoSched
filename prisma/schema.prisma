@@ -1054,6 +1054,8 @@ model MergeSettings {
   // Card #631: which columns a merge imports.
   importStaffColumns Boolean  @default(true)
   skipDedicatedIds   String[] @default([])
+  // Card #628: the characters, besides spaces, between names in a list cell.
+  nameSeparators     String   @default(",")
   updatedAt        DateTime @updatedAt
 
   @@map("merge_settings")

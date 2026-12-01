@@ -193,6 +193,12 @@ export function parseCodes(v: unknown): Record<string, string> | undefined | nul
   return out;
 }
 
+/** Card #628: this upload's picks for names in list cells (normalized text → staff id), with
+ *  the same bounds as the code picks. */
+export function parseNames(v: unknown): Record<string, string> | undefined | null {
+  return parseCodes(v);
+}
+
 export function parseDateCols(v: unknown, maxSheets: number): Record<string, number> | null {
   if (!v || typeof v !== "object" || Array.isArray(v)) return null;
   const entries = Object.entries(v as Record<string, unknown>);

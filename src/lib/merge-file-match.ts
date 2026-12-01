@@ -28,6 +28,8 @@ export type MatchSettings = {
   /** Tokens: {MON} {MONTH} {YYYY} {MM} {M}. */
   sheetNamePattern: string;
   headerSearchRows: number;
+  /** Card #628: the characters, besides spaces, between names in a list cell. Absent: a comma. */
+  nameSeparators?: string;
 };
 
 export type MatchContext = {
@@ -38,6 +40,9 @@ export type MatchContext = {
   /** Card #629 slice 2: this upload's own reading of a text that is not a shift code
    *  (normalizeHeader text → shift type id). Used before a remembered other name. */
   codes?: Readonly<Record<string, string>>;
+  /** Card #628: this upload's reading of a name in a list cell that is no one's initials
+   *  (normalizeHeader text → staff id). Used before a remembered other name. */
+  names?: Readonly<Record<string, string>>;
   aggColumns: readonly { id: string; label: string }[];
   countColumns: readonly { id: string; label: string }[];
   settings: MatchSettings;
@@ -129,6 +134,9 @@ export type MatchResult = {
   /** Card #629 slice 2: each text in a staff cell that is no shift code, with every cell that
    *  holds it (copies on other sheets included), by its normalized text. */
   unknownCodes: { text: string; normalized: string; cells: CellPos[] }[];
+  /** Card #628: each name in a dedicated or list cell that is no one's, with every cell that
+   *  holds it (copies on other sheets included), by its normalized text. */
+  unknownNames: { text: string; normalized: string; cells: CellPos[] }[];
   flags: MergeFlag[];
 };
 
@@ -149,6 +157,7 @@ export function defaultMatchSettings(dateColumnFormat: DateColumnFormat): MatchS
     dateColumnFormats: [dateColumnFormat],
     sheetNamePattern: "{MON} {YYYY}",
     headerSearchRows: 10,
+    nameSeparators: ",",
   };
 }
 
@@ -480,6 +489,7 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
     staffWithoutColumn: [],
     staffOnlyInLists: [],
     unknownCodes: [],
+    unknownNames: [],
     flags,
   };
   const staffCopies = new Map<string, Copy<StaffCell>>();
@@ -499,6 +509,19 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
   const byAlias = new Map<string, (typeof ctx.shiftTypes)[number]>();
   for (const s of ctx.shiftTypes) for (const a of s.aliases ?? []) byAlias.set(normalizeHeader(a), s);
   const unknownCodes = new Map<string, { text: string; normalized: string; cells: CellPos[] }>();
+  // Card #628: a name that is no one's initials: this upload's pick, then a remembered other name.
+  const entryById = new Map(entryStaff.map((s) => [s.id, s]));
+  const staffByAlias = new Map<string, (typeof entryStaff)[number]>();
+  for (const s of ctx.staff) for (const a of s.aliases) staffByAlias.set(normalizeHeader(a), entryById.get(s.id)!);
+  const nameOpts = {
+    separators: ctx.settings.nameSeparators,
+    byText: (upper: string) => {
+      const norm = normalizeHeader(upper);
+      const picked = ctx.names?.[norm];
+      return (picked !== undefined ? entryById.get(picked) : undefined) ?? staffByAlias.get(norm);
+    },
+  };
+  const unknownNames = new Map<string, { text: string; normalized: string; cells: CellPos[] }>();
   const staffName = (id: string) => ctx.staff.find((s) => s.id === id)?.initials ?? id;
 
   const found = findHeaders(sheets, ctx.settings);
@@ -674,9 +697,13 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
             flags.push({ code: "repeated-date-differs", date: iso, staffId: t.staffId, sheet: sheet.name, ...at, message: `${iso} for ${staffName(t.staffId)} differs between sheets; it was not merged.` }),
           );
         } else if (t.kind === "ded" || t.kind === "agg") {
-          const res = resolveInitials(text, entryStaff);
+          const res = resolveInitials(text, entryStaff, nameOpts);
           const nobody = res.resolved.length === 0 && isNobodyText(text, ctx.shiftTypes, entryInitials);
           if (nobody) res.unknown = [];
+          for (const u of res.unknown) {
+            const norm = normalizeHeader(u);
+            (unknownNames.get(norm) ?? unknownNames.set(norm, { text: u, normalized: norm, cells: [] }).get(norm)!).cells.push(where);
+          }
           const staffIds = res.resolved.map((s) => s.id);
           for (const id of staffIds) (named.get(id) ?? named.set(id, new Set()).get(id)!).add(c.col);
           if (res.unknown.length > 0) flags.push({ code: "unknown-initials", sheet: sheet.name, ...at, date: iso, message: `${res.unknown.join(", ")} in ${at.cell} on "${sheet.name}" ${res.unknown.length === 1 ? "is" : "are"} no one's initials.` });
@@ -719,6 +746,7 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
 
   out.datesSeen = [...seen].sort();
   out.unknownCodes = [...unknownCodes.values()].sort((p, q) => p.normalized.localeCompare(q.normalized));
+  out.unknownNames = [...unknownNames.values()].sort((p, q) => p.normalized.localeCompare(q.normalized));
 
   // Missing dates and months.
   const rangeDates: string[] = [];

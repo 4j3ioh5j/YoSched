@@ -8,7 +8,7 @@ import { getSession } from "./auth-guard";
 import { prisma } from "./prisma";
 import { readCapped } from "@/app/api/backup/http";
 import { mayMerge, mergeSettingsFromRow, type MergeSettings } from "./merge-settings";
-import { parseCodes, parseDateCols, parsePicks, type ReviewPick } from "./merge-review";
+import { parseCodes, parseDateCols, parseNames, parsePicks, type ReviewPick } from "./merge-review";
 
 const MB = 1024 * 1024;
 /** Room for the form's other fields (range, mapping, date columns, picks, versions) and its boundaries. */
@@ -49,6 +49,7 @@ export type MergeForm = {
   picks?: Record<string, ReviewPick>;
   /** Card #629 slice 2: this upload's reading of texts that are no shift code. */
   codes?: Record<string, string>;
+  names?: Record<string, string>;
 };
 
 export async function readMergeForm(req: Request): Promise<{ ok: true; value: MergeForm } | { ok: false; response: Response }> {
@@ -99,6 +100,9 @@ export async function readMergeForm(req: Request): Promise<{ ok: true; value: Me
   const codesJson = jsonField(form, "codes", 64 * 1024);
   const codes = codesJson.ok ? parseCodes(codesJson.value) : null;
   if (!codesJson.ok || codes === null) return { ok: false, response: bad("The chosen shift codes could not be read. Choose them again.") };
+  const namesJson = jsonField(form, "names", 64 * 1024);
+  const names = namesJson.ok ? parseNames(namesJson.value) : null;
+  if (!namesJson.ok || names === null) return { ok: false, response: bad("The chosen names could not be read. Choose them again.") };
 
   const user = (s.session as { user?: { name?: string | null; email?: string | null } } | null)?.user;
   return {
@@ -107,7 +111,7 @@ export async function readMergeForm(req: Request): Promise<{ ok: true; value: Me
       form, settings, permissions, userId: s.userId as string, staffId: (s.staffId ?? null) as string | null,
       userName: (user?.name || user?.email || "A user").slice(0, 120),
       fileName, bytes: new Uint8Array(await file.arrayBuffer()), range: { start, end }, fileId,
-      columns: columns.value as Record<string, unknown> | undefined, dateCols, picks, codes,
+      columns: columns.value as Record<string, unknown> | undefined, dateCols, picks, codes, names,
     },
   };
 }

@@ -35,7 +35,7 @@ async function handlePOST(req: NextRequest) {
   const f = await readMergeForm(req);
   if (!f.ok) return f.response;
   const v = f.value;
-  const r = await runExport({ fileName: v.fileName, bytes: v.bytes, range: v.range, settings: v.settings, fileId: v.fileId, columns: v.columns, dateCols: v.dateCols, codes: v.codes });
+  const r = await runExport({ fileName: v.fileName, bytes: v.bytes, range: v.range, settings: v.settings, fileId: v.fileId, columns: v.columns, dateCols: v.dateCols, codes: v.codes, names: v.names });
   if (!r.ok) return bad(r.error, r.status);
   const recorded = r.sent ? await recordExport(r.sent, v.range, r.name, v.settings.fileDays) : null;
   return new Response(r.bytes as unknown as BodyInit, {
