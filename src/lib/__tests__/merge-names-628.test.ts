@@ -169,6 +169,14 @@ describe("other names never equal a column header (review #3753)", () => {
     expect(parseAliases("cw", ["#"], people, h).ok).toBe(false);
     expect(parseAliases("cw", ["total"], people, h).ok).toBe(false);
   });
+  it("a file with no day column reserves no day header, so 'Day' may be a person's other name (review #3759)", () => {
+    const none = columnHeadersFrom({ ...MERGE_SETTINGS_DEFAULTS, dayColumn: "none" }, { dedicatedCodes: [], aggLabels: [], countLabels: [] });
+    expect(none).toContain("DATE");
+    expect(none).not.toContain("DAY");
+    expect(parseAliases("cw", ["Day"], people, none)).toEqual({ ok: true, value: ["Day"] });
+    const named = columnHeadersFrom({ ...MERGE_SETTINGS_DEFAULTS, dayColumn: "none", dayHeaders: ["Dia"] }, { dedicatedCodes: [], aggLabels: [], countLabels: [] });
+    expect(named).not.toContain("Dia");
+  });
   it("takes a name like CWr", () => {
     expect(parseAliases("cw", ["CWr"], people, headers)).toEqual({ ok: true, value: ["CWr"] });
   });

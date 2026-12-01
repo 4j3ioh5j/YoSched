@@ -267,7 +267,7 @@ export function matchSettingsFrom(s: MergeSettings, dateColumnFormat: DateColumn
 
 /** Card #628: every header the matcher reads as a column of its own, not a person: the dedicated
  *  columns' codes, the list and count columns' labels (a blank count label is "#"), and the date
- *  and day headers in effect (the defaults when none are set). */
+ *  and day headers in effect (the defaults when none are set; no day headers without a day column). */
 export function columnHeadersFrom(
   s: MergeSettings,
   cols: { dedicatedCodes: readonly string[]; aggLabels: readonly string[]; countLabels: readonly string[] },
@@ -275,7 +275,9 @@ export function columnHeadersFrom(
   const d = DEFAULT_MATCH;
   return [
     ...cols.dedicatedCodes, ...cols.aggLabels, ...cols.countLabels.map((l) => l || "#"),
-    ...(s.dateHeaders.length ? s.dateHeaders : d.dateHeaders), ...(s.dayHeaders.length ? s.dayHeaders : d.dayHeaders),
+    ...(s.dateHeaders.length ? s.dateHeaders : d.dateHeaders),
+    // No day column: the matcher reads no day header, so none is reserved (review #3759).
+    ...(s.dayColumn === "none" ? [] : s.dayHeaders.length ? s.dayHeaders : d.dayHeaders),
   ];
 }
 
