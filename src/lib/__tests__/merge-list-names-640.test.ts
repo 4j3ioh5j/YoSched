@@ -118,7 +118,8 @@ describe("the screens (source pins)", () => {
     expect(s).toMatch(/Ask about names YoSched can&apos;t read in list columns/);
   });
   it("the window keeps a picked name only while the server still asks about it", () => {
-    expect(src("app/merge-file-dialog.tsx")).toMatch(/rv\.pickedNames === undefined \|\| rv\.pickedNames\.includes\(u\.normalized\)/);
+    expect(src("lib/merge-dialog-text.ts")).toMatch(/rv\.pickedNames === undefined \|\| rv\.pickedNames\.includes\(u\.normalized\)/);
+    expect(src("app/merge-file-dialog.tsx")).toMatch(/keepPickedNames\(/);
   });
   it("the migration adds the column, off", () => {
     expect(src("../prisma/migrations/20261221000000_merge_ask_list_names_640/migration.sql")).toMatch(/ADD COLUMN "askListNames" BOOLEAN NOT NULL DEFAULT false/);

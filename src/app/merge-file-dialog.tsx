@@ -12,7 +12,7 @@ import { useEscape } from "@/lib/use-escape";
 import { browserExportEnv, startDownloads, type ExportOutcome } from "@/lib/save-export";
 import { bulkPick, placedValue, type ReviewPick } from "@/lib/merge-review";
 import type { DiffRow } from "@/lib/merge-file-diff";
-import { groupUnmatched, isFileHeader, listsOnlyText, noColumnText, rememberAliasBodies, rememberCodeBodies, rememberedCodeFor, rememberedNameFor, type NoColumn, type OnlyInLists } from "@/lib/merge-dialog-text";
+import { groupUnmatched, isFileHeader, keepPickedNames, listsOnlyText, noColumnText, rememberAliasBodies, rememberCodeBodies, rememberedCodeFor, rememberedNameFor, type NoColumn, type OnlyInLists } from "@/lib/merge-dialog-text";
 
 type Warning = { kind: string; id: string; blocking: boolean; message: string };
 type UnknownCode = { text: string; normalized: string; cells: { sheet: string; row: number; col: number }[] };
@@ -83,7 +83,7 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
   const [review, setReview] = useState<Review | null>(null);
   // Card #629 (review #3703): the column picker outlives a cleared review, so choosing a column
   // never hides the picker or its "Remember" boxes. It is reset with the file.
-  const [kept, setKept] = useState<Pick<Review, "unmatched" | "columnChoices" | "staffAliases" | "mayRemember" | "headers" | "unknownCodes" | "codeAliases" | "unknownNames"> | null>(null);
+  const [kept, setKept] = useState<Pick<Review, "unmatched" | "columnChoices" | "staffAliases" | "mayRemember" | "headers" | "unknownCodes" | "codeAliases" | "unknownNames"> & { hiddenNames?: UnknownCode[] } | null>(null);
   // Card #629 slice 2: this upload's reading of codes YoSched could not read (normalized text →
   // shift type id), and which of them to remember in Settings. Reset with the file.
   const [codes, setCodes] = useState<Record<string, string>>({});
@@ -219,10 +219,10 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
       // can still be changed.
       const stillChosen = (kept?.unknownCodes ?? []).filter((u) => codes[u.normalized] && !(rv.unknownCodes ?? []).some((x) => x.normalized === u.normalized));
       const unknownCodes = [...(rv.unknownCodes ?? []), ...stillChosen].sort((p, q) => p.normalized.localeCompare(q.normalized));
-      // Card #640: only while the server still asks about it (a list column may no longer be asked).
-      const namesStill = (kept?.unknownNames ?? []).filter((u) => names[u.normalized] && (rv.pickedNames === undefined || rv.pickedNames.includes(u.normalized)) && !(rv.unknownNames ?? []).some((x) => x.normalized === u.normalized));
-      const unknownNames = [...(rv.unknownNames ?? []), ...namesStill].sort((p, q) => p.normalized.localeCompare(q.normalized));
-      setKept({ unmatched: rv.unmatched, columnChoices: rv.columnChoices, staffAliases: rv.staffAliases, mayRemember: rv.mayRemember, headers: rv.headers, unknownCodes, codeAliases: rv.codeAliases, unknownNames });
+      // Card #640/#641: a picked name stays listed while the server still asks about it; otherwise
+      // it is set aside (the pick still applies) and comes back when the server asks again.
+      const shownNames = keepPickedNames({ shown: kept?.unknownNames ?? [], hidden: kept?.hiddenNames ?? [] }, names, rv);
+      setKept({ unmatched: rv.unmatched, columnChoices: rv.columnChoices, staffAliases: rv.staffAliases, mayRemember: rv.mayRemember, headers: rv.headers, unknownCodes, codeAliases: rv.codeAliases, unknownNames: shownNames.shown, hiddenNames: shownNames.hidden });
       setPicks(next);
       setCheckedPicks(JSON.stringify(next));
       applyKey.current = crypto.randomUUID();

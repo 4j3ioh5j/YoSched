@@ -105,3 +105,27 @@ export function isFileHeader(sheets: readonly { headers: readonly string[] }[], 
   const norm = (s: string) => s.normalize("NFC").trim().replace(/\s+/g, " ").toUpperCase();
   return sheets.some((s) => s.headers.some((h) => norm(h) === normalized));
 }
+
+/** Card #641: which name rows the window shows after a review. A row the server asks about is
+ *  shown. A row picked in this upload but no longer asked about stays shown while the server
+ *  still reads it through the pick (an older server omits pickedNames: always); otherwise it is
+ *  set aside, so it comes back when the server asks about it again (a list-column setting turned
+ *  off and on). An unpicked row not asked about is dropped. */
+export function keepPickedNames<T extends { normalized: string }>(
+  prev: { shown: readonly T[]; hidden: readonly T[] },
+  names: Readonly<Record<string, string>>,
+  rv: { unknownNames?: readonly T[]; pickedNames?: readonly string[] },
+): { shown: T[]; hidden: T[] } {
+  const asked = rv.unknownNames ?? [];
+  const seen = new Set(asked.map((u) => u.normalized));
+  const shown: T[] = [...asked];
+  const hidden: T[] = [];
+  for (const u of [...prev.shown, ...prev.hidden]) {
+    if (seen.has(u.normalized) || !names[u.normalized]) continue;
+    seen.add(u.normalized);
+    if (rv.pickedNames === undefined || rv.pickedNames.includes(u.normalized)) shown.push(u);
+    else hidden.push(u);
+  }
+  shown.sort((p, q) => p.normalized.localeCompare(q.normalized));
+  return { shown, hidden };
+}
