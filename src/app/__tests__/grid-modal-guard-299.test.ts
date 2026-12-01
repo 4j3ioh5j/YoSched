@@ -10,14 +10,14 @@ import { gridModalOpen } from "@/lib/grid-modal-guard";
 describe("grid modal guard (card #299)", () => {
   it("any open modal suppresses the grid's keys", () => {
     // Card #611: the Merge with a file dialog is one of them.
-    const none = { showVersions: false, showAlerts: false, showHelp: false, showExport: false, showMerge: false };
+    const none = { showVersions: false, showAlerts: false, showHelp: false, showExport: false, showMerge: false, showIoMenu: false };
     expect(gridModalOpen(none)).toBe(false);
     for (const k of Object.keys(none)) expect(gridModalOpen({ ...none, [k]: true }), k).toBe(true);
   });
 
   it("the keydown, copy and paste handlers return early while a modal is open", () => {
     const grid = readFileSync(join(__dirname, "../schedule-grid.tsx"), "utf8");
-    expect(grid).toMatch(/const modalOpen = gridModalOpen\(\{ showVersions, showAlerts, showHelp, showExport, showMerge \}\)/);
+    expect(grid).toMatch(/const modalOpen = gridModalOpen\(\{ showVersions, showAlerts, showHelp, showExport, showMerge, showIoMenu: ioMenuOpen \}\)/);
     for (const [start, end] of [["function onKeyDown(", 'document.addEventListener("keydown", onKeyDown)'], ["function onCopy(", 'document.addEventListener("copy", onCopy)'], ["async function onPaste(", 'document.addEventListener("paste", onPaste)']]) {
       const i = grid.indexOf(start);
       expect(i, start).toBeGreaterThan(-1);

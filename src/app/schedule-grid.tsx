@@ -605,6 +605,14 @@ export function ScheduleGrid({
     return saved === "approved" || saved === "pending" || saved === "denied" ? saved : "all";
   });
   const [requestMenuOpen, setRequestMenuOpen] = useState(false);
+  // Card #623: Print, Export year and Merge with a file sit under one Import/Export menu.
+  const [ioMenuOpen, setIoMenuOpen] = useState(false);
+  useEffect(() => {
+    if (!ioMenuOpen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); setIoMenuOpen(false); } };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [ioMenuOpen]);
   // Picking a filter mode implies "show requests" — turn the overlay on so the
   // choice is visible immediately, and persist both.
   const chooseRequestFilter = useCallback((f: RequestFilter) => {
@@ -1005,7 +1013,7 @@ export function ScheduleGrid({
   // Card #611: the Merge with a file dialog.
   const [showMerge, setShowMerge] = useState(false);
   // Card #299: any modal over the grid suppresses its keyboard and clipboard handlers.
-  const modalOpen = gridModalOpen({ showVersions, showAlerts, showHelp, showExport, showMerge });
+  const modalOpen = gridModalOpen({ showVersions, showAlerts, showHelp, showExport, showMerge, showIoMenu: ioMenuOpen });
   // Transient highlight on the day-row a user jumps to from the Alerts modal.
   const [flashDate, setFlashDate] = useState<string | null>(null);
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -4530,29 +4538,50 @@ export function ScheduleGrid({
             </span>
           )}
         </button>
-        <button
-          onClick={() => void printMonth()}
-          className="px-3 py-1 text-sm bg-slate-700 hover:bg-slate-600 rounded transition-colors text-slate-300"
-          title="Print this month"
-        >
-          Print
-        </button>
-        <button
-          onClick={() => setShowExport(true)}
-          disabled={liveMode}
-          className="px-3 py-1 text-sm bg-slate-700 hover:bg-slate-600 disabled:opacity-50 rounded transition-colors text-slate-300"
-          title={liveMode ? "Exit Live to export the saved schedule" : "Save a whole year as Excel and PDF"}
-        >
-          Export year
-        </button>
-        <button
-          onClick={() => setShowMerge(true)}
-          disabled={liveMode || !canEdit}
-          className="px-3 py-1 text-sm bg-slate-700 hover:bg-slate-600 disabled:opacity-50 rounded transition-colors text-slate-300"
-          title={liveMode ? "Exit Live to merge with a file" : "Compare the schedule with an Excel or CSV file"}
-        >
-          Merge with a file
-        </button>
+        <div className="relative">
+          <button
+            onClick={() => setIoMenuOpen((o) => !o)}
+            className="px-3 py-1 text-sm bg-slate-700 hover:bg-slate-600 rounded transition-colors text-slate-300"
+            title="Print, export or merge with a file"
+            aria-haspopup="menu"
+            aria-expanded={ioMenuOpen}
+          >
+            Import/Export ▾
+          </button>
+          {ioMenuOpen && (
+            <>
+              <div className="fixed inset-0 z-10" onClick={() => setIoMenuOpen(false)} />
+              <div className="absolute left-0 top-full mt-1 z-20 min-w-[180px] rounded border border-slate-600 bg-slate-800 py-1 shadow-lg" role="menu" onClick={() => setIoMenuOpen(false)}>
+                <button
+                  role="menuitem"
+                  onClick={() => void printMonth()}
+                  className="flex w-full items-center px-3 py-1.5 text-left text-sm text-slate-300 hover:bg-slate-700 disabled:opacity-50 disabled:hover:bg-transparent transition-colors"
+                  title="Print this month"
+                >
+                  Print
+                </button>
+                <button
+                  role="menuitem"
+                  onClick={() => setShowExport(true)}
+                  disabled={liveMode}
+                  className="flex w-full items-center px-3 py-1.5 text-left text-sm text-slate-300 hover:bg-slate-700 disabled:opacity-50 disabled:hover:bg-transparent transition-colors"
+                  title={liveMode ? "Exit Live to export the saved schedule" : "Save a whole year as Excel and PDF"}
+                >
+                  Export year
+                </button>
+                <button
+                  role="menuitem"
+                  onClick={() => setShowMerge(true)}
+                  disabled={liveMode || !canEdit}
+                  className="flex w-full items-center px-3 py-1.5 text-left text-sm text-slate-300 hover:bg-slate-700 disabled:opacity-50 disabled:hover:bg-transparent transition-colors"
+                  title={liveMode ? "Exit Live to merge with a file" : "Compare the schedule with an Excel or CSV file"}
+                >
+                  Merge with a file
+                </button>
+              </div>
+            </>
+          )}
+        </div>
         {pastMonth && (
           <button
             onClick={() => { clearColFocus(); setShowAllStaff((v) => !v); }}
