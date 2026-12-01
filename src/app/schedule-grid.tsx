@@ -4644,15 +4644,15 @@ export function ScheduleGrid({
               {liveLoading ? "Loading…" : "Auto-generate"}
             </button>
           )}
-          {/* Card #343: show only the columns the print / PDF / Excel output shows. */}
+          {/* Card #343: show only the columns the print / PDF / Excel output shows (card #647: Expand / Collapse). */}
           <button
             onClick={togglePrintColumnsOnly}
             aria-pressed={printColumnsOnly}
             data-print-hide
-            title={printColumnsOnly ? "Showing only the columns that print (print, PDF, Excel). Click to show every column." : "Show only the columns that print (print, PDF, Excel)"}
+            title={printColumnsOnly ? "Collapsed: only the columns that print (print, PDF, Excel). Click to show every column." : "Collapse to the columns that print (print, PDF, Excel)"}
             className={["px-3 py-1 text-sm rounded transition-colors", printColumnsOnly ? "bg-sky-700 hover:bg-sky-600 text-sky-100" : "bg-slate-700 hover:bg-slate-600 text-slate-400"].join(" ")}
           >
-            Print columns
+            {printColumnsOnly ? "Expand" : "Collapse"}
           </button>
           {/* Alerts — color reflects severity; opens the alerts modal. */}
           {/* Enabled whenever ANY alert exists (even if all are muted), so muted

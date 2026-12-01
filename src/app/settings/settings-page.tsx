@@ -5439,7 +5439,7 @@ function UdColumnWidthSection({
     <CollapsibleSection
       id="ud-column-widths"
       title="Column Widths"
-      description="How wide the Additional Columns and the shift columns print: on the printed schedule, the year PDF and spreadsheet, and the schedule's print columns view. A column is never narrower than its title; when the columns do not fit the page, they narrow together (widest first) and the printout shrinks if it must."
+      description="How wide the Additional Columns and the shift columns print: on the printed schedule, the year PDF and spreadsheet, and the schedule's collapsed view. A column is never narrower than its title; when the columns do not fit the page, they narrow together (widest first) and the printout shrinks if it must."
       status={status}
       error={error}
     >
