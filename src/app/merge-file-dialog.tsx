@@ -45,6 +45,8 @@ type Review = {
   codeAliases?: Record<string, string[]>;
   /** Card #628: names in dedicated or list cells that are no one's (older servers omit it). */
   unknownNames?: UnknownCode[];
+  /** Card #640: picked names the server still asks about (older servers omit it). */
+  pickedNames?: string[];
   countDiffs: { countId: string; date: string; file: number; yosched: number }[];
   exports?: { id: string; exportedAt: string; rangeStart: string; rangeEnd: string; layout: string; fileName: string; cells: number }[];
   live: { staffId: string; date: string; shiftTypeId: string; isLocked: boolean }[];
@@ -217,7 +219,8 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
       // can still be changed.
       const stillChosen = (kept?.unknownCodes ?? []).filter((u) => codes[u.normalized] && !(rv.unknownCodes ?? []).some((x) => x.normalized === u.normalized));
       const unknownCodes = [...(rv.unknownCodes ?? []), ...stillChosen].sort((p, q) => p.normalized.localeCompare(q.normalized));
-      const namesStill = (kept?.unknownNames ?? []).filter((u) => names[u.normalized] && !(rv.unknownNames ?? []).some((x) => x.normalized === u.normalized));
+      // Card #640: only while the server still asks about it (a list column may no longer be asked).
+      const namesStill = (kept?.unknownNames ?? []).filter((u) => names[u.normalized] && (rv.pickedNames === undefined || rv.pickedNames.includes(u.normalized)) && !(rv.unknownNames ?? []).some((x) => x.normalized === u.normalized));
       const unknownNames = [...(rv.unknownNames ?? []), ...namesStill].sort((p, q) => p.normalized.localeCompare(q.normalized));
       setKept({ unmatched: rv.unmatched, columnChoices: rv.columnChoices, staffAliases: rv.staffAliases, mayRemember: rv.mayRemember, headers: rv.headers, unknownCodes, codeAliases: rv.codeAliases, unknownNames });
       setPicks(next);

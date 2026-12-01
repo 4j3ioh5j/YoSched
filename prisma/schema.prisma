@@ -1056,6 +1056,8 @@ model MergeSettings {
   skipDedicatedIds   String[] @default([])
   // Card #628: the characters, besides spaces, between names in a list cell.
   nameSeparators     String   @default(",")
+  // Card #640: whether the review asks about names it can't read in list columns.
+  askListNames       Boolean  @default(false)
   updatedAt        DateTime @updatedAt
 
   @@map("merge_settings")

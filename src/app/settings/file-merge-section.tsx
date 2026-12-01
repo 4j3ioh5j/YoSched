@@ -213,6 +213,11 @@ export function FileMergePanel({ canEdit, people, dedicated, shifts = [], onStat
         ))}
         <p className="text-xs text-slate-500">A column not ticked is still compared and shown, but never merged, and a merged file in your own layout leaves it as it is. List columns and count columns are never imported.</p>
         {!draft.importStaffColumns && dedicated.every((d) => draft.skipDedicatedIds.includes(d.id)) && <p className="text-xs text-amber-300">Nothing will be imported.</p>}
+        <label className="flex items-center gap-2 pt-2">
+          <input type="checkbox" className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" disabled={off} checked={draft.askListNames} onChange={(e) => set("askListNames", e.target.checked)} />
+          Ask about names YoSched can&apos;t read in list columns (such as OTHER)
+        </label>
+        <p className="text-xs text-slate-500">Off: a list column only shows how it differs from YoSched. Dedicated columns always ask, since they can be imported.</p>
       </div>
 
       <h3 className={H3}>The merged file</h3>

@@ -32,7 +32,8 @@ const ctx = (over: Partial<MatchContext> = {}): MatchContext => ({
   range: { start: "2027-01-01", end: "2027-01-31" },
   ...over,
 });
-const withSeps = (seps: string) => ({ ...defaultMatchSettings("MM-DD" as never), nameSeparators: seps });
+// Card #640: list columns are asked about only with the setting on; these tests ask.
+const withSeps = (seps: string) => ({ ...defaultMatchSettings("MM-DD" as never), nameSeparators: seps, askListNames: true });
 const d = (iso: string) => ({ date: iso });
 const sheet = (name: string, rows: [string, string, string][]): RawSheet => ({ name, rows: [["DATE", "ICU", "OTHER"], ...rows.map(([iso, a, b]) => [d(iso), a, b])] as RawSheet["rows"] });
 const FILE = [sheet("JAN 2027", [["2027-01-04", "NH", "PN:CWr"], ["2027-01-05", "", "NH:CWr"]])];
@@ -126,7 +127,7 @@ describe("matchScheduleFile: two names in one list cell", () => {
   });
   it("copies on two sheets that differ still list each unknown name's cells", () => {
     const two = [sheet("JAN 2027", [["2027-01-04", "", "CWr"]]), sheet("JAN 2027 (2)", [["2027-01-04", "", "PN CWr"]])];
-    const m = matchScheduleFile(two, ctx());
+    const m = matchScheduleFile(two, ctx({ settings: withSeps(",") }));
     expect(m.unknownNames).toEqual([
       { text: "CWr", normalized: "CWR", cells: [{ sheet: "JAN 2027", row: 1, col: 2 }, { sheet: "JAN 2027 (2)", row: 1, col: 2 }] },
     ]);
@@ -229,7 +230,7 @@ const snap = (over: { aliases?: { staffId: string; alias: string }[] } = {}) => 
   printAggs: [],
   codeAliases: [],
 }) as unknown as MergeData;
-const SEP = { ...MERGE_SETTINGS_DEFAULTS, nameSeparators: ",:" };
+const SEP = { ...MERGE_SETTINGS_DEFAULTS, nameSeparators: ",:", askListNames: true };
 const args = (over: Record<string, unknown> = {}) => ({ fileName: "MD.xlsx", bytes: new Uint8Array(), range: { start: "2027-01-04", end: "2027-01-05" }, fileId: null, settings: SEP, ...over });
 // Only OTHER changes between these reviews: the ICU column is the same in each.
 const review = (a: Record<string, unknown> = {}, s = snap(), file = FILE) => {

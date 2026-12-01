@@ -108,7 +108,7 @@ describe("mergeSettingsFromRow (reading what is stored)", () => {
 describe("matchSettingsFrom", () => {
   it("the user's headers, formats and sheet pattern replace the export's own", () => {
     const m = matchSettingsFrom(full({ staffMatchKey: "name", dateHeaders: ["Day #"], dayHeaders: ["Wk"], dateFormats: ["M/D"], sheetNamePattern: "{MONTH}", headerSearchRows: 3 }), "MM-DD");
-    expect(m).toEqual({ staffMatchKey: "name", dateHeaders: ["Day #"], dayHeaders: ["Wk"], dateColumnFormats: ["M/D"], sheetNamePattern: "{MONTH}", headerSearchRows: 3, nameSeparators: "," });
+    expect(m).toEqual({ staffMatchKey: "name", dateHeaders: ["Day #"], dayHeaders: ["Wk"], dateColumnFormats: ["M/D"], sheetNamePattern: "{MONTH}", headerSearchRows: 3, nameSeparators: ",", askListNames: false });
   });
   it("no day column → no day headers are looked for", () => {
     expect(matchSettingsFrom(full({ dayColumn: "none", dayHeaders: ["Wk"] }), "MM-DD").dayHeaders).toEqual([]);

@@ -62,6 +62,9 @@ export type MergeSettings = {
   skipDedicatedIds: string[];
   /** Card #628: the characters, besides spaces, between names in a list cell ("PN:CW"). */
   nameSeparators: string;
+  /** Card #640: whether the review asks who a name it can't read in a LIST column is. Off: list
+   *  columns (never merged) only show their differences. Dedicated columns always ask. */
+  askListNames: boolean;
 };
 
 const MB = 1024 * 1024;
@@ -96,6 +99,7 @@ export const MERGE_SETTINGS_DEFAULTS: MergeSettings = {
   importStaffColumns: true,
   skipDedicatedIds: [],
   nameSeparators: ",",
+  askListNames: false,
 };
 
 /** [min, max] of each whole-number setting. The caps' upper bounds keep the server's memory safe. */
@@ -184,6 +188,7 @@ function checkField(k: keyof MergeSettings, v: unknown): { ok: true; value: unkn
       const list = headerList(v);
       return list ? { ok: true, value: list } : bad(`Header names are text, at most ${HEADER_NAME_MAX} characters each and ${HEADER_LIST_MAX} in all.`);
     }
+    case "askListNames": return typeof v === "boolean" ? { ok: true, value: v } : bad("Choose whether to ask about names in list columns.");
     case "importStaffColumns": return typeof v === "boolean" ? { ok: true, value: v } : bad("Choose whether staff columns are imported.");
     case "skipDedicatedIds": {
       if (!Array.isArray(v) || v.length > SKIP_IDS_MAX || !v.every((x) => typeof x === "string" && x.length > 0 && x.length <= SKIP_ID_LEN_MAX)) return bad("Choose the imported columns from the list.");
@@ -262,6 +267,7 @@ export function matchSettingsFrom(s: MergeSettings, dateColumnFormat: DateColumn
     sheetNamePattern: s.sheetNamePattern ?? d.sheetNamePattern,
     headerSearchRows: s.headerSearchRows,
     nameSeparators: s.nameSeparators,
+    askListNames: s.askListNames,
   };
 }
 

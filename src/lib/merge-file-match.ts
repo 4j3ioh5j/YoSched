@@ -30,6 +30,8 @@ export type MatchSettings = {
   headerSearchRows: number;
   /** Card #628: the characters, besides spaces, between names in a list cell. Absent: a comma. */
   nameSeparators?: string;
+  /** Card #640: ask who a name a LIST column holds is (unknownNames, flags). Absent: no. */
+  askListNames?: boolean;
 };
 
 export type MatchContext = {
@@ -137,6 +139,8 @@ export type MatchResult = {
   /** Card #628: each name in a dedicated or list cell that is no one's, with every cell that
    *  holds it (copies on other sheets included), by its normalized text. */
   unknownNames: { text: string; normalized: string; cells: CellPos[] }[];
+  /** Card #640: names read through this upload's pick in cells the review asks about. */
+  pickedNames: string[];
   flags: MergeFlag[];
 };
 
@@ -158,6 +162,7 @@ export function defaultMatchSettings(dateColumnFormat: DateColumnFormat): MatchS
     sheetNamePattern: "{MON} {YYYY}",
     headerSearchRows: 10,
     nameSeparators: ",",
+    askListNames: false,
   };
 }
 
@@ -490,6 +495,7 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
     staffOnlyInLists: [],
     unknownCodes: [],
     unknownNames: [],
+    pickedNames: [],
     flags,
   };
   const staffCopies = new Map<string, Copy<StaffCell>>();
@@ -513,12 +519,18 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
   const entryById = new Map(entryStaff.map((s) => [s.id, s]));
   const staffByAlias = new Map<string, (typeof entryStaff)[number]>();
   for (const s of ctx.staff) for (const a of s.aliases) staffByAlias.set(normalizeHeader(a), entryById.get(s.id)!);
+  // Card #640: whether the cell being read is one the review asks about (dedicated columns
+  // always; list columns only with the setting on), and the picked names read in such cells.
+  let askingNow = false;
+  const pickedNames = new Set<string>();
   const nameOpts = {
     separators: ctx.settings.nameSeparators,
     byText: (upper: string) => {
       const norm = normalizeHeader(upper);
       const picked = ctx.names?.[norm];
-      return (picked !== undefined ? entryById.get(picked) : undefined) ?? staffByAlias.get(norm);
+      const byPick = picked !== undefined ? entryById.get(picked) : undefined;
+      if (byPick && askingNow) pickedNames.add(norm);
+      return byPick ?? staffByAlias.get(norm);
     },
   };
   const unknownNames = new Map<string, { text: string; normalized: string; cells: CellPos[] }>();
@@ -697,16 +709,19 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
             flags.push({ code: "repeated-date-differs", date: iso, staffId: t.staffId, sheet: sheet.name, ...at, message: `${iso} for ${staffName(t.staffId)} differs between sheets; it was not merged.` }),
           );
         } else if (t.kind === "ded" || t.kind === "agg") {
+          askingNow = t.kind === "ded" || ctx.settings.askListNames === true;
           const res = resolveInitials(text, entryStaff, nameOpts);
           const nobody = res.resolved.length === 0 && isNobodyText(text, ctx.shiftTypes, entryInitials);
           if (nobody) res.unknown = [];
-          for (const u of res.unknown) {
+          // Card #640: a list column not asked about keeps its unknowns on the cell (the review
+          // shows them with its differences) but adds no question and no line to look at.
+          if (askingNow) for (const u of res.unknown) {
             const norm = normalizeHeader(u);
             (unknownNames.get(norm) ?? unknownNames.set(norm, { text: u, normalized: norm, cells: [] }).get(norm)!).cells.push(where);
           }
           const staffIds = res.resolved.map((s) => s.id);
           for (const id of staffIds) (named.get(id) ?? named.set(id, new Set()).get(id)!).add(c.col);
-          if (res.unknown.length > 0) flags.push({ code: "unknown-initials", sheet: sheet.name, ...at, date: iso, message: `${res.unknown.join(", ")} in ${at.cell} on "${sheet.name}" ${res.unknown.length === 1 ? "is" : "are"} no one's initials.` });
+          if (askingNow && res.unknown.length > 0) flags.push({ code: "unknown-initials", sheet: sheet.name, ...at, date: iso, message: `${res.unknown.join(", ")} in ${at.cell} on "${sheet.name}" ${res.unknown.length === 1 ? "is" : "are"} no one's initials.` });
           // Blank (no information) and nobody ("X") are different copies (review #3691).
           const canon = text.trim() === "" ? "blank" : nobody ? "nobody" : [...staffIds].sort().join(",") + "|" + res.unknown.map((u) => u.toUpperCase()).sort().join(",");
           const id = t.kind === "ded" ? t.shiftTypeId : t.aggId;
@@ -747,6 +762,7 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
   out.datesSeen = [...seen].sort();
   out.unknownCodes = [...unknownCodes.values()].sort((p, q) => p.normalized.localeCompare(q.normalized));
   out.unknownNames = [...unknownNames.values()].sort((p, q) => p.normalized.localeCompare(q.normalized));
+  out.pickedNames = [...pickedNames].sort();
 
   // Missing dates and months.
   const rangeDates: string[] = [];

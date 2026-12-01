@@ -317,6 +317,8 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
     // codes (the "Remember" saves name the list they replace).
     unknownCodes: match.unknownCodes,
     unknownNames: match.unknownNames,
+    // Card #640: the picked names still asked about (the window keeps only these listed).
+    pickedNames: match.pickedNames,
     codeAliases,
     // Card #627: the count and list columns an unmatched header can be matched to.
     columnChoices: { counts: snap.countColumns.map((c) => ({ id: c.id, label: c.label })), lists: snap.aggColumns.map((c) => ({ id: c.id, label: c.label })) },
