@@ -85,7 +85,7 @@ describe("placeFileChanges", () => {
     ];
     const r = placeFileChanges(input(view([], notes)));
     expect(r.cellNotes.get(`s:${D}`)!.map((n) => n.id)).toEqual(["n1"]);
-    expect(r.cellNotes.get(`s:${D}`)![0].tip).toBe('December.xlsx shows "N?" here (YoSched has D). This column is not imported.');
+    expect(r.cellNotes.get(`s:${D}`)![0].tip).toBe('December.xlsx shows "N?" here (YoSched had D when the file was shown). This column is not imported.');
     const agg = r.places.get(`agg:0:${D}`)!;
     expect(agg.keys).toEqual([]);
     expect(agg.label).toBe("i");
@@ -93,7 +93,7 @@ describe("placeFileChanges", () => {
     expect(r.places.get(`ded:ICU:${D}`)!.tip).toBe('December.xlsx: (blank)\nOnly in YoSched: CD\nThis column is not imported.');
     const row = r.places.get(`row:${D}`)!;
     expect(row.keys).toEqual([]);
-    expect(row.tip).toContain("December.xlsx leaves AB blank (YoSched has N). Nothing changes.");
+    expect(row.tip).toContain("December.xlsx leaves AB blank (YoSched had N when the file was shown). Nothing changes.");
     expect(row.tip).toContain('December.xlsx: "AB"');
   });
 

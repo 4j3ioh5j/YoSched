@@ -655,6 +655,12 @@ export type AutoScheduleInput = {
   // Card #177: soft follow rules — "avoid `avoidShiftId` the day after `sourceShiftId`".
   followAvoids?: { sourceShiftId: string; avoidShiftId: string }[];
   scheduleRequests?: ScheduleRequestData[];
+  // Card #648 slice 6: file values waiting on the schedule (Settings › File merge "prefer"). Read ONLY
+  // as a soft tie-break inside requestBias: never a request, never blocks, freezes or protects a day.
+  // shiftTypeId null = the file says no shift that day. An older engine ignores the field.
+  fileProposals?: { staffId: string; date: string; shiftTypeId: string | null }[];
+  // Card #648 slice 6: lines the input builder adds to the run's warnings.
+  inputNotes?: string[];
   requiredFollowers?: RequiredFollowerRow[];
   // Admin-configured objective factor order (#252, Slice 1). Absent/invalid ⇒ the
   // engine uses DEFAULT_FACTOR_ORDER, so default output is unchanged.
@@ -723,6 +729,8 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
   followRules,
   followAvoids,
   scheduleRequests,
+  fileProposals,
+  inputNotes,
   requiredFollowers,
   factorOrder,
   seed,
@@ -898,8 +906,20 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
   // Soft request bias for placing `st` on `date`: positive = prefer this staff,
   // negative = prefer to spare them. Used only as a tiebreak below hard staffing
   // need, so soft requests advise without overriding fairness/coverage.
+  // Card #648 slice 6: a file value waiting on the schedule ("Prefer the file's value"). Read ONLY
+  // here, as a tie-break at the soft-request tier: it never blocks, freezes or protects a day, and
+  // nothing that reads requestList (reconciliation, the even-staffing move, request counts) sees it.
+  const fileWants = new Map<string, string | null>();
+  for (const f of fileProposals ?? []) fileWants.set(`${f.staffId}:${f.date}`, f.shiftTypeId);
+  function filePrefBias(staffId: string, date: string, st: ScheduleShiftType): number {
+    const k = `${staffId}:${date}`;
+    if (!fileWants.has(k)) return 0;
+    const want = fileWants.get(k);
+    if (want === null) return st.isOffShift || st.isLeave ? 0 : -1;
+    return want === st.id ? 1 : 0;
+  }
   function requestBias(staffId: string, date: string, st: ScheduleShiftType): number {
-    if (requestList.length === 0) return 0;
+    if (requestList.length === 0) return filePrefBias(staffId, date, st);
     const folded = foldFor(staffId, date);
     let bias = 0;
     if (folded.preferredShiftIds.has(st.id)) bias += 1;
@@ -909,7 +929,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     // the NEXT day off via post-call and ranks it ahead of burning leave. Pure
     // tie-break (same ±1 tier) — it never outranks any hard/soft staffing need.
     if (isPostCallSource(st) && prefersOrcAdjacentOff(staffId, nextDate(date))) bias += 1;
-    return bias;
+    return bias + filePrefBias(staffId, date, st);
   }
 
   const overrideMap = new Map<string, ShiftHourOverride>();
@@ -6103,7 +6123,8 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
 
   return {
     suggestions,
-    warnings,
+    // Card #648 slice 6: the input builder's lines (file preferences) come first.
+    warnings: inputNotes?.length ? [...inputNotes, ...warnings] : warnings,
     stats: {
       totalSlotsFilled: suggestions.length,
       byStep,

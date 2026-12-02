@@ -1058,6 +1058,8 @@ model MergeSettings {
   nameSeparators     String   @default(",")
   // Card #640: whether the review asks about names it can't read in list columns.
   askListNames       Boolean  @default(false)
+  // Card #648 slice 6: what a waiting file value does to the auto-scheduler: ignore | prefer.
+  fileProposalMode   String   @default("ignore")
   updatedAt        DateTime @updatedAt
 
   @@map("merge_settings")

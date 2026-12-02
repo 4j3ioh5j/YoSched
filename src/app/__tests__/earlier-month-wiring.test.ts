@@ -12,7 +12,8 @@ describe("earlier-month freeze wiring (card #174)", () => {
     for (const f of ["api/auto-schedule/route.ts", "api/auto-schedule/inputs/route.ts"]) {
       const src = read(f);
       expect(src).toMatch(/const runMonth = isValidDateRange\(startDate, endDate\) \? owningMonthKey\(startDate, endDate\) : undefined;/);
-      expect(src).toContain("buildAutoScheduleInput(startDate, endDate, { runMonth })");
+      // Card #648 slice 6: the call also says whether file preferences apply.
+      expect(src).toMatch(/buildAutoScheduleInput\(startDate, endDate, \{ runMonth[,}]/);
     }
   });
 

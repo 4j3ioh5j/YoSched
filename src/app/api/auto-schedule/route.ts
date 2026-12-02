@@ -29,7 +29,9 @@ async function handlePOST(req: NextRequest) {
 
   // Card #174: a month's run never writes before the month's 1st.
   const runMonth = isValidDateRange(startDate, endDate) ? owningMonthKey(startDate, endDate) : undefined;
-  const input = await buildAutoScheduleInput(startDate, endDate, { runMonth });
+  // Card #648 slice 6: the run follows Settings › File merge for everyone (it returns only the
+  // resulting schedule, never the file values themselves).
+  const input = await buildAutoScheduleInput(startDate, endDate, { runMonth, fileProposals: true });
   // Card #266: how long generating took (the journal line is kept for timing checks).
   const t0 = performance.now();
   const result = autoSchedule(input);

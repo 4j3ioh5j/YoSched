@@ -68,8 +68,8 @@ export function placeFileChanges(i: PlaceInput): FilePlaces {
       const shown = i.shownStaff.has(n.staffId);
       const who = shown ? "" : ` for ${i.initials(n.staffId)}`;
       const tip = n.kind === "blank"
-        ? `${file} leaves ${shown ? "this" : i.initials(n.staffId)} blank (YoSched has ${i.code(str(d.yosched) || null)}). Nothing changes.`
-        : `${file} shows "${str(d.file)}" ${shown ? "here" : who.trim()} (YoSched has ${i.code(str(d.yosched) || null)}). This column is not imported.`;
+        ? `${file} leaves ${shown ? "this" : i.initials(n.staffId)} blank (YoSched had ${i.code(str(d.yosched) || null)} when the file was shown). Nothing changes.`
+        : `${file} shows "${str(d.file)}" ${shown ? "here" : who.trim()} (YoSched had ${i.code(str(d.yosched) || null)} when the file was shown). This column is not imported.`;
       const note = { id: n.id, tip };
       if (shown) {
         const k = `${n.staffId}:${n.date}`;

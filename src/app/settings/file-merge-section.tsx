@@ -229,6 +229,12 @@ export function FileMergePanel({ canEdit, people, dedicated, shifts = [], onStat
 
       <h3 className={H3}>Rules and access</h3>
       {row("A merge that breaks a hard rule", select("hardRuleMode", HARD_RULE_LABELS))}
+      {row("File values on the schedule", (
+        <select className={INPUT} disabled={off} value={draft.fileProposalMode} onChange={(e) => set("fileProposalMode", e.target.value as FileMergeDraft["fileProposalMode"])}>
+          <option value="ignore">Ignore until approved</option>
+          <option value="prefer">Prefer the file&apos;s value</option>
+        </select>
+      ), "Prefer: Auto Schedule leans toward a file value still waiting on the schedule, as it does for a soft request, but never stores it. Days where the files disagree are skipped. Live mode uses them only for people who may merge.")}
       {row("Who may merge", (
         <select className={INPUT} disabled={off} value={draft.extraPermission} onChange={(e) => set("extraPermission", e.target.value)}>
           <option value="">Anyone who can edit the schedule</option>

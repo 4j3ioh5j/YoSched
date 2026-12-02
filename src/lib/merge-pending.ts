@@ -31,14 +31,21 @@ export function parsePendingRange(start: string | null, end: string | null): { o
 
 type Client = Pick<Prisma.TransactionClient, "mergeImport" | "mergePendingCell" | "mergePendingNote" | "assignment">;
 
-export async function loadPending(tx: Client, range: { start: string; end: string }): Promise<PendingView> {
+/** The current upload of each file: open, and its generation is the file's import generation (an
+ *  older upload left open is never current again). Sorted by file name. Card #648 slice 6: the
+ *  auto-scheduler's file preferences read the same set. */
+export async function currentImports(tx: Pick<Prisma.TransactionClient, "mergeImport">) {
   const open = await tx.mergeImport.findMany({
     where: { closedAt: null },
     select: { id: true, fileId: true, generation: true, fileName: true, createdAt: true, userName: true, file: { select: { name: true, importGeneration: true } } },
   });
-  const current = open
+  return open
     .filter((i) => i.generation === i.file.importGeneration)
     .sort((a, b) => a.file.name.localeCompare(b.file.name) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+export async function loadPending(tx: Client, range: { start: string; end: string }): Promise<PendingView> {
+  const current = await currentImports(tx);
   if (current.length === 0) return { imports: [], cells: [], notes: [], truncated: false };
   const ids = current.map((i) => i.id);
   const dates = { gte: asDate(range.start), lte: asDate(range.end) };

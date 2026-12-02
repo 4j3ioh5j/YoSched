@@ -20,6 +20,8 @@ export const MERGE_STAFF_KEYS = ["initials", "name"] as const;
 export const MERGE_DAY_COLUMN = ["auto", "none"] as const;
 export const MERGE_OUTPUT_FORMATS = ["yosched", "original"] as const;
 export const MERGE_HARD_RULE_MODES = ["warn", "block"] as const;
+/** Card #648 slice 6: a waiting file value is ignored until approved, or a soft preference. */
+export const MERGE_FILE_PROPOSAL_MODES = ["ignore", "prefer"] as const;
 /** Permissions a merge may ALSO require. Schedule editing is always required on top of them,
  *  so this can only narrow who may merge, never widen it. */
 export const MERGE_EXTRA_PERMISSIONS = ["schedule:auto", "settings:edit", "data:backup"] as const;
@@ -65,6 +67,9 @@ export type MergeSettings = {
   /** Card #640: whether the review asks who a name it can't read in a LIST column is. Off: list
    *  columns (never merged) only show their differences. Dedicated columns always ask. */
   askListNames: boolean;
+  /** Card #648 slice 6: "prefer" makes each file value waiting on the schedule a soft preference of
+   *  the auto-scheduler (never a request); "ignore" (default) leaves it alone until approved. */
+  fileProposalMode: (typeof MERGE_FILE_PROPOSAL_MODES)[number];
 };
 
 const MB = 1024 * 1024;
@@ -100,6 +105,7 @@ export const MERGE_SETTINGS_DEFAULTS: MergeSettings = {
   skipDedicatedIds: [],
   nameSeparators: ",",
   askListNames: false,
+  fileProposalMode: "ignore",
 };
 
 /** [min, max] of each whole-number setting. The caps' upper bounds keep the server's memory safe. */
@@ -188,6 +194,7 @@ function checkField(k: keyof MergeSettings, v: unknown): { ok: true; value: unkn
       const list = headerList(v);
       return list ? { ok: true, value: list } : bad(`Header names are text, at most ${HEADER_NAME_MAX} characters each and ${HEADER_LIST_MAX} in all.`);
     }
+    case "fileProposalMode": return oneOf(MERGE_FILE_PROPOSAL_MODES, v) ? { ok: true, value: v } : bad("Choose what a file value waiting on the schedule does.");
     case "askListNames": return typeof v === "boolean" ? { ok: true, value: v } : bad("Choose whether to ask about names in list columns.");
     case "importStaffColumns": return typeof v === "boolean" ? { ok: true, value: v } : bad("Choose whether staff columns are imported.");
     case "skipDedicatedIds": {

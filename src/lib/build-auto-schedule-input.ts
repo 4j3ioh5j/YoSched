@@ -21,6 +21,7 @@ import { parseHolidayPolicy, DEFAULT_HOLIDAY_USUAL_WEEKDAY_PCT } from "@/lib/hol
 import { parseLeavePolicy } from "@/lib/leave-policy";
 import { deriveEquityFactorCodes } from "@/lib/equity-factors";
 import { payPeriodsCovering } from "@/lib/shift-balance";
+import { loadFilePreferences } from "@/lib/file-preferences";
 
 /**
  * Assemble the engine input for [startDate, endDate], expanded outward to cover
@@ -86,7 +87,13 @@ export function isPriorRunSpill(
 export async function buildAutoScheduleInput(
   startDate: string,
   endDate: string,
-  opts: { client?: InputReadClient; payPeriods?: readonly PayPeriodLike[]; runMonth?: string } = {},
+  opts: {
+    client?: InputReadClient; payPeriods?: readonly PayPeriodLike[]; runMonth?: string;
+    /** Card #648 slice 6: carry the file values waiting on the schedule as soft preferences, when
+     *  Settings › File merge says "prefer". Only the Auto Schedule run and Live ask (Live only for a
+     *  caller who may merge); approval checks and the merge review never do. */
+    fileProposals?: boolean;
+  } = {},
 ): Promise<AutoScheduleInput> {
   // Every table read goes through `db`; the pay periods come from the caller when it already read
   // them under its own locks (getPayPeriods may regenerate rows in a transaction of its own, so it
@@ -300,6 +307,11 @@ export async function buildAutoScheduleInput(
         },
       })
     : [];
+
+  // Card #648 slice 6: the file values waiting on the schedule, as soft preferences (own field).
+  const filePrefs = opts.fileProposals
+    ? await loadFilePreferences(db, { start: effectiveStart, end: effectiveEnd }, shiftTypes)
+    : {};
 
   return {
     dates,
@@ -543,6 +555,7 @@ export async function buildAutoScheduleInput(
       hoursPolicy: parseHoursPolicy(f.hoursPolicy),
     })),
     ...(opts.runMonth ? { writableFrom: writableFromOf(opts.runMonth) } : {}),
+    ...filePrefs,
     ...(evenOn
       ? {
           balanceRequests: balanceRequestRows.map((r) => ({
