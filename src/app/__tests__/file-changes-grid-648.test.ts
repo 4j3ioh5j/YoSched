@@ -1,0 +1,53 @@
+import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+// Card #648 slice 2: the merge window's "Show on the schedule" and the grid's FL toggle.
+const grid = readFileSync(join(__dirname, "../schedule-grid.tsx"), "utf8");
+const dialog = readFileSync(join(__dirname, "../merge-file-dialog.tsx"), "utf8");
+const body = (src: string, start: string, end: string) => { const i = src.indexOf(start); expect(i).toBeGreaterThan(-1); return src.slice(i, src.indexOf(end, i)); };
+
+describe("the grid's FL toggle", () => {
+  it("is a button beside RQ, remembered per browser, restored after hydration (not in useState's initializer)", () => {
+    expect(grid).toMatch(/>\s*FL\s*</);
+    expect(grid).toContain('"yosched:showFileChanges"');
+    expect(grid).not.toMatch(/useState\([^)]*\n?[^)]*yosched:showFileChanges/);
+    expect(grid.indexOf(">\n            FL")).toBeGreaterThan(grid.indexOf("RQ{showRequests"));
+  });
+  it("reads the pending changes of the shown days only while on, outside Live, for an editor; a stale reply is dropped", () => {
+    const e = body(grid, "// Card #648: the pending file changes", "}, [");
+    expect(e).toMatch(/if \(!showFileChanges \|\| liveMode \|\| !canEdit\)/);
+    expect(e).toContain("/api/schedule/merge/pending?start=");
+    expect(e).toMatch(/return \(\) => \{ live = false; ac\.abort\(\); \};/);
+    expect(e).toMatch(/if \(!live\) return;/);
+  });
+  it("draws no mark in Live mode, and never in print", () => {
+    expect(body(grid, "const fileMarks = useMemo", "]);")).toMatch(/showFileChanges && !liveMode && pendingView/);
+    const mark = body(grid, "data-file-mark", ">");
+    expect(mark).toContain("data-print-hide");
+  });
+  it("looks unlike a request: orange, a dashed ring", () => {
+    expect(grid).toMatch(/fileMark[^\n]*outline: "1px dashed/);
+    expect(body(grid, "data-file-mark", "</span>")).toMatch(/text-orange-/);
+  });
+});
+
+describe("the merge window's Show on the schedule", () => {
+  it("posts the review's form to the stage route with a stage key and the review's import key", () => {
+    const s = body(dialog, "async function stage(", "\n  }\n");
+    expect(s).toContain('fetch("/api/schedule/merge/stage"');
+    expect(s).toMatch(/form\.set\("stageKey", stageKey\.current\)/);
+    expect(s).toMatch(/form\.set\("importKey", review\.importKey\)/);
+    expect(s).toMatch(/form\.set\("newFileName"/);
+    expect(s).toMatch(/onStaged\?\.\(/);
+  });
+  it("one stage key per review, so a retry after a lost reply shows the same changes", () => {
+    expect(body(dialog, "async function post(", "\n  }\n")).toMatch(/stageKey\.current = crypto\.randomUUID\(\);/);
+  });
+  it("needs a named file and a compared review", () => {
+    const btn = dialog.slice(dialog.lastIndexOf("<button", dialog.indexOf("onClick={() => void stage()}")), dialog.indexOf("onClick={() => void stage()}"));
+    expect(btn).toMatch(/!named/);
+    expect(btn).toMatch(/notCompared/);
+    expect(dialog).toContain("Show on the schedule");
+  });
+});

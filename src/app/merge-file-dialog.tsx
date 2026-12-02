@@ -69,8 +69,10 @@ const BTN = "px-3 py-1.5 text-xs rounded disabled:opacity-40";
 const pickId = (p: ReviewPick) => (typeof p === "object" ? `option:${p.option}` : p);
 const pickFrom = (v: string): ReviewPick => (v.startsWith("option:") ? { option: Number(v.slice(7)) } : (v as ReviewPick));
 
-export function MergeFileDialog({ onClose, staff, shiftTypes }: {
+export function MergeFileDialog({ onClose, onStaged, staff, shiftTypes }: {
   onClose: () => void;
+  /** Card #648: the file's differences were stored as changes shown on the schedule. */
+  onStaged?: (r: { pending: number; notes: number; rejectedEarlier: number }) => void;
   staff: readonly Person[];
   shiftTypes: readonly ShiftLite[];
 }) {
@@ -101,6 +103,11 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
   // Card #611 slice 5: Apply. One key per review: Apply sent twice (a retry after a lost reply)
   // gets the same merge, never a second one.
   const applyKey = useRef("");
+  // Card #648: one key per review for "Show on the schedule" too: a retry after a lost reply
+  // returns the same stored changes, never a second upload.
+  const stageKey = useRef("");
+  const [staging, setStaging] = useState(false);
+  const [stageNote, setStageNote] = useState<string | null>(null);
   const [applying, setApplying] = useState(false);
   const [applyNote, setApplyNote] = useState<string | null>(null);
   const [newFileName, setNewFileName] = useState("");
@@ -226,7 +233,9 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
       setPicks(next);
       setCheckedPicks(JSON.stringify(next));
       applyKey.current = crypto.randomUUID();
+      stageKey.current = crypto.randomUUID();
       setApplyNote(null);
+      setStageNote(null);
     } catch (e) {
       if (my === seq.current && mounted.current && !(e instanceof DOMException && e.name === "AbortError")) {
         setError(e instanceof Error ? e.message : "The review failed.");
@@ -325,6 +334,57 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
       }
     } finally {
       if (mounted.current) setApplying(false);
+    }
+  }
+
+  /** Card #648: store the file's differences as changes shown on the schedule (FL); nothing on
+   *  the schedule changes. The server compares the file again; picks are not sent. */
+  async function stage() {
+    if (!review || !file || staging || applying || !named) return;
+    const form = new FormData();
+    form.set("file", file, file.name);
+    form.set("rangeStart", range.start);
+    form.set("rangeEnd", range.end);
+    form.set("fileId", fileId);
+    if (Object.keys(columns).length) form.set("columns", JSON.stringify(columns));
+    if (Object.keys(dateCols).length) form.set("dateCols", JSON.stringify(dateCols));
+    if (Object.keys(codes).length) form.set("codes", JSON.stringify(codes));
+    if (Object.keys(names).length) form.set("names", JSON.stringify(names));
+    form.set("stageKey", stageKey.current);
+    if (review.importKey !== undefined) form.set("importKey", review.importKey);
+    if (fileId === "" && newFileName.trim()) form.set("newFileName", newFileName.trim());
+    setStaging(true);
+    setError(null);
+    setStageNote(null);
+    try {
+      const r = await fetch("/api/schedule/merge/stage", { method: "POST", body: form });
+      const b = await r.json().catch(() => null);
+      if (!mounted.current) return;
+      if (r.ok) {
+        // A file named just now: keep its id, as Apply does.
+        if (b?.fileId && !fileId) {
+          const id = b.fileId as string;
+          const name = newFileName.trim();
+          setFileId(id);
+          setStart((s) => (s && !s.files.some((f) => f.id === id) ? { ...s, files: [...s.files, { id, name }] } : s));
+          setNewFileName("");
+        }
+        const n = Number(b?.pending ?? 0), notes = Number(b?.notes ?? 0), earlier = Number(b?.rejectedEarlier ?? 0);
+        setStageNote([
+          `${n} change${n === 1 ? "" : "s"} shown on the schedule (FL).`,
+          notes > 0 ? `${notes} other difference${notes === 1 ? "" : "s"} shown only.` : "",
+          earlier > 0 ? `${earlier} rejected earlier, not shown again.` : "",
+          "Any earlier changes from this file were replaced.",
+        ].filter(Boolean).join(" "));
+        onStaged?.({ pending: n, notes, rejectedEarlier: earlier });
+        return;
+      }
+      setError(b?.error ?? `The server answered ${r.status}.`);
+      if (r.status === 409) invalidate(); // something changed: compare again
+    } catch {
+      if (mounted.current) setStageNote("YoSched could not tell whether the changes were stored. Show on the schedule again is safe: it never stores them twice.");
+    } finally {
+      if (mounted.current) setStaging(false);
     }
   }
 
@@ -738,7 +798,7 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
             )}
             <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-800">
               <button type="button" className={`${BTN} bg-blue-600 text-white`}
-                disabled={notCompared || applied || applying || busy || hardStale || (plan.changes === 0 && !named) || plan.blocked > 0 || plan.asks > 0}
+                disabled={notCompared || applied || applying || staging || busy || hardStale || (plan.changes === 0 && !named) || plan.blocked > 0 || plan.asks > 0}
                 onClick={() => void apply()}>
                 {applying ? "Applying…" : plan.changes === 0 ? "Record that the file agrees" : `Apply ${plan.changes} change${plan.changes === 1 ? "" : "s"} to YoSched`}
               </button>
@@ -746,6 +806,19 @@ export function MergeFileDialog({ onClose, staff, shiftTypes }: {
                 {notCompared ? "Nothing was compared yet: choose the date column above, then compare again." : plan.asks > 0 ? `${plan.asks} difference${plan.asks === 1 ? " still needs" : "s still need"} a pick.`
                   : plan.blocked > 0 ? `${plan.blocked} pick${plan.blocked === 1 ? " is" : "s are"} blocked; choose YoSched's or skip.`
                   : hardStale ? "Press Check again first." : "A backup version of each month is saved first, and the merge can be undone."}
+              </span>
+            </div>
+            {/* Card #648: the differences go onto the schedule, approved or rejected there like requests. */}
+            <div className="flex flex-wrap items-center gap-3">
+              <button type="button" className={`${BTN} bg-orange-700 text-orange-50`}
+                disabled={notCompared || !named || staging || busy || applying || applied}
+                onClick={() => void stage()}>
+                {staging ? "Storing…" : "Show on the schedule"}
+              </button>
+              <span className="text-xs text-slate-400">
+                {stageNote ?? (named
+                  ? "Shows these differences on the schedule (FL), to approve or reject there later. Nothing changes until then."
+                  : "Give the file a name first: changes shown on the schedule are remembered per file.")}
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-3">

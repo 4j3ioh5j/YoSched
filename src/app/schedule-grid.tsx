@@ -110,6 +110,7 @@ import { useEscape } from "@/lib/use-escape";
 import { gridModalOpen } from "@/lib/grid-modal-guard";
 import { ExportYearDialog } from "./export-year-dialog";
 import { MergeFileDialog } from "./merge-file-dialog";
+import { fileChangeMarks, type FileMark, type PendingView } from "@/lib/file-change-marks";
 import { exportYearChoices } from "@/lib/export-filename";
 import { BASE_PATH } from "@/lib/base-path";
 
@@ -585,6 +586,21 @@ export function ScheduleGrid({
       return next;
     });
   }, []);
+  // Card #648: file changes shown on the schedule ("FL"): a display toggle beside RQ, remembered
+  // per browser; off on the server and the first render, restored before paint.
+  const [showFileChanges, setShowFileChanges] = useState(false);
+  useLayoutEffect(() => {
+    // A one-time restore from storage after hydration (the documented exception to this rule).
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    try { if (localStorage.getItem("yosched:showFileChanges") === "true") setShowFileChanges(true); } catch { /* private mode */ }
+  }, []);
+  const setFileChangesShown = useCallback((on: boolean) => {
+    setShowFileChanges(on);
+    try { localStorage.setItem("yosched:showFileChanges", String(on)); } catch { /* private mode / quota */ }
+  }, []);
+  const [pendingRead, setPendingRead] = useState<{ from: string; to: string; view: PendingView | null } | null>(null);
+  // Bumped when the merge window stores new changes, so the marks are read again.
+  const [fileRefresh, setFileRefresh] = useState(0);
   // Card #343: show on screen only the columns the print / PDF / Excel output shows (one
   // print column model: rule-hidden staff left out, print-only aggregate columns shown).
   // A display choice only, remembered per browser; defaults to off.
@@ -1191,6 +1207,29 @@ export function ScheduleGrid({
     for (const st of shiftTypes) map.set(st.id, st);
     return map;
   }, [shiftTypes]);
+  // Card #648: the pending file changes of the shown days. Read only while FL is on, outside Live,
+  // for someone who may merge; a reply for other days, or after FL was turned off, is dropped.
+  const fileFrom = renderDates[0];
+  const fileTo = renderDates[renderDates.length - 1];
+  useEffect(() => {
+    if (!showFileChanges || liveMode || !canEdit) return; // the marks below ignore an earlier read
+    let live = true;
+    const ac = new AbortController();
+    void (async () => {
+      try {
+        const r = await fetch(`/api/schedule/merge/pending?start=${fileFrom}&end=${fileTo}`, { signal: ac.signal });
+        const b = await r.json().catch(() => null);
+        if (!live) return;
+        setPendingRead({ from: fileFrom, to: fileTo, view: r.ok && b ? (b as PendingView) : null });
+      } catch { if (live) setPendingRead({ from: fileFrom, to: fileTo, view: null }); }
+    })();
+    return () => { live = false; ac.abort(); };
+  }, [showFileChanges, liveMode, canEdit, fileFrom, fileTo, fileRefresh]);
+  // Only a read of exactly the shown days counts (a month change shows nothing until its own read).
+  const pendingView = pendingRead && pendingRead.from === fileFrom && pendingRead.to === fileTo ? pendingRead.view : null;
+  const fileMarks = useMemo(() => (showFileChanges && !liveMode && pendingView
+    ? fileChangeMarks(pendingView, (id) => shiftTypeMap.get(id)?.code ?? "?", (sid, d) => assignmentMap.get(`${sid}:${d}`)?.shiftTypeId ?? null)
+    : new Map<string, FileMark>()), [showFileChanges, liveMode, pendingView, shiftTypeMap, assignmentMap]);
   // Card #468: shift display order, so a cell's combined request codes read in the same order
   // however the requests were entered.
   const shiftRankOf = useMemo(() => {
@@ -4513,6 +4552,19 @@ export function ScheduleGrid({
             </>
           )}
         </div>
+        {/* Card #648: file changes shown on the schedule; orange with a dashed ring, never like a request. */}
+        {canEdit && (
+          <button
+            onClick={() => setFileChangesShown(!showFileChanges)}
+            disabled={liveMode}
+            className={["px-3 py-1 text-sm rounded transition-colors disabled:opacity-40", showFileChanges && !liveMode ? "bg-orange-700 hover:bg-orange-600 text-orange-50 outline outline-1 outline-dashed outline-orange-300 -outline-offset-2" : "bg-slate-700 hover:bg-slate-600 text-slate-400"].join(" ")}
+            title={liveMode ? "Exit Live to see file changes" : pendingView?.truncated
+              ? "Show or hide changes from a merged file. Too many to show at once: only the first ones are shown."
+              : "Show or hide changes from a merged file (Merge with a file → Show on the schedule)"}
+          >
+            FL
+          </button>
+        )}
         {/* Card #173: a visible way to approve every pending request in the selected
             cells — the same action as the + key (requestApproveRef). Same gates as the
             key: edit rights, not Live, a staff-cell selection or active cell. */}
@@ -5052,7 +5104,9 @@ export function ScheduleGrid({
                     // Empty cells get a lightweight "initials on date" tooltip on the <td>.
                     // Populated cells, requests, and the saving state render their own inner
                     // elements that carry their own tooltips, so skip those.
-                    const showEmptyTip = !a && !isSaving && !reqSummary;
+                    // Card #648: a pending file change on this cell (FL); none in Live mode.
+                    const fileMark = fileMarks.get(cellKey);
+                    const showEmptyTip = !a && !isSaving && !reqSummary && !fileMark;
 
                     return (
                       <td
@@ -5080,6 +5134,7 @@ export function ScheduleGrid({
                         style={{
                           ...(isActiveCell ? { backgroundColor: requestMode ? "rgba(124,58,237,0.45)" : "rgba(29,78,216,0.45)" } : null),
                           ...(printBg ? { "--print-bg": printBg } : null),
+                          ...(fileMark && !isSelected && !isActiveCell && !isDragTarget ? { outline: "1px dashed rgb(251 146 60)", outlineOffset: "-2px" } : null),
                           ...(isRejectCell ? { outline: `2px solid ${rejectPopover?.variant === "advisory" ? "#f59e0b" : "#ef4444"}`, outlineOffset: "-1px", zIndex: 4 } : null),
                         } as React.CSSProperties}
                         onMouseDown={(e) => handleCellMouseDown(p.id, date, e)}
@@ -5136,6 +5191,19 @@ export function ScheduleGrid({
                           </div>
                         ) : null}
                         {cw && <WarningDot warnings={cw} setTooltip={setTooltip} />}
+                        {fileMark && (
+                          // Card #648: the file's proposal, bottom-right (requests use the top-left);
+                          // never printed.
+                          <span
+                            data-file-mark={fileMark.kind}
+                            data-print-hide
+                            className={`absolute bottom-0 right-0 px-0.5 text-[8px] font-bold leading-none ${fileMark.kind === "change" ? "text-orange-400" : "text-orange-300 underline decoration-dotted"} ${fileMark.matchesNow ? "opacity-50" : ""}`}
+                            onMouseEnter={(e) => showTip(setTooltip, fileMark.tip, e)}
+                            onMouseLeave={() => setTooltip(null)}
+                          >
+                            {fileMark.kind === "files-disagree" ? "≠" : ""}{fileMark.label}
+                          </span>
+                        )}
                         {reqSummary && a && (
                           // Assigned cell with request(s): bare corner marker (no pill) carries the tooltip.
                           // label is the shift codes when the requests are one kind (card #468), else the count.
@@ -5700,6 +5768,7 @@ export function ScheduleGrid({
       {showMerge && !liveMode && (
         <MergeFileDialog
           onClose={() => setShowMerge(false)}
+          onStaged={() => { setFileChangesShown(true); setFileRefresh((n) => n + 1); }}
           staff={staff}
           shiftTypes={shiftTypes}
         />
