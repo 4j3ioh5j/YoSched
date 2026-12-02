@@ -78,7 +78,7 @@ describe("planFileDecisions", () => {
   it("texts", () => {
     expect(warningText("day-cap|a|2026-12-05|Too many on OR")).toBe("Too many on OR");
     expect(warningText("soft-1")).toBe("soft-1");
-    expect(decidedText({ approved: 2, rejected: 1 }, 1)).toBe("2 file changes approved · 1 file change rejected · 1 needs a choice (hover the mark)");
+    expect(decidedText({ approved: 2, rejected: 1 }, 1)).toBe("2 file changes approved · 1 file change rejected · 1 needs a choice (click the mark)");
     expect(decidedText({}, 0)).toBe("No file change to decide in the selected cells.");
   });
 });

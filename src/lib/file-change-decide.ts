@@ -10,8 +10,11 @@
  */
 import type { FileMark } from "./file-change-marks";
 
-export type FileDecision = { cellId: string; revision: string; action: "approve" | "reject"; version: string | null };
-export type FilePlan = { batches: { importId: string; decisions: FileDecision[] }[]; needChoice: number };
+export type FileDecision = { cellId: string; revision: string; action: "approve" | "reject" | { option: number }; version: string | null };
+export type FileCompetitor = { importId: string; cellId: string; proposalKey: string; revision: string };
+/** One decide request: one upload's decisions, and the choices the panel showed (slice 4). */
+export type FileBatch = { importId: string; decisions: FileDecision[]; conflictAck?: string[]; choiceAck?: boolean; competitors?: FileCompetitor[] };
+export type FilePlan = { batches: FileBatch[]; needChoice: number };
 type Target = { staffId: string; date: string };
 
 /** The most decisions one request carries (the server refuses more). */
@@ -33,7 +36,7 @@ export function fileKeysTarget(on: boolean, marks: ReadonlyMap<string, FileMark>
 }
 
 /** Both sides changed since they last agreed, as the page shows it now (no agreed value: unknown, not a conflict). */
-function conflictNow(x: FileMark["cells"][number], now: string | null): boolean {
+export function conflictNow(x: FileMark["cells"][number], now: string | null): boolean {
   if (!x.baselineKnown || x.proposal.kind === "options") return false;
   const f = x.proposal.kind === "shift" ? x.proposal.id : null;
   return now !== f && now !== x.baseline && f !== x.baseline;
@@ -76,6 +79,6 @@ export function decidedText(r: { approved?: number; rejected?: number; alreadyMa
     n(r.approved, "file change approved", "file changes approved"),
     n(r.rejected, "file change rejected", "file changes rejected"),
     n(r.alreadyMatched, "already matched YoSched", "already matched YoSched"),
-    needChoice ? `${needChoice} need${needChoice === 1 ? "s" : ""} a choice (hover the mark)` : "",
+    needChoice ? `${needChoice} need${needChoice === 1 ? "s" : ""} a choice (click the mark)` : "",
   ].filter(Boolean).join(" · ") || "No file change to decide in the selected cells.";
 }

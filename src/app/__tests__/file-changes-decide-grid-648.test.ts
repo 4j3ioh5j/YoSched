@@ -13,15 +13,14 @@ describe("deciding file changes on the grid", () => {
   it("never in Live, without edit rights, or twice at once; one request per upload with its own key", () => {
     expect(fn).toMatch(/if \(fileDeciding\.current \|\| liveModeRef\.current \|\| !canEdit\) return;/);
     expect(fn).toContain("planFileDecisions(fileMarks, cells, action, (sid, d) => assignmentMap.get(`${sid}:${d}`)?.shiftTypeId ?? null)");
-    expect(fn).toMatch(/for \(const b of plan\.batches\)[\s\S]*const applyKey = crypto\.randomUUID\(\)/);
-    expect(fn).toContain('"/api/schedule/merge/pending/decide"');
+    // Slice 4: the loop (one request per batch, its own key, warnings confirmed once and resent
+    // with the same key) is shared with the panel and tested in file-change-send-648.
+    expect(fn).toMatch(/await sendFileBatches\(plan\.batches, fileSendDeps, /);
+    const deps = body(grid, "const fileSendDeps = useMemo<SendDeps>(", "}), []);");
+    expect(deps).toContain('"/api/schedule/merge/pending/decide"');
+    expect(deps).toContain("key: () => crypto.randomUUID()");
+    expect(deps).toContain("confirm: (text) => window.confirm(text)");
     expect(fn).toMatch(/finally \{\s*fileDeciding\.current = false;/);
-  });
-  it("unseen warnings are confirmed once, then sent back as seen with the SAME key", () => {
-    expect(fn).toMatch(/r\?\.status === 409 && Array\.isArray\(j\?\.unseen\) && attempt === 0/);
-    expect(fn).toContain("window.confirm(");
-    expect(fn).toContain("seenWarnings = j.unseen");
-    expect(fn.indexOf("const applyKey")).toBeLessThan(fn.indexOf("for (let attempt"));
   });
   it("written cells reload the page; otherwise the marks are read again", () => {
     expect(fn).toMatch(/if \(wrote\) \{[\s\S]*window\.location\.reload\(\);/);
@@ -37,8 +36,8 @@ describe("deciding file changes on the grid", () => {
     expect(keys).toContain("const keyCells = targetCells(selection, activeCol, activeRow);");
     expect(grid).toMatch(/useEffect\(\(\) => \{ fileMarksRef\.current = fileMarks; \}, \[fileMarks\]\);/);
   });
-  it("a refusal that needs a choice reads the marks again", () => {
-    expect(fn).toContain("Array.isArray(j?.needChoice)");
+  it("a refusal reads the marks again", () => {
+    expect(fn).toMatch(/if \(wrote\) \{[\s\S]*\}\s*setFileRefresh\(\(n\) => n \+ 1\);/);
   });
   it("the Approve file / Reject file buttons show only with FL on, outside Live, for editors", () => {
     const i = grid.indexOf(">\n              Approve file");

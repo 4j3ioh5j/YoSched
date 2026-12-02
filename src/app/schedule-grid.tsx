@@ -111,7 +111,10 @@ import { gridModalOpen } from "@/lib/grid-modal-guard";
 import { ExportYearDialog } from "./export-year-dialog";
 import { MergeFileDialog } from "./merge-file-dialog";
 import { fileChangeMarks, type FileMark, type PendingView } from "@/lib/file-change-marks";
-import { decidedText, fileKeysTarget, planFileDecisions, targetCells, warningText } from "@/lib/file-change-decide";
+import { decidedText, fileKeysTarget, planFileDecisions, targetCells } from "@/lib/file-change-decide";
+import { sendFileBatches, type SendDeps } from "@/lib/file-change-send";
+import { panelModel, panelOpens, type PanelAction } from "@/lib/file-change-panel";
+import { FileChangePanelDialog } from "./file-change-panel-dialog";
 import { exportYearChoices } from "@/lib/export-filename";
 import { BASE_PATH } from "@/lib/base-path";
 
@@ -1033,8 +1036,6 @@ export function ScheduleGrid({
   const [showHelp, setShowHelp] = useState(false);
   // Card #611: the Merge with a file dialog.
   const [showMerge, setShowMerge] = useState(false);
-  // Card #299: any modal over the grid suppresses its keyboard and clipboard handlers.
-  const modalOpen = gridModalOpen({ showVersions, showAlerts, showHelp, showExport, showMerge, showIoMenu: ioMenuOpen });
   // Transient highlight on the day-row a user jumps to from the Alerts modal.
   const [flashDate, setFlashDate] = useState<string | null>(null);
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1235,6 +1236,27 @@ export function ScheduleGrid({
     : new Map<string, FileMark>()), [showFileChanges, liveMode, pendingView, shiftTypeMap, assignmentMap]);
   const fileMarksRef = useRef(fileMarks);
   useEffect(() => { fileMarksRef.current = fileMarks; }, [fileMarks]);
+  // Card #648 slice 4: the conflict panel of one cell's file changes (a click on its mark). It is
+  // bound to the cell and the days it was opened for, and to its own id, so a late reply never
+  // lands in another cell's panel. It shows only while that cell still has a mark, outside Live,
+  // with FL on; otherwise its state is dropped (and so is a reply still on its way).
+  const [filePanel, setFilePanel] = useState<{ id: number; key: string; from: string; to: string; busy: boolean; message: string | null } | null>(null);
+  const filePanelRef = useRef<typeof filePanel>(null);
+  const filePanelSeq = useRef(0);
+  const setFilePanelState = useCallback((p: typeof filePanel) => { filePanelRef.current = p; setFilePanel(p); }, []);
+  const openFilePanel = useCallback((key: string) => {
+    setFilePanelState({ id: ++filePanelSeq.current, key, from: fileFrom, to: fileTo, busy: false, message: null });
+  }, [fileFrom, fileTo, setFilePanelState]);
+  const filePanelOpen = !!filePanel && filePanel.from === fileFrom && filePanel.to === fileTo && panelOpens({ canEdit, liveMode, showFileChanges }, fileMarks, filePanel.key);
+  useEffect(() => {
+    // Dropping a panel whose cell, days or mode moved on (Live, another month, FL off, mark gone).
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (filePanel && !filePanelOpen) setFilePanelState(null);
+  }, [filePanel, filePanelOpen, setFilePanelState]);
+  useEscape(() => setFilePanelState(null));
+  useEffect(() => () => { filePanelRef.current = null; }, []);
+  // Card #299: any modal over the grid suppresses its keyboard and clipboard handlers.
+  const modalOpen = gridModalOpen({ showVersions, showAlerts, showHelp, showExport, showMerge, showIoMenu: ioMenuOpen, showFilePanel: filePanelOpen });
   // Card #468: shift display order, so a cell's combined request codes read in the same order
   // however the requests were entered.
   const shiftRankOf = useMemo(() => {
@@ -3751,6 +3773,15 @@ export function ScheduleGrid({
   // checks everything again. Unseen rule warnings are confirmed once and sent back as seen. Written
   // cells reload the page (as a merge does); otherwise the marks are read again.
   const fileDeciding = useRef(false);
+  const FILE_WROTE_IN_LIVE = "The file changes were written to the schedule. Leave Live mode and reload the page to see them.";
+  const fileSendDeps = useMemo<SendDeps>(() => ({
+    post: async (body) => {
+      const r = await fetch("/api/schedule/merge/pending/decide", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      return { ok: r.ok, status: r.status, json: await r.json().catch(() => null) };
+    },
+    confirm: (text) => window.confirm(text),
+    key: () => crypto.randomUUID(),
+  }), []);
   const handleFileDecide = useCallback(async (action: "approve" | "reject") => {
     if (fileDeciding.current || liveModeRef.current || !canEdit) return;
     const cells = targetCells(selection, activeCol, activeRow);
@@ -3758,48 +3789,64 @@ export function ScheduleGrid({
     const plan = planFileDecisions(fileMarks, cells, action, (sid, d) => assignmentMap.get(`${sid}:${d}`)?.shiftTypeId ?? null);
     if (plan.batches.length === 0) { if (plan.needChoice) setPasteToast(decidedText({}, plan.needChoice)); return; }
     fileDeciding.current = true;
-    const total = { approved: 0, rejected: 0, alreadyMatched: 0 };
-    let wrote = false;
-    let problem: string | null = null;
+    let r: Awaited<ReturnType<typeof sendFileBatches>>;
     try {
-      batches: for (const b of plan.batches) {
-        const applyKey = crypto.randomUUID();
-        let seenWarnings: string[] = [];
-        for (let attempt = 0; attempt < 2; attempt++) {
-          const r = await fetch("/api/schedule/merge/pending/decide", {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ importId: b.importId, decisions: b.decisions, seenWarnings, applyKey }),
-          }).catch(() => null);
-          const j = r ? await r.json().catch(() => null) : null;
-          if (r?.ok) {
-            total.approved += Number(j?.approved ?? 0); total.rejected += Number(j?.rejected ?? 0); total.alreadyMatched += Number(j?.alreadyMatched ?? 0);
-            if (Number(j?.cells ?? 0) > 0 || j?.replay) wrote = true;
-            continue batches;
-          }
-          if (r?.status === 409 && Array.isArray(j?.unseen) && attempt === 0) {
-            const list = [...new Set((j.unseen as string[]).map(warningText))].join("\n");
-            if (!window.confirm(`Approving these file changes breaks scheduling rules:\n\n${list}\n\nApprove anyway?`)) { problem = "Nothing approved."; break batches; }
-            seenWarnings = j.unseen as string[];
-            continue;
-          }
-          if (r?.status === 409 && Array.isArray(j?.needChoice)) { problem = `${j.needChoice.length} file change${j.needChoice.length === 1 ? " needs" : "s need"} a choice: YoSched and the file both changed there since they last agreed.`; break batches; }
-          problem = typeof j?.error === "string" ? j.error : "The file changes could not be decided. Try again.";
-          break batches;
-        }
-      }
+      r = await sendFileBatches(plan.batches, fileSendDeps, () => printMountedRef.current && !liveModeRef.current);
     } finally {
       fileDeciding.current = false;
     }
+    const { total, wrote, problem } = r;
     if (wrote) {
       if (problem) window.alert(problem);
+      // A reload would drop a Live sandbox opened meanwhile (async-guard-covers-mode-and-unmount).
+      if (liveModeRef.current) { window.alert(FILE_WROTE_IN_LIVE); return; }
       window.location.reload();
       return;
     }
     setFileRefresh((n) => n + 1);
     setPasteToast(problem ?? decidedText(total, plan.needChoice));
-  }, [canEdit, selection, activeCol, activeRow, fileMarks, assignmentMap]);
+  }, [canEdit, selection, activeCol, activeRow, fileMarks, assignmentMap, fileSendDeps]);
   const fileDecideRef = useRef(handleFileDecide);
   useEffect(() => { fileDecideRef.current = handleFileDecide; }, [handleFileDecide]);
+
+  // Card #648 slice 4: the panel's choice, sent like the buttons' decisions. Busy while it is on
+  // its way (one decision at a time, with the keys and buttons too). The reply is dropped if the
+  // grid is gone; written cells reload the page (as a merge does); otherwise the marks are read
+  // again, and the reply is shown only in the panel that asked (closed on success).
+  const fileCodeOf = useCallback((id: string | null) => (id === null ? "blank" : shiftTypeMap.get(id)?.code ?? "?"), [shiftTypeMap]);
+  const fileNameOf = useCallback((importId: string) => {
+    const imp = pendingView?.imports.find((i) => i.id === importId);
+    return imp ? imp.fileLabel || imp.fileName : "The file";
+  }, [pendingView]);
+  const filePanelMark = filePanelOpen && filePanel ? fileMarks.get(filePanel.key) ?? null : null;
+  const filePanelModel = useMemo(() => {
+    if (!filePanel || !filePanelMark) return null;
+    return panelModel(filePanelMark, assignmentMap.get(filePanel.key)?.shiftTypeId ?? null, fileCodeOf, fileNameOf);
+  }, [filePanel, filePanelMark, assignmentMap, fileCodeOf, fileNameOf]);
+  const handleFilePanelAction = useCallback(async (action: PanelAction) => {
+    const p = filePanelRef.current;
+    if (!p || fileDeciding.current || liveModeRef.current) return;
+    fileDeciding.current = true;
+    setFilePanelState({ ...p, busy: true, message: null });
+    let r: Awaited<ReturnType<typeof sendFileBatches>>;
+    try {
+      // Checked before every prompt and send: a closed panel neither asks nor sends more (review #3850).
+      r = await sendFileBatches(action.batches, fileSendDeps, () => printMountedRef.current && !liveModeRef.current && filePanelRef.current?.id === p.id);
+    } finally {
+      fileDeciding.current = false;
+    }
+    if (!printMountedRef.current) return;
+    if (r.wrote) {
+      if (r.problem) window.alert(r.problem);
+      if (liveModeRef.current) { window.alert(FILE_WROTE_IN_LIVE); return; }
+      window.location.reload();
+      return;
+    }
+    if (r.stale || !r.problem) setFileRefresh((n) => n + 1);
+    if (filePanelRef.current?.id !== p.id) return;
+    if (r.problem) setFilePanelState({ ...filePanelRef.current, busy: false, message: r.problem });
+    else { setFilePanelState(null); setPasteToast(decidedText(r.total, 0)); }
+  }, [fileSendDeps, setFilePanelState]);
 
   // Delete an existing request (the × in the picker's request list).
   const handleDeleteRequest = useCallback(async (id: string) => {
@@ -5194,6 +5241,7 @@ export function ScheduleGrid({
                     // elements that carry their own tooltips, so skip those.
                     // Card #648: a pending file change on this cell (FL); none in Live mode.
                     const fileMark = fileMarks.get(cellKey);
+                    const markOpens = !!fileMark && panelOpens({ canEdit, liveMode, showFileChanges }, fileMarks, cellKey);
                     const showEmptyTip = !a && !isSaving && !reqSummary && !fileMark;
 
                     return (
@@ -5285,7 +5333,10 @@ export function ScheduleGrid({
                           <span
                             data-file-mark={fileMark.kind}
                             data-print-hide
-                            className={`absolute bottom-0 right-0 px-0.5 text-[8px] font-bold leading-none ${fileMark.kind === "change" ? "text-orange-400" : "text-orange-300 underline decoration-dotted"} ${fileMark.matchesNow ? "opacity-50" : ""}`}
+                            className={`absolute bottom-0 right-0 px-0.5 text-[8px] font-bold leading-none ${fileMark.kind === "change" ? "text-orange-400" : "text-orange-300 underline decoration-dotted"} ${fileMark.matchesNow ? "opacity-50" : ""} ${markOpens ? "cursor-pointer hover:text-orange-200" : ""}`}
+                            // Slice 4: a click opens the panel and never selects or edits the cell.
+                            onMouseDown={(e) => { if (markOpens) e.stopPropagation(); }}
+                            onClick={(e) => { if (!markOpens) return; e.stopPropagation(); openFilePanel(cellKey); }}
                             onMouseEnter={(e) => showTip(setTooltip, fileMark.tip, e)}
                             onMouseLeave={() => setTooltip(null)}
                           >
@@ -5650,6 +5701,17 @@ export function ScheduleGrid({
         </div>
       )}
 
+      {/* Card #648 slice 4: the conflict panel of one cell's file changes. */}
+      {filePanel && filePanelModel && (
+        <FileChangePanelDialog
+          model={filePanelModel}
+          where={(() => { const [sid, d] = filePanel.key.split(":"); const who = staff.find((x) => x.id === sid); return `${who ? who.initials : "?"} on ${d}`; })()}
+          busy={filePanel.busy}
+          message={filePanel.message}
+          onAction={handleFilePanelAction}
+          onClose={() => setFilePanelState(null)}
+        />
+      )}
       {/* Help modal — keyboard shortcuts, cell color legend, tips. */}
       {showHelp && (
         <div
