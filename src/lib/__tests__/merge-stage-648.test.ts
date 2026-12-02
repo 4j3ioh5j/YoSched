@@ -34,7 +34,7 @@ vi.mock("../prisma", () => {
     mergeImport: {
       findUnique: async (a: { where: { stageKey: string } }) => {
         const i = h.imports.find((x) => x.stageKey === a.where.stageKey);
-        return i ? { id: i.id, fileId: i.fileId, _count: { cells: 2, notes: 1 } } : null;
+        return i ? { id: i.id, fileId: i.fileId, _count: (i._count as { cells: number; notes: number }) ?? { cells: 2, notes: 1 } } : null;
       },
       update: async (a: { where: { id: string }; data: Row }) => { h.log.push(`close:${a.where.id}`); return {}; },
       create: async (a: { data: Row }) => { h.log.push("import"); const i = { id: `imp${h.imports.length + 1}`, ...a.data }; h.imports.push(i); return { id: i.id }; },
@@ -118,13 +118,27 @@ describe("stageMerge", () => {
     expect(h.log).toEqual([]);
   });
 
-  it("an upload that now agrees everywhere still supersedes the open import, and stages nothing new", async () => {
+  it("an upload that now agrees everywhere supersedes the open import, moves the generation on, and is stored closed with its key", async () => {
     h.open = [{ id: "old" }];
     h.rows = [];
     h.rejectedEarlier = 2;
     expect(await stageMerge(args())).toEqual({ ok: true, replay: false, importId: null, fileId: "f1", pending: 0, notes: 0, rejectedEarlier: 2 });
     expect(h.log).toContain("close:old");
-    expect(h.log).not.toContain("generation:f1");
+    expect(h.log).toContain("generation:f1");
+    expect(h.imports[0]).toMatchObject({ stageKey: "s1", generation: 4, closedAt: expect.any(Date) });
+    expect(h.log).not.toContain("cells");
+  });
+  it("review #3822: stage empty, then a newer upload, then a retry of the empty one: the retry replays and supersedes nothing", async () => {
+    h.rows = [];
+    await stageMerge(args({ stageKey: "empty" }));
+    h.rows = [row("a", "2026-12-05")];
+    h.imports.forEach((i) => { i._count = { cells: 0, notes: 0 }; });
+    const newer = await stageMerge(args({ stageKey: "newer" }));
+    expect(newer).toMatchObject({ ok: true, importId: "imp2" });
+    h.log = [];
+    h.open = [{ id: "imp2" }];
+    expect(await stageMerge(args({ stageKey: "empty" }))).toMatchObject({ ok: true, replay: true, importId: null });
+    expect(h.log).toEqual([]);
   });
 
   it("a new file name creates the file identity in the same transaction", async () => {

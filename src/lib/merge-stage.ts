@@ -35,7 +35,9 @@ const asDate = (s: string) => new Date(`${s}T00:00:00Z`);
 
 async function replayOf(client: Pick<typeof prisma, "mergeImport">, stageKey: string): Promise<StageOk | null> {
   const imp = await client.mergeImport.findUnique({ where: { stageKey }, select: { id: true, fileId: true, _count: { select: { cells: true, notes: true } } } });
-  return imp ? { ok: true, replay: true, importId: imp.id, fileId: imp.fileId, pending: imp._count.cells, notes: imp._count.notes, rejectedEarlier: 0 } : null;
+  if (!imp) return null;
+  const empty = imp._count.cells + imp._count.notes === 0;
+  return { ok: true, replay: true, importId: empty ? null : imp.id, fileId: imp.fileId, pending: imp._count.cells, notes: imp._count.notes, rejectedEarlier: 0 };
 }
 
 export async function stageMerge(a: StageArgs): Promise<StageOk | ApplyFail> {
@@ -100,19 +102,22 @@ export async function stageMerge(a: StageArgs): Promise<StageOk | ApplyFail> {
       ];
       // Closed imports go with merge history.
       await tx.mergeImport.deleteMany({ where: { closedAt: { lt: new Date(Date.now() - a.settings.historyDays * 86_400_000) } } });
-      if (cells.length === 0 && notes.length === 0) return { ok: true as const, replay: false, importId: null, fileId, pending: 0, notes: 0, rejectedEarlier };
-
+      // Every upload moves the generation on and keeps its stage key, an empty one too (review
+      // #3822): a retry of it must not supersede a newer upload, and no older import may become
+      // current again. An empty upload is stored already closed.
+      const empty = cells.length === 0 && notes.length === 0;
       const { importGeneration } = await tx.mergeFile.update({ where: { id: fileId }, data: { importGeneration: { increment: 1 }, updatedAt: new Date() }, select: { importGeneration: true } });
       const imp = await tx.mergeImport.create({
         data: {
           fileId, fileName: a.fileName.slice(0, 200), fileHash, importKey: c.importKey, rangeStart: asDate(a.range.start), rangeEnd: asDate(a.range.end),
           userId: a.user.id, userName: a.user.name, generation: importGeneration, stageKey: a.stageKey,
+          closedAt: empty ? new Date() : null,
         },
         select: { id: true },
       });
       if (cells.length) await tx.mergePendingCell.createMany({ data: cells.map((x) => ({ ...x, importId: imp.id })) });
       if (notes.length) await tx.mergePendingNote.createMany({ data: notes.map((x) => ({ ...x, importId: imp.id })) });
-      return { ok: true as const, replay: false, importId: imp.id, fileId, pending: cells.length, notes: notes.length, rejectedEarlier };
+      return { ok: true as const, replay: false, importId: empty ? null : imp.id, fileId, pending: cells.length, notes: notes.length, rejectedEarlier };
     }, DAY_CAP_TX);
   } catch (e) {
     if (e instanceof MergeRefused) return e.fail;
