@@ -33,7 +33,7 @@ export type PrintColumnsInput = {
   printAggregateColumns: readonly AggregateColumn[];
 };
 
-export type PrintAggColumn = { id?: string; label: string; initialsByDate: Record<string, string[]> };
+export type PrintAggColumn = { id?: string; label: string; initialsByDate: Record<string, string[]>; /** Card #648 slice 5: who each day's initials are. */ memberIdsByDate: Record<string, string[]> };
 
 /**
  * The printed schedule's column model:
@@ -80,7 +80,7 @@ export function computePrintColumns(i: PrintColumnsInput): { hiddenIds: Set<stri
     .map((c) => {
       const initialsByDate: Record<string, string[]> = {};
       for (const d of i.dates) initialsByDate[d] = (c.memberIdsByDate[d] ?? []).map((id) => initialsById.get(id) ?? "");
-      return { id: c.id, label: c.label, initialsByDate };
+      return { id: c.id, label: c.label, initialsByDate, memberIdsByDate: c.memberIdsByDate };
     })
     .filter((c) => inMonth.some((d) => (c.initialsByDate[d]?.length ?? 0) > 0));
   return { hiddenIds, aggColumns };

@@ -17,7 +17,7 @@ describe("grid modal guard (card #299)", () => {
 
   it("the keydown, copy and paste handlers return early while a modal is open", () => {
     const grid = readFileSync(join(__dirname, "../schedule-grid.tsx"), "utf8");
-    expect(grid).toMatch(/const modalOpen = gridModalOpen\(\{ showVersions, showAlerts, showHelp, showExport, showMerge, showIoMenu: ioMenuOpen, showFilePanel: filePanelOpen \}\)/);
+    expect(grid).toMatch(/const modalOpen = gridModalOpen\(\{ showVersions, showAlerts, showHelp, showExport, showMerge, showIoMenu: ioMenuOpen, showFilePanel: filePanelOpen \|\| fileGroupOpen \}\)/); // card #648 S5: the group list too
     for (const [start, end] of [["function onKeyDown(", 'document.addEventListener("keydown", onKeyDown)'], ["function onCopy(", 'document.addEventListener("copy", onCopy)'], ["async function onPaste(", 'document.addEventListener("paste", onPaste)']]) {
       const i = grid.indexOf(start);
       expect(i, start).toBeGreaterThan(-1);

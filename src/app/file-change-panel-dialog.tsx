@@ -64,3 +64,39 @@ export function FileChangePanelDialog({ model, where, busy, message, onAction, o
     </div>
   );
 }
+
+type GroupRow = { key: string; who: string; change: string; tip: string };
+
+/**
+ * Card #648 slice 5: one column cell or date row can carry several people's file changes (their
+ * own columns are hidden in the collapsed view). This lists each person's change; Decide opens
+ * that person's conflict panel. The grid closes it like the panel (Escape, Live, a month change,
+ * FL off, no change left there).
+ */
+export function FileChangeGroupDialog({ title, rows, onPick, onClose }: { title: string; rows: GroupRow[]; onPick: (key: string) => void; onClose: () => void }) {
+  return (
+    <div data-print-hide className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={onClose}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        onClick={(e) => e.stopPropagation()}
+        className="bg-slate-800 border border-orange-500/60 rounded-lg shadow-2xl w-[440px] max-h-[85vh] flex flex-col"
+      >
+        <div className="flex items-center gap-2 px-5 py-3 border-b border-slate-700">
+          <h2 className="text-sm font-semibold text-orange-200 flex-1">{title}</h2>
+          <button onClick={onClose} className="text-slate-400 hover:text-white text-xl leading-none px-1" aria-label="Close">×</button>
+        </div>
+        <ul className="px-5 py-3 overflow-y-auto text-sm text-slate-300 space-y-2">
+          {rows.map((r) => (
+            <li key={r.key} className="flex items-center gap-3" title={r.tip}>
+              <span className="font-semibold w-12">{r.who}</span>
+              <span className="flex-1 text-orange-300">{r.change}</span>
+              <button onClick={() => onPick(r.key)} className="px-3 py-1 text-sm rounded bg-orange-700 hover:bg-orange-600 text-orange-50">Decide</button>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}

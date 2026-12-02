@@ -114,7 +114,8 @@ import { fileChangeMarks, type FileMark, type PendingView } from "@/lib/file-cha
 import { decidedText, fileKeysTarget, planFileDecisions, targetCells } from "@/lib/file-change-decide";
 import { sendFileBatches, type SendDeps } from "@/lib/file-change-send";
 import { panelModel, panelOpens, type PanelAction } from "@/lib/file-change-panel";
-import { FileChangePanelDialog } from "./file-change-panel-dialog";
+import { placeFileChanges } from "@/lib/file-change-places";
+import { FileChangePanelDialog, FileChangeGroupDialog } from "./file-change-panel-dialog";
 import { exportYearChoices } from "@/lib/export-filename";
 import { BASE_PATH } from "@/lib/base-path";
 
@@ -1255,8 +1256,6 @@ export function ScheduleGrid({
   }, [filePanel, filePanelOpen, setFilePanelState]);
   useEscape(() => setFilePanelState(null));
   useEffect(() => () => { filePanelRef.current = null; }, []);
-  // Card #299: any modal over the grid suppresses its keyboard and clipboard handlers.
-  const modalOpen = gridModalOpen({ showVersions, showAlerts, showHelp, showExport, showMerge, showIoMenu: ioMenuOpen, showFilePanel: filePanelOpen });
   // Card #468: shift display order, so a cell's combined request codes read in the same order
   // however the requests were entered.
   const shiftRankOf = useMemo(() => {
@@ -1690,6 +1689,40 @@ export function ScheduleGrid({
     () => (printColumnsOnly ? visibleStaff.filter((p) => !printHiddenIds.has(p.id)) : visibleStaff),
     [printColumnsOnly, visibleStaff, printHiddenIds],
   );
+  // Card #648 slice 5: a file change whose person has no column on the page shows on the
+  // dedicated column that carries it, else on their Other column (collapsed view), else on the
+  // date row; notes (what the file shows but does not import) are display-only marks.
+  const filePlaces = useMemo(() => placeFileChanges({
+    marks: fileMarks,
+    notes: showFileChanges && !liveMode && pendingView ? pendingView.notes : [],
+    shownStaff: new Set(gridStaff.map((p) => p.id)),
+    dedCols: dedicatedColumns.map((st) => st.id),
+    aggCols: printColumnsOnly ? printAggColumns : [],
+    initials: (id) => staff.find((p) => p.id === id)?.initials ?? "?",
+    code: (id) => (id ? shiftTypeMap.get(id)?.code ?? "?" : "blank"),
+    fileLabel: (id) => { const imp = pendingView?.imports.find((x) => x.id === id); return imp ? imp.fileLabel || imp.fileName : null; },
+  }), [fileMarks, showFileChanges, liveMode, pendingView, gridStaff, dedicatedColumns, printColumnsOnly, printAggColumns, staff, shiftTypeMap]);
+  // The list of the people whose changes one column cell or date row carries (a click on it).
+  // Bound to the place and the days it was opened for; it shows while a change there still opens.
+  const [fileGroup, setFileGroup] = useState<{ place: string; from: string; to: string } | null>(null);
+  const fileGroupKeys = useMemo(() => {
+    if (!fileGroup || fileGroup.from !== fileFrom || fileGroup.to !== fileTo) return [];
+    return (filePlaces.places.get(fileGroup.place)?.keys ?? []).filter((k) => panelOpens({ canEdit, liveMode, showFileChanges }, fileMarks, k));
+  }, [fileGroup, fileFrom, fileTo, filePlaces, canEdit, liveMode, showFileChanges, fileMarks]);
+  const fileGroupOpen = fileGroupKeys.length > 0;
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (fileGroup && !fileGroupOpen) setFileGroup(null);
+  }, [fileGroup, fileGroupOpen]);
+  useEscape(() => setFileGroup(null));
+  const openFileGroup = useCallback((place: string) => {
+    const keys = (filePlaces.places.get(place)?.keys ?? []).filter((k) => panelOpens({ canEdit, liveMode, showFileChanges }, fileMarks, k));
+    if (keys.length === 1) openFilePanel(keys[0]);
+    else if (keys.length > 1) setFileGroup({ place, from: fileFrom, to: fileTo });
+  }, [filePlaces, canEdit, liveMode, showFileChanges, fileMarks, openFilePanel, fileFrom, fileTo]);
+  // Card #299: any modal over the grid suppresses its keyboard and clipboard handlers (the
+  // file-change list counts as the file panel).
+  const modalOpen = gridModalOpen({ showVersions, showAlerts, showHelp, showExport, showMerge, showIoMenu: ioMenuOpen, showFilePanel: filePanelOpen || fileGroupOpen });
   // Card #345: the last shown staff column draws the divider before the extra columns.
   const lastStaffId = gridStaff.length > 0 ? gridStaff[gridStaff.length - 1].id : null;
   // Card #343: whenever the shown staff change (an edit hides a column in this view, or the
@@ -3825,6 +3858,27 @@ export function ScheduleGrid({
     if (!filePanel || !filePanelMark) return null;
     return panelModel(filePanelMark, assignmentMap.get(filePanel.key)?.shiftTypeId ?? null, fileCodeOf, fileNameOf);
   }, [filePanel, filePanelMark, assignmentMap, fileCodeOf, fileNameOf]);
+  // Card #648 slice 5: the mark of a place (a dedicated or Other column cell, or the date row,
+  // `compact`) carrying hidden people's file changes or notes. A click lists the changes; notes
+  // are display-only. Never printed.
+  const fileSpot = (place: string, compact = false) => {
+    const p = filePlaces.places.get(place);
+    if (!p) return null;
+    const opens = p.keys.some((k) => panelOpens({ canEdit, liveMode, showFileChanges }, fileMarks, k));
+    return (
+      <span
+        data-file-place={place.slice(0, place.indexOf(":"))}
+        data-print-hide
+        className={`absolute bottom-0 right-0 px-0.5 text-[8px] font-bold leading-none whitespace-nowrap ${p.keys.length ? "text-orange-400" : "text-orange-300/80 italic"} ${opens ? "cursor-pointer hover:text-orange-200" : ""}`}
+        onMouseDown={(e) => { if (opens) e.stopPropagation(); }}
+        onClick={(e) => { if (!opens) return; e.stopPropagation(); openFileGroup(place); }}
+        onMouseEnter={(e) => showTip(setTooltip, p.tip, e)}
+        onMouseLeave={() => setTooltip(null)}
+      >
+        {compact && p.keys.length ? `FL ${p.keys.length}` : p.label}
+      </span>
+    );
+  };
   const handleFilePanelAction = useCallback(async (action: PanelAction) => {
     const p = filePanelRef.current;
     if (!p || fileDeciding.current || liveModeRef.current) return;
@@ -5191,6 +5245,7 @@ export function ScheduleGrid({
                           </td>
                           <td data-day-col data-date-block-end className={[base, "pl-1 pr-2", "border-r border-slate-700", ppTop].join(" ")} style={{ ...cellBase, ...hoverStyle(HOVER_OUTLINE_DAY), left: DATE_COL_W }} {...cellProps}>
                             <span className={dayClass}>{formatDayColumn(label.dow, printLayout.dayColumnFormat)}</span>
+                            {fileSpot(`row:${date}`, true)}
                           </td>
                         </>
                       );
@@ -5199,6 +5254,7 @@ export function ScheduleGrid({
                       <td data-date-col data-date-block-end className={[base, "px-2", "left-0 border-r border-slate-700", ppTop].join(" ")} style={{ ...cellBase, ...hoverStyle(HOVER_OUTLINE) }} {...cellProps}>
                         <span className={dayClass}>{label.day}</span>{" "}
                         <span className={dateClass}>{label.date}</span>
+                        {fileSpot(`row:${date}`, true)}
                       </td>
                     );
                   })()}
@@ -5244,6 +5300,7 @@ export function ScheduleGrid({
                     // Card #648: a pending file change on this cell (FL); none in Live mode.
                     const fileMark = fileMarks.get(cellKey);
                     const markOpens = !!fileMark && panelOpens({ canEdit, liveMode, showFileChanges }, fileMarks, cellKey);
+                    const fileNotes = filePlaces.cellNotes.get(cellKey);
                     const showEmptyTip = !a && !isSaving && !reqSummary && !fileMark;
 
                     return (
@@ -5345,6 +5402,18 @@ export function ScheduleGrid({
                             {fileMark.kind === "files-disagree" ? "≠" : ""}{fileMark.label}
                           </span>
                         )}
+                        {fileNotes && (
+                          // Card #648 slice 5: what the file shows here but does not import (display-only).
+                          <span
+                            data-file-note
+                            data-print-hide
+                            className="absolute bottom-0 left-0 px-0.5 text-[8px] italic leading-none text-orange-300/80"
+                            onMouseEnter={(e) => showTip(setTooltip, fileNotes.map((n) => n.tip).join("\n\n"), e)}
+                            onMouseLeave={() => setTooltip(null)}
+                          >
+                            i
+                          </span>
+                        )}
                         {reqSummary && a && (
                           // Assigned cell with request(s): bare corner marker (no pill) carries the tooltip.
                           // label is the shift codes when the requests are one kind (card #468), else the count.
@@ -5371,12 +5440,13 @@ export function ScheduleGrid({
                       data-ud-size={udScreenSizing(printLayout.udWidth, sc.key)}
                       style={udColStyle(sc.key)}
                       className={[
-                        `hidden px-0.5 py-0.5 text-center text-[10px] font-semibold leading-tight break-words ${extraCellLines()}`,
+                        `hidden relative px-0.5 py-0.5 text-center text-[10px] font-semibold leading-tight break-words ${extraCellLines()}`,
                         isNewPP ? "border-t-2 border-t-indigo-500" : "",
                         !ppEven ? "bg-slate-800/20" : "",
                       ].join(" ")}
                     >
                       {(c.initialsByDate[date] ?? []).join(", ")}
+                      {fileSpot(`agg:${ci}:${date}`)}
                     </td>
                   ); }
                     if (sc.kind === "ded") { const st = dedicatedColumns[sc.col.i]; const di = sc.col.i;
@@ -5447,6 +5517,7 @@ export function ScheduleGrid({
                         ) : (
                           inits.join(", ")
                         )}
+                        {fileSpot(`ded:${st.id}:${date}`)}
                       </td>
                     );
                   }
@@ -5712,6 +5783,19 @@ export function ScheduleGrid({
           message={filePanel.message}
           onAction={handleFilePanelAction}
           onClose={() => setFilePanelState(null)}
+        />
+      )}
+      {/* Card #648 slice 5: the people whose file changes one column cell or date row carries. */}
+      {fileGroup && fileGroupOpen && (
+        <FileChangeGroupDialog
+          title={`File changes on ${fileGroup.place.slice(fileGroup.place.lastIndexOf(":") + 1)}`}
+          rows={fileGroupKeys.map((k) => {
+            const m = fileMarks.get(k)!;
+            const who = staff.find((x) => x.id === k.split(":")[0]);
+            return { key: k, who: who ? who.initials : "?", change: m.label, tip: m.tip };
+          })}
+          onPick={(k) => { setFileGroup(null); openFilePanel(k); }}
+          onClose={() => setFileGroup(null)}
         />
       )}
       {/* Help modal — keyboard shortcuts, cell color legend, tips. */}
