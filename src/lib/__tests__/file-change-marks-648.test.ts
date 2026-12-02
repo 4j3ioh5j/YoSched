@@ -68,4 +68,9 @@ describe("fileChangeMarks", () => {
   it("cells of an import the view does not list are ignored", () => {
     expect(fileChangeMarks(view([pc({ importId: "gone" })]), codeOf, nowFrom({})).size).toBe(0);
   });
+  it("an edit on the page after the read counts as changed since the upload (review #3829)", () => {
+    const k = fileChangeMarks(view([pc({ now: "D", changedSince: false })]), codeOf, nowFrom({ "s1:2026-12-05": "X" })).get("s1:2026-12-05")!;
+    expect(k.changedSince).toBe(true);
+    expect(k.tip).toContain("Changed in YoSched since the upload: now X");
+  });
 });

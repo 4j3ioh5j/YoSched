@@ -51,3 +51,21 @@ describe("the merge window's Show on the schedule", () => {
     expect(dialog).toContain("Show on the schedule");
   });
 });
+
+// Review #3829 follow-up: a "Show on the schedule" reply that lands after the file, its name or the
+// review changed never puts its file identity into the new choice.
+describe("a late Show on the schedule reply", () => {
+  it("every change of input bumps the stage sequence; the name box too", () => {
+    expect(body(dialog, "const invalidate = useCallback", "}, [])")).toMatch(/stageSeq\.current\+\+;/);
+    expect(dialog).toMatch(/onChange=\{\(e\) => \{ stageSeq\.current\+\+; setNewFileName\(e\.target\.value\); \}\}/);
+  });
+  it("the reply adopts the file id and shows its note only while it is the newest", () => {
+    const s = body(dialog, "async function stage(", "\n  }\n");
+    expect(s).toMatch(/const my = \+\+stageSeq\.current;/);
+    expect(s).toMatch(/if \(my !== stageSeq\.current\) return;[^\n]*\n[\s\S]*setFileId\(id\)/);
+    expect(s.indexOf("if (my !== stageSeq.current) return;")).toBeLessThan(s.indexOf("setStageNote(["));
+    // The changes are stored either way: the schedule still reads them again.
+    expect(s.indexOf("onStaged?.(")).toBeLessThan(s.indexOf("if (my !== stageSeq.current) return;"));
+  });
+});
+

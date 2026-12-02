@@ -50,7 +50,8 @@ export function fileChangeMarks(view: PendingView, codeOf: (id: string) => strin
     const cells = [...list].sort((a, b) => order.get(a.importId)! - order.get(b.importId)!);
     const first = cells[0];
     const now = nowOf(first.staffId, first.date);
-    const changedSince = cells.some((c) => c.changedSince);
+    // Changed since the upload by the time of the server's read, or on this page since (review #3829).
+    const changedSince = cells.some((c) => c.changedSince || c.now !== now);
     const agreed = first.baselineKnown ? `last agreed ${code(first.baseline)}` : "last agreed: nothing yet";
     const since = changedSince ? `\nChanged in YoSched since the upload: now ${code(now)}` : "";
     const files = [...new Set(cells.map((c) => label.get(c.importId)!))].join(", ");

@@ -106,6 +106,9 @@ export function MergeFileDialog({ onClose, onStaged, staff, shiftTypes }: {
   // Card #648: one key per review for "Show on the schedule" too: a retry after a lost reply
   // returns the same stored changes, never a second upload.
   const stageKey = useRef("");
+  // Bumped on every change of what a stage was made from (review #3829): a late reply then never
+  // puts its file identity into the new choice.
+  const stageSeq = useRef(0);
   const [staging, setStaging] = useState(false);
   const [stageNote, setStageNote] = useState<string | null>(null);
   const [applying, setApplying] = useState(false);
@@ -152,6 +155,7 @@ export function MergeFileDialog({ onClose, onStaged, staff, shiftTypes }: {
   /** Any change to what the review was made from: drop a pending reply and the shown review. */
   const invalidate = useCallback(() => {
     seq.current++;
+    stageSeq.current++;
     abort.current?.abort();
     dlSeq.current++;
     dlAbort.current?.abort();
@@ -341,6 +345,7 @@ export function MergeFileDialog({ onClose, onStaged, staff, shiftTypes }: {
    *  the schedule changes. The server compares the file again; picks are not sent. */
   async function stage() {
     if (!review || !file || staging || applying || !named) return;
+    const my = ++stageSeq.current;
     const form = new FormData();
     form.set("file", file, file.name);
     form.set("rangeStart", range.start);
@@ -361,6 +366,10 @@ export function MergeFileDialog({ onClose, onStaged, staff, shiftTypes }: {
       const b = await r.json().catch(() => null);
       if (!mounted.current) return;
       if (r.ok) {
+        const n = Number(b?.pending ?? 0), notes = Number(b?.notes ?? 0), earlier = Number(b?.rejectedEarlier ?? 0);
+        // The changes are stored whatever happened since: the schedule reads them again.
+        onStaged?.({ pending: n, notes, rejectedEarlier: earlier });
+        if (my !== stageSeq.current) return; // the file, its name or the review changed meanwhile
         // A file named just now: keep its id, as Apply does.
         if (b?.fileId && !fileId) {
           const id = b.fileId as string;
@@ -369,20 +378,19 @@ export function MergeFileDialog({ onClose, onStaged, staff, shiftTypes }: {
           setStart((s) => (s && !s.files.some((f) => f.id === id) ? { ...s, files: [...s.files, { id, name }] } : s));
           setNewFileName("");
         }
-        const n = Number(b?.pending ?? 0), notes = Number(b?.notes ?? 0), earlier = Number(b?.rejectedEarlier ?? 0);
         setStageNote([
           `${n} change${n === 1 ? "" : "s"} shown on the schedule (FL).`,
           notes > 0 ? `${notes} other difference${notes === 1 ? "" : "s"} shown only.` : "",
           earlier > 0 ? `${earlier} rejected earlier, not shown again.` : "",
           "Any earlier changes from this file were replaced.",
         ].filter(Boolean).join(" "));
-        onStaged?.({ pending: n, notes, rejectedEarlier: earlier });
         return;
       }
+      if (my !== stageSeq.current) return;
       setError(b?.error ?? `The server answered ${r.status}.`);
       if (r.status === 409) invalidate(); // something changed: compare again
     } catch {
-      if (mounted.current) setStageNote("YoSched could not tell whether the changes were stored. Show on the schedule again is safe: it never stores them twice.");
+      if (mounted.current && my === stageSeq.current) setStageNote("YoSched could not tell whether the changes were stored. Show on the schedule again is safe: it never stores them twice.");
     } finally {
       if (mounted.current) setStaging(false);
     }
@@ -552,7 +560,7 @@ export function MergeFileDialog({ onClose, onStaged, staff, shiftTypes }: {
           </label>
           {fileId === "" && (
             <label className="flex flex-col gap-1">Name it, to merge with it again (optional)
-              <input type="text" className={INPUT} maxLength={80} value={newFileName} placeholder="Shared MD schedule" onChange={(e) => setNewFileName(e.target.value)} />
+              <input type="text" className={INPUT} maxLength={80} value={newFileName} placeholder="Shared MD schedule" onChange={(e) => { stageSeq.current++; setNewFileName(e.target.value); }} />
             </label>
           )}
           <button type="button" className={`${BTN} bg-blue-600 text-white`} disabled={!file || !range.start || !range.end || busy} onClick={() => void post(false)}>
