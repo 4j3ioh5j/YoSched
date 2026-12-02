@@ -304,7 +304,9 @@ export function MergeFileDialog({ onClose, onStaged, staff, shiftTypes }: {
     form.set("seenWarnings", JSON.stringify(review.rows.flatMap((r) => r.warnings.map((w) => w.id))));
     form.set("applyKey", applyKey.current);
     if (review.importKey !== undefined) form.set("importKey", review.importKey);
-    if (fileId === "" && newFileName.trim()) form.set("newFileName", newFileName.trim());
+    // The name this request sends: a file it makes is listed under it, whatever the box says later.
+    const sentName = newFileName.trim();
+    if (fileId === "" && sentName) form.set("newFileName", sentName);
     setApplying(true);
     setError(null);
     setApplyNote(null);
@@ -316,9 +318,8 @@ export function MergeFileDialog({ onClose, onStaged, staff, shiftTypes }: {
         // A file named just now: keep its id, so a download right after is recorded for it (#3656).
         if (b?.fileId && !fileId) {
           const id = b.fileId as string;
-          const name = newFileName.trim();
           setFileId(id);
-          setStart((s) => (s && !s.files.some((f) => f.id === id) ? { ...s, files: [...s.files, { id, name }] } : s));
+          setStart((s) => (s && !s.files.some((f) => f.id === id) ? { ...s, files: [...s.files, { id, name: sentName }] } : s));
           setNewFileName("");
         }
         // No reload yet: the merged file can be downloaded first (the file and review stay here).
@@ -357,7 +358,9 @@ export function MergeFileDialog({ onClose, onStaged, staff, shiftTypes }: {
     if (Object.keys(names).length) form.set("names", JSON.stringify(names));
     form.set("stageKey", stageKey.current);
     if (review.importKey !== undefined) form.set("importKey", review.importKey);
-    if (fileId === "" && newFileName.trim()) form.set("newFileName", newFileName.trim());
+    // The name this request sends: a file it makes is listed under it, whatever the box says later.
+    const sentName = newFileName.trim();
+    if (fileId === "" && sentName) form.set("newFileName", sentName);
     setStaging(true);
     setError(null);
     setStageNote(null);
@@ -373,9 +376,8 @@ export function MergeFileDialog({ onClose, onStaged, staff, shiftTypes }: {
         // A file named just now: keep its id, as Apply does.
         if (b?.fileId && !fileId) {
           const id = b.fileId as string;
-          const name = newFileName.trim();
           setFileId(id);
-          setStart((s) => (s && !s.files.some((f) => f.id === id) ? { ...s, files: [...s.files, { id, name }] } : s));
+          setStart((s) => (s && !s.files.some((f) => f.id === id) ? { ...s, files: [...s.files, { id, name: sentName }] } : s));
           setNewFileName("");
         }
         setStageNote([
@@ -560,7 +562,7 @@ export function MergeFileDialog({ onClose, onStaged, staff, shiftTypes }: {
           </label>
           {fileId === "" && (
             <label className="flex flex-col gap-1">Name it, to merge with it again (optional)
-              <input type="text" className={INPUT} maxLength={80} value={newFileName} placeholder="Shared MD schedule" onChange={(e) => { stageSeq.current++; setNewFileName(e.target.value); }} />
+              <input type="text" className={INPUT} maxLength={80} value={newFileName} placeholder="Shared MD schedule" onChange={(e) => { stageSeq.current++; stageKey.current = crypto.randomUUID(); setNewFileName(e.target.value); }} />
             </label>
           )}
           <button type="button" className={`${BTN} bg-blue-600 text-white`} disabled={!file || !range.start || !range.end || busy} onClick={() => void post(false)}>

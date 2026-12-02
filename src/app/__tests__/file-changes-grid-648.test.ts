@@ -57,7 +57,7 @@ describe("the merge window's Show on the schedule", () => {
 describe("a late Show on the schedule reply", () => {
   it("every change of input bumps the stage sequence; the name box too", () => {
     expect(body(dialog, "const invalidate = useCallback", "}, [])")).toMatch(/stageSeq\.current\+\+;/);
-    expect(dialog).toMatch(/onChange=\{\(e\) => \{ stageSeq\.current\+\+; setNewFileName\(e\.target\.value\); \}\}/);
+    expect(dialog).toMatch(/onChange=\{\(e\) => \{ stageSeq\.current\+\+;[^}]*setNewFileName\(e\.target\.value\); \}\}/);
   });
   it("the reply adopts the file id and shows its note only while it is the newest", () => {
     const s = body(dialog, "async function stage(", "\n  }\n");
@@ -66,6 +66,22 @@ describe("a late Show on the schedule reply", () => {
     expect(s.indexOf("if (my !== stageSeq.current) return;")).toBeLessThan(s.indexOf("setStageNote(["));
     // The changes are stored either way: the schedule still reads them again.
     expect(s.indexOf("onStaged?.(")).toBeLessThan(s.indexOf("if (my !== stageSeq.current) return;"));
+  });
+});
+
+// Review #3831 follow-up: renaming a new file while its changes are being stored makes a new
+// request (a new stage key), and a file made by a request keeps the name that request sent.
+describe("renaming during Show on the schedule", () => {
+  it("a new name is a new stage key, so a retry never replays the earlier name's file", () => {
+    expect(dialog).toMatch(/onChange=\{\(e\) => \{ stageSeq\.current\+\+; stageKey\.current = crypto\.randomUUID\(\); setNewFileName\(e\.target\.value\); \}\}/);
+  });
+  it("Show on the schedule and Apply label a new file with the name they sent", () => {
+    for (const fn of ["async function stage(", "async function apply("]) {
+      const s = body(dialog, fn, "\n  }\n");
+      expect(s).toMatch(/const sentName = newFileName\.trim\(\);/);
+      expect(s).toMatch(/files: \[\.\.\.s\.files, \{ id, name: sentName \}\]/);
+      expect(s).not.toMatch(/const name = newFileName\.trim\(\);/);
+    }
   });
 });
 
