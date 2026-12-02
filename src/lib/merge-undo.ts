@@ -16,6 +16,7 @@ import { getPayPeriods } from "./pay-periods-server";
 import { MERGE_SETTINGS_DEFAULTS, type MergeSettings } from "./merge-settings";
 import type { DiffRow } from "./merge-file-diff";
 import type { ReviewPick } from "./merge-review";
+import { lockMergeFiles, undoRejections } from "./merge-rejections";
 
 export type UndoResult =
   | {
@@ -25,6 +26,8 @@ export type UndoResult =
     warnings: string[];
     /** Agreed values not put back: a later agreement replaced them, or the file was forgotten. */
     agreedLeftAlone: number;
+    /** Card #648: remembered rejections not put back (a later decision or upload replaced them). */
+    rejectionsLeftAlone: number;
   }
   | { ok: false; status: number; error: string };
 
@@ -42,10 +45,11 @@ const same = (a: CellState, b: CellState) =>
 class Refused extends Error { constructor(public readonly status: number, msg: string) { super(msg); } }
 
 export async function undoMerge(runId: string, user: { id: string }, settings: MergeSettings = MERGE_SETTINGS_DEFAULTS): Promise<UndoResult> {
-  const head = await prisma.mergeRun.findUnique({ where: { id: runId }, select: { id: true, direction: true, cells: { select: { date: true } }, baselines: { select: { date: true } } } });
+  const head = await prisma.mergeRun.findUnique({ where: { id: runId }, select: { id: true, direction: true, fileId: true, cells: { select: { date: true } }, baselines: { select: { date: true } }, rejections: { select: { date: true } } } });
   if (!head) return { ok: false, status: 404, error: "That merge is no longer in the history." };
-  // Every date the run touched: its schedule cells AND its agreed values.
-  const dates = [...head.cells, ...head.baselines].map((c) => day(c.date)).sort();
+  // Every date the run touched: its schedule cells, its agreed values AND (card #648) its remembered
+  // rejections, so a run that only rejected is undoable.
+  const dates = [...head.cells, ...head.baselines, ...(head.rejections ?? [])].map((c) => day(c.date)).sort();
   // Card #611 slice 6b-2b: undoing a "marked as saved" confirmation always works, even one that
   // agreed nothing: it makes that download confirmable again (review #3656).
   const confirmRun = head.direction === "confirm-export";
@@ -58,12 +62,15 @@ export async function undoMerge(runId: string, user: { id: string }, settings: M
   try {
     return await prisma.$transaction(async (tx) => {
       if (lock.dates.length) await lockDayCaps(tx, lock.dates); // before any read
+      // Card #648: (b) of the merge lock order, the file row.
+      if (head.fileId) await lockMergeFiles(tx, [head.fileId]);
       const run = await tx.mergeRun.findUnique({
         where: { id: runId },
         select: {
           id: true, undoState: true, fileId: true,
           cells: { select: { staffId: true, date: true, before: true, after: true } },
           baselines: { select: { staffId: true, date: true, existed: true, before: true, beforeRevision: true, after: true, afterRevision: true } },
+          rejections: { select: { staffId: true, date: true, existed: true, beforeCleared: true, beforeKey: true, beforeYosched: true, beforeRevision: true, beforeRunId: true, afterRevision: true } },
         },
       });
       if (!run) throw new Refused(404, "That merge is no longer in the history.");
@@ -114,7 +121,9 @@ export async function undoMerge(runId: string, user: { id: string }, settings: M
           else agreedLeftAlone++;
         }
       }
-      const state = leftAlone.length === 0 && agreedLeftAlone === 0 ? "full" : "partial";
+      // Card #648: remembered rejections, each by compare-and-set on its revision.
+      const rej = await undoRejections(tx, run.fileId, run.rejections ?? []);
+      const state = leftAlone.length === 0 && agreedLeftAlone === 0 && rej.leftAlone === 0 ? "full" : "partial";
       // Claim the run (undone once): a second Undo, or one racing this, finds it no longer "none".
       const { count } = await tx.mergeRun.updateMany({ where: { id: runId, undoState: "none" }, data: { undoState: state, undoneAt: new Date() } });
       if (count === 0) throw new Refused(409, "That merge was already undone.");
@@ -147,7 +156,7 @@ export async function undoMerge(runId: string, user: { id: string }, settings: M
       }
       if (agreedBack.length) await tx.mergeFile.update({ where: { id: run.fileId! }, data: { updatedAt: new Date() } });
       if (confirmRun) await tx.mergeExport.updateMany({ where: { confirmedRunId: runId }, data: { confirmedAt: null, confirmedRunId: null } });
-      return { ok: true as const, state, restored: restore.map((r) => ({ staffId: r.staffId, date: day(r.date) })), leftAlone, warnings, agreedLeftAlone };
+      return { ok: true as const, state, restored: restore.map((r) => ({ staffId: r.staffId, date: day(r.date) })), leftAlone, warnings, agreedLeftAlone, rejectionsLeftAlone: rej.leftAlone };
     }, DAY_CAP_TX);
   } catch (e) {
     if (e instanceof Refused) return { ok: false, status: e.status, error: e.message };

@@ -20,6 +20,7 @@ import { computeReview, NOTHING_COMPARED, loadMergeData, liveSpan, type LiveRow,
 import { DAY_CAP_TX, dateKeysBetween, lockDayCaps } from "./day-cap-db";
 import { saveBackupVersions } from "./versions-db";
 import { resolveAutoOverride } from "./assignment-attribution";
+import { clearRejections, lockMergeFiles } from "./merge-rejections";
 
 export type ApplyArgs = ReviewArgs & {
   picks: Record<string, ReviewPick>;
@@ -76,6 +77,8 @@ export async function applyMerge(a: ApplyArgs): Promise<ApplyOk | ApplyFail> {
   try {
     return await prisma.$transaction(async (tx) => {
       await lockDayCaps(tx, lock.dates); // every day of every affected month, before any read
+      // Card #648: (b) of the merge lock order, the file row, so staging and decisions serialize.
+      if (a.fileId) await lockMergeFiles(tx, [a.fileId]);
       const again = await tx.mergeRun.findUnique({ where: { applyKey: a.applyKey }, select: { id: true, fileId: true, cells: { select: { staffId: true, date: true } } } });
       if (again) return { ok: true as const, replay: true, runId: again.id, cells: again.cells.map((c) => ({ staffId: c.staffId, date: day(c.date) })), fileId: again.fileId };
 
@@ -188,6 +191,9 @@ export async function applyMerge(a: ApplyArgs): Promise<ApplyOk | ApplyFail> {
             return { runId: run.id, staffId: t.staffId, date: asDate(t.date), existed: !!was, before: was?.value ?? null, beforeRevision: was?.revision ?? null, after: t.value, afterRevision: run.id };
           }),
         });
+        // Card #648: both sides now agree on these cells, so a rejection remembered there is cleared
+        // (a tombstone carrying this run, which Undo restores by compare-and-set).
+        await clearRejections(tx, fileId, run.id, targets);
         // A Forget from a page loaded before this merge must now be refused (its version is stale).
         await tx.mergeFile.update({ where: { id: fileId }, data: { updatedAt: new Date() } });
       }

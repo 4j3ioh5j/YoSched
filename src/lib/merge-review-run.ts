@@ -13,7 +13,8 @@ import { buildAutoScheduleInput, coveringRange, type PayPeriodLike } from "./bui
 import { loadDayCaps } from "./day-cap-db";
 import { readScheduleFile, type RawSheet } from "./merge-file-read";
 import { findHeaders, matchScheduleFile, sheetsForRange, type ColumnTarget, type MatchResult, type SheetOutside } from "./merge-file-match";
-import { diffSchedule, type DiffRow } from "./merge-file-diff";
+import { diffSchedule, type DedShown, type DiffRow, type ListDiff, type StaffShown } from "./merge-file-diff";
+import { rowProposalKey } from "./merge-proposal";
 import { parseLayout } from "./merge-layouts";
 import { defaultPick, importKeyFor, importsFrom, matchSettingsFrom, readLimitsFrom, type MergeSettings } from "./merge-settings";
 import { chooseLayout, inReviewSnapshot, staffWithAliases } from "./merge-context";
@@ -110,9 +111,16 @@ export async function loadMergeData(tx: Prisma.TransactionClient, a: Pick<Review
       },
     })
     : [];
+  // Card #648: this file's remembered rejections in the range (tombstones are not rejections).
+  const rejections = a.fileId
+    ? await tx.mergeRejection.findMany({
+      where: { fileId: a.fileId, cleared: false, date: { gte: asDate(a.range.start), lte: asDate(a.range.end) } },
+      select: { staffId: true, date: true, proposalKey: true },
+    })
+    : [];
   const auto = await buildAutoScheduleInput(a.range.start, a.range.end, { client: tx, payPeriods });
   const caps = await loadDayCaps(datesIn(a.range.start, a.range.end), tx);
-  return { prefs, staff, aliases, shiftTypes, aggColumns, countColumns, layouts, baselines, file, cells, auto, caps, printStaff, printRules, printAggs, exports, codeAliases };
+  return { prefs, staff, aliases, shiftTypes, aggColumns, countColumns, layouts, baselines, file, cells, auto, caps, printStaff, printRules, printAggs, exports, codeAliases, rejections };
 }
 export type MergeData = Awaited<ReturnType<typeof loadMergeData>>;
 export type LiveRow = MergeData["cells"][number];
@@ -135,6 +143,8 @@ export type Computed =
     /** What this review imported and how it read the file (cards #631, #629): Apply must see the
      *  same, or values could move that nobody reviewed. */
     importKey: string;
+    /** Card #648: list, dedicated and staff columns shown only (for "Show on the schedule"). */
+    shown: { listDiffs: ListDiff[]; staffShown: StaffShown[]; dedShown: DedShown[] };
   };
 
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -271,16 +281,26 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
   }
   const imports = importsFrom(a.settings);
   const diff = diffSchedule({ match, yosched, yoschedAgg, yoschedCount, baseline, imports });
+  // Card #648: a difference rejected earlier is not asked again while the file proposes the SAME
+  // thing (for every consumer: the window, Apply and "Show on the schedule"); any other proposal is.
+  const rejectedKey = new Map((snap.rejections ?? []).map((r) => [`${r.staffId}|${day(r.date)}`, r.proposalKey] as const));
+  let rejectedEarlier = 0;
+  const rows = diff.rows.filter((r) => {
+    const was = rejectedKey.get(`${r.staffId}|${r.date}`);
+    if (was === undefined || was !== rowProposalKey(r)) return true;
+    rejectedEarlier++;
+    return false;
+  });
   const importKey = reviewKeyFor(importKeyFor(a.settings, targets.dedIds), match);
 
   const picks = new Map<string, ReviewPick>();
-  for (const r of diff.rows) {
+  for (const r of rows) {
     const k = `${r.staffId}|${r.date}`;
     const posted = a.picks?.[k];
     picks.set(k, posted ?? (opts.defaults ? defaultPick(a.settings, r.class) : "ask"));
   }
 
-  const warnings = checkRows(snap, diff.rows, picks, live, a.settings);
+  const warnings = checkRows(snap, rows, picks, live, a.settings);
 
   // "Sent, not confirmed": the newest unconfirmed download that holds YoSched's value here while
   // this upload shows something else (that download may not be in use yet).
@@ -327,7 +347,9 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
     // Card #624: false while a sheet waits for its date column: the window disables Apply and Download.
     compared: match.datesSeen.length > 0,
     listDiffs: diff.listDiffs,
-    rows: diff.rows.map((r) => {
+    // Card #648: differences not asked again because they were rejected earlier for this file.
+    rejectedEarlier,
+    rows: rows.map((r) => {
       const k = `${r.staffId}|${r.date}`;
       const c = live.get(k);
       return { ...r, pick: picks.get(k), version: c ? c.updatedAt.toISOString() : null, locked: !!c?.isLocked, warnings: warnings.get(k) ?? [], sent: sentNote(r) };
@@ -342,7 +364,8 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
     dedShown: diff.dedShown.filter((x) => inRange(x.date)),
     importKey,
   };
-  return { ok: true, review, rows: diff.rows, picks, warnings, live, equal: diff.equal.filter((e) => inRange(e.date)), match, initials: snap.staff.map((p) => p.initials), importKey };
+  return { ok: true, review, rows, picks, warnings, live, equal: diff.equal.filter((e) => inRange(e.date)), match, initials: snap.staff.map((p) => p.initials), importKey,
+    shown: { listDiffs: diff.listDiffs, staffShown: diff.staffShown.filter((x) => inRange(x.date)), dedShown: diff.dedShown.filter((x) => inRange(x.date)) } };
 }
 
 /** Cards #631 and #629: one key for what a review imported and how it read the file. It hashes the

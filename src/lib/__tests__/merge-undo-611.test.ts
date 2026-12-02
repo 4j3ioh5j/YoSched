@@ -9,6 +9,7 @@ const h = vi.hoisted(() => ({
   log: [] as string[], run: null as Row | null, cells: [] as Row[], current: new Map<string, Row>(),
   staffIds: ["a", "b"], shiftIds: ["or", "call"], warnings: new Map<string, { message: string }[]>(),
   journal: [] as Row[], baselines: new Map<string, Row>(), fileId: "f1" as string | null,
+  rejJournal: [] as Row[], rejections: [] as Row[],
 }));
 vi.mock("../pay-periods-server", () => ({ getPayPeriods: async () => [] }));
 vi.mock("../merge-review-run", async (orig) => ({
@@ -25,8 +26,15 @@ vi.mock("../day-cap-db", async (orig) => ({
 vi.mock("../prisma", () => {
   const key = (s: string, d: Date) => `${s}|${d.toISOString().slice(0, 10)}`;
   const tx = {
+    $queryRaw: async (_s: TemplateStringsArray, id: string) => { h.log.push(`lockfile:${id}`); return []; },
+    // Card #648: remembered rejections, restored by compare-and-set.
+    mergeRejection: {
+      findMany: async () => h.rejections.map((r) => ({ ...r })),
+      update: async (a: { where: { id: string }; data: Row }) => { h.log.push(`rejection:restore:${a.where.id}`); Object.assign(h.rejections.find((r) => r.id === a.where.id)!, a.data); return {}; },
+      delete: async (a: { where: { id: string } }) => { h.log.push(`rejection:delete:${a.where.id}`); h.rejections = h.rejections.filter((r) => r.id !== a.where.id); return {}; },
+    },
     mergeRun: {
-      findUnique: async () => (h.run ? { ...h.run, fileId: h.fileId, cells: h.cells, baselines: h.journal } : null),
+      findUnique: async () => (h.run ? { ...h.run, fileId: h.fileId, cells: h.cells, baselines: h.journal, rejections: h.rejJournal } : null),
       updateMany: async (a: { where: Row; data: Row }) => {
         if (!h.run || h.run.undoState !== a.where.undoState) return { count: 0 };
         h.log.push(`run:${a.data.undoState}`);
@@ -67,7 +75,7 @@ const liveAs = (staffId: string, s: typeof after, over: Row = {}) => ({ staffId,
 
 beforeEach(() => {
   h.log = []; h.staffIds = ["a", "b"]; h.shiftIds = ["or", "call"]; h.warnings = new Map();
-  h.journal = []; h.baselines = new Map(); h.fileId = "f1";
+  h.journal = []; h.baselines = new Map(); h.fileId = "f1"; h.rejJournal = []; h.rejections = [];
   h.run = { id: "run1", undoState: "none" };
   h.cells = [
     // JSON from the database: keys in another order than the code writes them.
@@ -81,7 +89,7 @@ describe("undoMerge", () => {
   it("every cell as the merge left it → all go back; locks, then the run, then the backup, then writes", async () => {
     const r = await undoMerge("run1", { id: "u2" });
     expect(r).toMatchObject({ ok: true, state: "full", leftAlone: [] });
-    expect(h.log).toEqual(["lock:2026-12-01..2027-01-31", "run:full", "backup:2026-11", "restore:a", "delete:b"]);
+    expect(h.log).toEqual(["lock:2026-12-01..2027-01-31", "lockfile:f1", "run:full", "backup:2026-11", "restore:a", "delete:b"]);
   });
   it("a notes-only edit since the merge → that cell is left alone and listed", async () => {
     h.current.set("a|2026-12-05", liveAs("a", after, { notes: "added later" }));
@@ -148,6 +156,23 @@ describe("undoMerge", () => {
       const r = await undoMerge("run1", { id: "u2" });
       expect(r).toMatchObject({ ok: true, state: "full" });
       expect(h.log).toContain("baseline:set:a|2026-12-05");
+    });
+    it("card #648: a run that only rejected can be undone (its dates come from its rejections); the rejection goes back by its revision", async () => {
+      h.cells = [];
+      h.rejJournal = [{ staffId: "a", date: new Date("2026-12-05T00:00:00Z"), existed: true, beforeCleared: true, beforeKey: "shift:or", beforeYosched: "call", beforeRevision: "run0", beforeRunId: "run0", afterRevision: "run1" }];
+      h.rejections = [{ id: "rj1", staffId: "a", date: new Date("2026-12-05T00:00:00Z"), proposalKey: "shift:x", cleared: false, revision: "run1" }];
+      const r = await undoMerge("run1", { id: "u2" });
+      expect(r).toMatchObject({ ok: true, state: "full", rejectionsLeftAlone: 0 });
+      expect(h.log.slice(0, 2)).toEqual(["lock:2026-12-01..2027-01-31", "lockfile:f1"]);
+      expect(h.rejections[0]).toMatchObject({ proposalKey: "shift:or", cleared: true, revision: "run0" });
+    });
+    it("card #648: a rejection a later decision replaced is left alone and makes the Undo partial", async () => {
+      h.cells = [];
+      h.rejJournal = [{ staffId: "a", date: new Date("2026-12-05T00:00:00Z"), existed: false, beforeCleared: false, beforeKey: null, beforeYosched: null, beforeRevision: null, beforeRunId: null, afterRevision: "run1" }];
+      h.rejections = [{ id: "rj1", staffId: "a", date: new Date("2026-12-05T00:00:00Z"), proposalKey: "shift:x", cleared: false, revision: "run2" }];
+      const r = await undoMerge("run1", { id: "u2" });
+      expect(r).toMatchObject({ ok: true, state: "partial", rejectionsLeftAlone: 1 });
+      expect(h.rejections).toHaveLength(1);
     });
     it("a forgotten file identity is never recreated: its agreed values are skipped and reported", async () => {
       h.fileId = null;

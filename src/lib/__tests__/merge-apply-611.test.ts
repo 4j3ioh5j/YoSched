@@ -17,6 +17,8 @@ const h = vi.hoisted(() => ({
   file: null as unknown,
   runs: [] as Row[],
   runCells: [] as Row[],
+  rejections: [] as Row[],
+  rejJournal: [] as Row[],
   assignments: [] as Row[],
   periods: [] as { startDate: Date; endDate: Date; targetHours: number }[],
   equal: [] as { staffId: string; date: string; shiftTypeId: string | null }[],
@@ -38,6 +40,13 @@ vi.mock("../merge-review-run", async (orig) => ({
 }));
 vi.mock("../prisma", () => {
   const tx = {
+    $queryRaw: async (_s: TemplateStringsArray, id: string) => { h.log.push(`lockfile:${id}`); return []; },
+    // Card #648: remembered rejections (cleared on cells that now agree).
+    mergeRejection: {
+      findMany: async () => h.rejections.map((r) => ({ ...r })),
+      update: async (a: { where: { id: string }; data: Row }) => { h.log.push(`rejection:clear:${a.where.id}`); Object.assign(h.rejections.find((r) => r.id === a.where.id)!, a.data); return {}; },
+    },
+    mergeRunRejection: { createMany: async (a: { data: Row[] }) => { h.rejJournal.push(...a.data); return { count: a.data.length }; } },
     mergeRun: {
       findUnique: async (a: { where: { applyKey: string } }) => {
         const r = h.runs.find((x) => x.applyKey === a.where.applyKey);
@@ -81,6 +90,8 @@ const args = (over: Partial<ApplyArgs> = {}): ApplyArgs => ({
 
 beforeEach(() => {
   h.datesSeen = ["2026-12-05"];
+  h.rejections = [];
+  h.rejJournal = [];
   h.log = []; h.rows = [row("a", "2026-12-05")]; h.live = new Map(); h.warnings = new Map(); h.file = null;
   h.runs = []; h.runCells = []; h.assignments = []; h.periods = []; h.equal = []; h.baselines = []; h.journal = [];
 });
@@ -186,6 +197,16 @@ describe("applyMerge", () => {
         expect.objectContaining({ staffId: "b", existed: false, before: null, after: null, afterRevision: runId }),
       ]));
       expect(h.log).toContain("touch:f1");
+    });
+    it("card #648: the file row is locked right after the days; a rejection where both sides now agree becomes a tombstone of this run, journaled", async () => {
+      h.file = { id: "f1", name: "Shared" };
+      h.equal = [{ staffId: "b", date: "2026-12-06", shiftTypeId: null }];
+      h.rejections = [{ id: "rj1", fileId: "f1", staffId: "b", date: D("2026-12-06"), proposalKey: "shift:or", yoschedValue: "call", cleared: false, revision: "run0", runId: "run0" }];
+      const r = await applyMerge(args({ fileId: "f1" }));
+      const runId = (r as { runId: string }).runId;
+      expect(h.log.slice(1, 3)).toEqual(["lock:2026-11-01..2027-02-28:120", "lockfile:f1"]);
+      expect(h.rejections[0]).toMatchObject({ cleared: true, revision: runId, runId });
+      expect(h.rejJournal).toEqual([expect.objectContaining({ runId, staffId: "b", existed: true, beforeCleared: false, beforeKey: "shift:or", beforeRevision: "run0", afterRevision: runId })]);
     });
     it("an option chosen from a file that contradicts itself sets no agreed value (the file still disagrees)", async () => {
       h.file = { id: "f1", name: "Shared" };

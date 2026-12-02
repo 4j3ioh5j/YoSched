@@ -1094,6 +1094,11 @@ model MergeFile {
   baselines MergeBaseline[]
   runs      MergeRun[]
   exports   MergeExport[]
+  /// Card #648: the generation of this file's newest "Show on the schedule" upload. Only the open
+  /// import carrying it is current; a superseded import never becomes current again.
+  importGeneration Int             @default(0)
+  imports          MergeImport[]
+  rejections       MergeRejection[]
 
   @@map("merge_files")
 }
@@ -1140,6 +1145,7 @@ model MergeRun {
   createdAt  DateTime       @default(now())
   cells      MergeRunCell[]
   baselines  MergeRunBaseline[]
+  rejections MergeRunRejection[]
 
   @@index([createdAt])
   @@map("merge_runs")
@@ -1236,4 +1242,120 @@ model MergeExportCell {
 
   @@unique([exportId, staffId, date])
   @@map("merge_export_cells")
+}
+
+// Card #648: one upload of a named file shown on the schedule (its differences wait there to be
+// approved or rejected, like requests). At most one open import per file (a partial unique index
+// in the migration); generation = the file's importGeneration when it was staged.
+model MergeImport {
+  id            String              @id @default(cuid())
+  fileId        String
+  file          MergeFile           @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  fileName      String
+  fileHash      String
+  importKey     String
+  rangeStart    DateTime            @db.Date
+  rangeEnd      DateTime            @db.Date
+  userId        String?
+  userName      String
+  generation    Int
+  /// The key the page sent with "Show on the schedule"; a retry with the same key gets this import.
+  stageKey      String              @unique
+  createdAt     DateTime            @default(now())
+  closedAt      DateTime?
+  /// The merge run whose decision closed it (Undo reopens it only while this still matches).
+  closedByRunId String?
+  cells         MergePendingCell[]
+  notes         MergePendingNote[]
+
+  @@index([fileId])
+  @@map("merge_imports")
+}
+
+// Card #648: one difference waiting on the schedule. proposal is the tagged file value
+// ({kind:"shift",id} | {kind:"none"} | {kind:"options",values}); proposalKey its canonical form.
+// status pending | approved | rejected | superseded | agreed; revision is renewed on every change.
+// staffId carries no foreign key, for the same reason as merge_baselines.
+model MergePendingCell {
+  id             String      @id @default(cuid())
+  importId       String
+  import         MergeImport @relation(fields: [importId], references: [id], onDelete: Cascade)
+  staffId        String
+  date           DateTime    @db.Date
+  class          String
+  proposal       Json
+  proposalKey    String
+  /// The last agreed value when staged: baselineKnown false = never agreed (first sync).
+  baselineKnown  Boolean
+  baseline       String?
+  yoschedAtStage String?
+  yoschedVersion String?
+  dedIds         String[]
+  status         String      @default("pending")
+  revision       String
+  decisionRunId  String?
+  decidedAt      DateTime?
+  decidedBy      String?
+
+  @@unique([importId, staffId, date])
+  @@index([staffId, date])
+  @@map("merge_pending_cells")
+}
+
+// Card #648: a difference shown only (no action): a list or dedicated column, a staff column
+// not imported, or a cell the file leaves blank. kind list | ded | staff | blank.
+model MergePendingNote {
+  id       String      @id @default(cuid())
+  importId String
+  import   MergeImport @relation(fields: [importId], references: [id], onDelete: Cascade)
+  kind     String
+  columnId String?
+  staffId  String?
+  date     DateTime    @db.Date
+  detail   Json
+
+  @@index([importId])
+  @@map("merge_pending_notes")
+}
+
+// Card #648: "YoSched's value is right" for this file, person and day, while the file proposes
+// proposalKey. Clearing it (the file's value taken, or both sides agree) leaves a tombstone
+// (cleared) carrying the clearing run's revision, so Undo can restore it by compare-and-set.
+// runId is text only: pruning merge history never deletes a rejection.
+model MergeRejection {
+  id           String    @id @default(cuid())
+  fileId       String
+  file         MergeFile @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  staffId      String
+  date         DateTime  @db.Date
+  proposalKey  String
+  yoschedValue String?
+  cleared      Boolean   @default(false)
+  revision     String
+  runId        String?
+  updatedAt    DateTime  @updatedAt
+
+  @@unique([fileId, staffId, date])
+  @@map("merge_rejections")
+}
+
+// Card #648: each rejection a merge run wrote or cleared, with what was there before, for Undo.
+// existed false = no row before (Undo deletes it); Undo restores only while the row still
+// carries afterRevision.
+model MergeRunRejection {
+  id                String   @id @default(cuid())
+  runId             String
+  run               MergeRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  staffId           String
+  date              DateTime @db.Date
+  existed           Boolean
+  beforeCleared     Boolean  @default(false)
+  beforeKey         String?
+  beforeYosched     String?
+  beforeRevision    String?
+  beforeRunId       String?
+  afterRevision     String
+
+  @@index([runId])
+  @@map("merge_run_rejections")
 }

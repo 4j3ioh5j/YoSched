@@ -1,0 +1,125 @@
+/**
+ * Card #648 slice 1: "Show on the schedule". The differences of a named file are stored as one
+ * import of pending cells (approved or rejected later on the schedule, like requests) and notes
+ * (differences only shown). Nothing on the schedule changes here.
+ *
+ * Never trusts the page: the file is read, matched and compared again inside ONE transaction, after
+ * the merge lock order: (a) every day of every affected month (lockDayCaps), (b) the file row,
+ * (c) the file's open import. The previous open import of the file is closed and its pending cells
+ * superseded; the file's import generation moves on, so a superseded import never becomes current
+ * again. Differences rejected earlier with the same proposal are not staged (computeReview drops
+ * them); a cell the file leaves blank proposes nothing and is staged as a note. The page's stage key
+ * makes a retry after a lost reply return the same import.
+ */
+import { createHash, randomUUID } from "node:crypto";
+import { prisma } from "./prisma";
+import { getPayPeriods } from "./pay-periods-server";
+import { readScheduleFile } from "./merge-file-read";
+import { readLimitsFrom } from "./merge-settings";
+import { computeReview, NOTHING_COMPARED, loadMergeData, liveSpan, type ReviewArgs } from "./merge-review-run";
+import { DAY_CAP_TX, lockDayCaps } from "./day-cap-db";
+import { monthDays, MergeRefused, type ApplyFail } from "./merge-apply";
+import { lockMergeFiles } from "./merge-rejections";
+import { proposalKey, proposalOf } from "./merge-proposal";
+
+export type StageArgs = ReviewArgs & {
+  importKey: string | null;
+  stageKey: string;
+  newFileName: string | null;
+  user: { id: string; name: string };
+};
+export type StageOk = { ok: true; replay: boolean; importId: string | null; fileId: string; pending: number; notes: number; rejectedEarlier: number };
+
+export const NAME_FIRST = "Changes shown on the schedule are remembered per file. Give this file a name first.";
+const asDate = (s: string) => new Date(`${s}T00:00:00Z`);
+
+async function replayOf(client: Pick<typeof prisma, "mergeImport">, stageKey: string): Promise<StageOk | null> {
+  const imp = await client.mergeImport.findUnique({ where: { stageKey }, select: { id: true, fileId: true, _count: { select: { cells: true, notes: true } } } });
+  return imp ? { ok: true, replay: true, importId: imp.id, fileId: imp.fileId, pending: imp._count.cells, notes: imp._count.notes, rejectedEarlier: 0 } : null;
+}
+
+export async function stageMerge(a: StageArgs): Promise<StageOk | ApplyFail> {
+  if (!a.fileId && !a.newFileName) return { ok: false, status: 400, error: NAME_FIRST };
+  const read = await readScheduleFile(a.fileName, a.bytes, readLimitsFrom(a.settings));
+  if (!read.ok) return { ok: false, status: 400, error: read.error };
+  const fileHash = createHash("sha256").update(a.bytes).digest("hex");
+  const earlier = await replayOf(prisma, a.stageKey);
+  if (earlier) return earlier;
+  // getPayPeriods may regenerate rows in a transaction of its own: never inside ours.
+  const payPeriods = await getPayPeriods();
+  const lock = monthDays(liveSpan(a.range, payPeriods).start, liveSpan(a.range, payPeriods).end);
+
+  try {
+    return await prisma.$transaction(async (tx) => {
+      await lockDayCaps(tx, lock.dates); // (a) before any read
+      if (a.fileId) await lockMergeFiles(tx, [a.fileId]); // (b)
+      const again = await replayOf(tx, a.stageKey);
+      if (again) return again;
+
+      const snap = await loadMergeData(tx, a, payPeriods, { exportDays: a.settings.fileDays });
+      if (a.fileId && !snap.file) throw new MergeRefused({ ok: false, status: 409, error: "That file was forgotten in Settings. Choose the file again." });
+      const c = computeReview(a, read.sheets, fileHash, snap, { defaults: false });
+      if (!c.ok) throw new MergeRefused(c);
+      if (c.match.datesSeen.length === 0) throw new MergeRefused({ ok: false, status: 400, error: NOTHING_COMPARED });
+      if (a.importKey !== c.importKey) throw new MergeRefused({ ok: false, status: 409, error: "What the merge reads from the file changed after the review (the columns it imports, a remembered name or code, or a saved layout). Review again." });
+
+      let fileId = snap.file?.id ?? null;
+      if (!fileId) {
+        try {
+          // A new row: this transaction holds it until commit, so (b) holds for it too.
+          fileId = (await tx.mergeFile.create({ data: { name: a.newFileName! }, select: { id: true } })).id;
+        } catch (e) {
+          if ((e as { code?: string }).code === "P2002") throw new MergeRefused({ ok: false, status: 409, error: `A file named "${a.newFileName}" already exists. Choose it from the list.` });
+          throw e;
+        }
+      }
+
+      // (c) the file's open import: closed, and its undecided cells superseded.
+      const open = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "merge_imports" WHERE "fileId" = ${fileId} AND "closedAt" IS NULL ORDER BY id FOR UPDATE`;
+      for (const o of open) {
+        await tx.mergePendingCell.updateMany({ where: { importId: o.id, status: "pending" }, data: { status: "superseded", revision: randomUUID(), decidedAt: new Date(), decidedBy: a.user.id } });
+        await tx.mergeImport.update({ where: { id: o.id }, data: { closedAt: new Date() } });
+      }
+
+      const rejectedEarlier = Number(c.review.rejectedEarlier ?? 0);
+      const cells = c.rows.flatMap((r) => {
+        const p = proposalOf(r);
+        if (!p) return [];
+        const now = c.live.get(`${r.staffId}|${r.date}`);
+        return [{
+          staffId: r.staffId, date: asDate(r.date), class: r.class, proposal: p, proposalKey: proposalKey(p),
+          baselineKnown: r.baseline !== undefined, baseline: r.baseline ?? null, yoschedAtStage: r.yosched,
+          yoschedVersion: now ? now.updatedAt.toISOString() : null, dedIds: r.dedIds ?? [], revision: randomUUID(),
+        }];
+      });
+      const notes = [
+        ...c.rows.filter((r) => r.class === "file-blank").map((r) => ({ kind: "blank", columnId: null, staffId: r.staffId, date: asDate(r.date), detail: { yosched: r.yosched } })),
+        ...c.shown.listDiffs.map((x) => ({ kind: "list", columnId: x.aggId, staffId: null, date: asDate(x.date), detail: { onlyInFile: x.onlyInFile, onlyInYoSched: x.onlyInYoSched, unknown: x.unknown, text: x.text } })),
+        ...c.shown.dedShown.map((x) => ({ kind: "ded", columnId: x.shiftTypeId, staffId: null, date: asDate(x.date), detail: { onlyInFile: x.onlyInFile, onlyInYoSched: x.onlyInYoSched, unknown: x.unknown, text: x.text } })),
+        ...c.shown.staffShown.map((x) => ({ kind: "staff", columnId: null, staffId: x.staffId, date: asDate(x.date), detail: { file: x.file, yosched: x.yosched } })),
+      ];
+      // Closed imports go with merge history.
+      await tx.mergeImport.deleteMany({ where: { closedAt: { lt: new Date(Date.now() - a.settings.historyDays * 86_400_000) } } });
+      if (cells.length === 0 && notes.length === 0) return { ok: true as const, replay: false, importId: null, fileId, pending: 0, notes: 0, rejectedEarlier };
+
+      const { importGeneration } = await tx.mergeFile.update({ where: { id: fileId }, data: { importGeneration: { increment: 1 }, updatedAt: new Date() }, select: { importGeneration: true } });
+      const imp = await tx.mergeImport.create({
+        data: {
+          fileId, fileName: a.fileName.slice(0, 200), fileHash, importKey: c.importKey, rangeStart: asDate(a.range.start), rangeEnd: asDate(a.range.end),
+          userId: a.user.id, userName: a.user.name, generation: importGeneration, stageKey: a.stageKey,
+        },
+        select: { id: true },
+      });
+      if (cells.length) await tx.mergePendingCell.createMany({ data: cells.map((x) => ({ ...x, importId: imp.id })) });
+      if (notes.length) await tx.mergePendingNote.createMany({ data: notes.map((x) => ({ ...x, importId: imp.id })) });
+      return { ok: true as const, replay: false, importId: imp.id, fileId, pending: cells.length, notes: notes.length, rejectedEarlier };
+    }, DAY_CAP_TX);
+  } catch (e) {
+    if (e instanceof MergeRefused) return e.fail;
+    if ((e as { code?: string }).code === "P2002" && String((e as { meta?: { target?: unknown } }).meta?.target ?? "").includes("stageKey")) {
+      const r = await replayOf(prisma, a.stageKey);
+      if (r) return r;
+    }
+    throw e;
+  }
+}
