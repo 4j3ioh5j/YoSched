@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { gated } from "@/lib/write-gate";
 import { readMergeForm, bad } from "@/lib/merge-form";
 import { stageMerge } from "@/lib/merge-stage";
-import { FILE_NAME_MAX } from "@/lib/merge-store";
+import { FILE_NAME_MAX, fileLabelOf } from "@/lib/merge-store";
 
 // Card #648 slice 1: "Show on the schedule". The same form as Apply, without picks: the server
 // compares the file again and stores its differences as pending cells of one import (see
@@ -33,7 +33,7 @@ async function handlePOST(req: NextRequest) {
   }
   const { ok: _ok, ...rest } = r;
   void _ok;
-  return NextResponse.json(rest);
+  return NextResponse.json({ ...rest, fileLabel: await fileLabelOf(r.fileId) });
 }
 
 export const POST = gated(handlePOST);

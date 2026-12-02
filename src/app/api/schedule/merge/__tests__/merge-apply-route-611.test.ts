@@ -21,6 +21,7 @@ vi.mock("@/lib/prisma", () => ({
   prisma: {
     mergeSettings: { findUnique: async () => ({ ...MERGE_SETTINGS_DEFAULTS, id: "default", updatedAt: new Date(1) }) },
     user: { findUnique: async () => ({ name: "The owner", email: null }) },
+    mergeFile: { findUnique: async (q: { where: { id: string } }) => (q.where.id === "fA" ? { name: "A file" } : null) },
   },
 }));
 vi.mock("@/lib/merge-apply", () => ({
@@ -73,6 +74,16 @@ describe("POST /api/schedule/merge/apply", () => {
     const r = await POST(upload(ok));
     expect(await r.json()).toMatchObject({ replay: true, runId: "run1" });
     expect(h.synced).toEqual([]);
+  });
+  // Review #3833: a retry after a lost reply may replay a file made under an earlier name; the page
+  // lists the file under the name the server keeps, never the name box's current text.
+  it("a reply names the file the merge was recorded for, as the server keeps it", async () => {
+    h.result = { ok: true, replay: true, runId: "run1", cells: [], fileId: "fA" };
+    expect(await (await POST(upload({ ...ok, newFileName: "B file" }))).json()).toMatchObject({ replay: true, fileId: "fA", fileLabel: "A file" });
+    h.result = { ok: true, replay: false, runId: "run2", cells: [], fileId: "fA" };
+    expect(await (await POST(upload(ok))).json()).toMatchObject({ fileId: "fA", fileLabel: "A file" });
+    h.result = { ok: true, replay: false, runId: "run3", cells: [], fileId: null };
+    expect(await (await POST(upload(ok))).json()).toMatchObject({ fileId: null, fileLabel: null });
   });
   it("someone who may not merge gets 403 and the upload is never read", async () => {
     h.perms = ["schedule:view"];

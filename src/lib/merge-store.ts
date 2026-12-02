@@ -9,6 +9,13 @@ import type { LayoutInput, LayoutTargets } from "./merge-layouts";
 import type { Prisma } from "@/generated/prisma/client";
 
 export const FILE_NAME_MAX = 80;
+
+/** Card #648 (review #3833): the name the server keeps for a file, for a reply that names it (a
+ *  retry may replay a file made under an earlier name). Null when there is none or it is gone. */
+export async function fileLabelOf(fileId: string | null): Promise<string | null> {
+  if (!fileId) return null;
+  return (await prisma.mergeFile.findUnique({ where: { id: fileId }, select: { name: true } }))?.name ?? null;
+}
 /** One lock for every write of other header names: a name may belong to one person only. */
 export const MERGE_ALIAS_LOCK_KEY = 0x59534d41; // "YSMA"
 export const MERGE_CODE_ALIAS_LOCK_KEY = 0x59534d43; // "YSMC" (card #629 slice 2)

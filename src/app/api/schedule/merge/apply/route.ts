@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { gated } from "@/lib/write-gate";
 import { readMergeForm, jsonField, bad } from "@/lib/merge-form";
 import { applyMerge } from "@/lib/merge-apply";
-import { FILE_NAME_MAX } from "@/lib/merge-store";
+import { FILE_NAME_MAX, fileLabelOf } from "@/lib/merge-store";
 import { PICKS_MAX } from "@/lib/merge-review";
 import { syncRequestApprovalsAfterCommit, visibleRequestChanges } from "@/lib/request-sync";
 
@@ -53,10 +53,11 @@ async function handlePOST(req: NextRequest) {
     void _ok;
     return NextResponse.json(rest, { status });
   }
-  if (r.replay) return NextResponse.json({ replay: true, runId: r.runId, fileId: r.fileId, requestChanges: [] });
+  const fileLabel = await fileLabelOf(r.fileId);
+  if (r.replay) return NextResponse.json({ replay: true, runId: r.runId, fileId: r.fileId, fileLabel, requestChanges: [] });
   const changes = await syncRequestApprovalsAfterCommit("merge", r.cells, v.userId);
   return NextResponse.json({
-    replay: false, runId: r.runId, cells: r.cells.length, fileId: r.fileId,
+    replay: false, runId: r.runId, cells: r.cells.length, fileId: r.fileId, fileLabel,
     requestChanges: visibleRequestChanges(changes, { permissions: v.permissions, staffId: v.staffId }),
   });
 }

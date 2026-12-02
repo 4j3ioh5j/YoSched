@@ -75,11 +75,13 @@ describe("renaming during Show on the schedule", () => {
   it("a new name is a new stage key, so a retry never replays the earlier name's file", () => {
     expect(dialog).toMatch(/onChange=\{\(e\) => \{ stageSeq\.current\+\+; stageKey\.current = crypto\.randomUUID\(\); setNewFileName\(e\.target\.value\); \}\}/);
   });
-  it("Show on the schedule and Apply label a new file with the name they sent", () => {
+  it("Show on the schedule and Apply label a new file with the server's name, else the name they sent", () => {
     for (const fn of ["async function stage(", "async function apply("]) {
       const s = body(dialog, fn, "\n  }\n");
       expect(s).toMatch(/const sentName = newFileName\.trim\(\);/);
-      expect(s).toMatch(/files: \[\.\.\.s\.files, \{ id, name: sentName \}\]/);
+      // Review #3833: the server's name for the file first (a replay may be of an earlier name).
+      expect(s).toMatch(/const name = typeof b\.fileLabel === "string" \? b\.fileLabel : sentName;/);
+      expect(s).toMatch(/files: \[\.\.\.s\.files, \{ id, name \}\]/);
       expect(s).not.toMatch(/const name = newFileName\.trim\(\);/);
     }
   });

@@ -318,8 +318,10 @@ export function MergeFileDialog({ onClose, onStaged, staff, shiftTypes }: {
         // A file named just now: keep its id, so a download right after is recorded for it (#3656).
         if (b?.fileId && !fileId) {
           const id = b.fileId as string;
+          // The name the server keeps: a retry may replay a file made under an earlier name.
+          const name = typeof b.fileLabel === "string" ? b.fileLabel : sentName;
           setFileId(id);
-          setStart((s) => (s && !s.files.some((f) => f.id === id) ? { ...s, files: [...s.files, { id, name: sentName }] } : s));
+          setStart((s) => (s && !s.files.some((f) => f.id === id) ? { ...s, files: [...s.files, { id, name }] } : s));
           setNewFileName("");
         }
         // No reload yet: the merged file can be downloaded first (the file and review stay here).
@@ -376,8 +378,10 @@ export function MergeFileDialog({ onClose, onStaged, staff, shiftTypes }: {
         // A file named just now: keep its id, as Apply does.
         if (b?.fileId && !fileId) {
           const id = b.fileId as string;
+          // The name the server keeps: a retry may replay a file made under an earlier name.
+          const name = typeof b.fileLabel === "string" ? b.fileLabel : sentName;
           setFileId(id);
-          setStart((s) => (s && !s.files.some((f) => f.id === id) ? { ...s, files: [...s.files, { id, name: sentName }] } : s));
+          setStart((s) => (s && !s.files.some((f) => f.id === id) ? { ...s, files: [...s.files, { id, name }] } : s));
           setNewFileName("");
         }
         setStageNote([
