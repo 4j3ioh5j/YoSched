@@ -10,6 +10,8 @@ const h = vi.hoisted(() => ({
   staffIds: ["a", "b"], shiftIds: ["or", "call"], warnings: new Map<string, { message: string }[]>(),
   journal: [] as Row[], baselines: new Map<string, Row>(), fileId: "f1" as string | null,
   rejJournal: [] as Row[], rejections: [] as Row[],
+  // Card #648 slice 3: file changes decided by the run, and their uploads.
+  pending: [] as Row[], imports: new Map<string, Row>(),
 }));
 vi.mock("../pay-periods-server", () => ({ getPayPeriods: async () => [] }));
 vi.mock("../merge-review-run", async (orig) => ({
@@ -26,7 +28,22 @@ vi.mock("../day-cap-db", async (orig) => ({
 vi.mock("../prisma", () => {
   const key = (s: string, d: Date) => `${s}|${d.toISOString().slice(0, 10)}`;
   const tx = {
-    $queryRaw: async (_s: TemplateStringsArray, id: string) => { h.log.push(`lockfile:${id}`); return []; },
+    $queryRaw: async (s: TemplateStringsArray, id: string) => { h.log.push(`${s.join("?").includes("merge_imports") ? "lockimport" : "lockfile"}:${id}`); return []; },
+    mergePendingCell: {
+      findMany: async (a: { where: { decisionRunId: string } }) => h.pending.filter((c) => c.decisionRunId === a.where.decisionRunId).map((c) => ({ ...c, import: h.imports.get(c.importId as string) })),
+      updateMany: async (a: { where: { id: string; decisionRunId: string }; data: Row }) => {
+        const c = h.pending.find((x) => x.id === a.where.id && x.decisionRunId === a.where.decisionRunId);
+        if (!c) return { count: 0 };
+        h.log.push(`pending:${c.id}`); Object.assign(c, a.data); return { count: 1 };
+      },
+    },
+    mergeImport: {
+      updateMany: async (a: { where: { id: string; closedByRunId: string }; data: Row }) => {
+        const i = h.imports.get(a.where.id);
+        if (!i || i.closedByRunId !== a.where.closedByRunId) return { count: 0 };
+        h.log.push(`reopen:${a.where.id}`); Object.assign(i, a.data); return { count: 1 };
+      },
+    },
     // Card #648: remembered rejections, restored by compare-and-set.
     mergeRejection: {
       findMany: async () => h.rejections.map((r) => ({ ...r })),
@@ -76,6 +93,7 @@ const liveAs = (staffId: string, s: typeof after, over: Row = {}) => ({ staffId,
 beforeEach(() => {
   h.log = []; h.staffIds = ["a", "b"]; h.shiftIds = ["or", "call"]; h.warnings = new Map();
   h.journal = []; h.baselines = new Map(); h.fileId = "f1"; h.rejJournal = []; h.rejections = [];
+  h.pending = []; h.imports = new Map();
   h.run = { id: "run1", undoState: "none" };
   h.cells = [
     // JSON from the database: keys in another order than the code writes them.
@@ -196,6 +214,40 @@ describe("undoMerge", () => {
       h.cells = [];
       h.journal = [];
       expect(await undoMerge("run1", { id: "u2" })).toMatchObject({ ok: false, status: 409 });
+    });
+  });
+
+  describe("card #648 slice 3: file changes decided on the schedule", () => {
+    const decidedOnly = (imp: Row, cellId = "p1") => {
+      h.cells = []; h.journal = []; h.rejJournal = [];
+      h.imports = new Map([["imp1", imp]]);
+      h.pending = [{ id: cellId, importId: "imp1", date: D, status: "approved", decisionRunId: "run1", revision: "after" }];
+    };
+    it("a run that only decided (an option YoSched already had) is undoable: the cell goes back to pending with a new revision, the upload reopens", async () => {
+      decidedOnly({ id: "imp1", generation: 4, closedAt: new Date(), closedByRunId: "run1", file: { importGeneration: 4 } });
+      const r = await undoMerge("run1", { id: "u2" });
+      expect(r).toMatchObject({ ok: true, state: "full", pendingRestored: 1, pendingLeftAlone: 0 });
+      expect(h.log).toContain("lockimport:imp1");
+      expect(h.log.indexOf("lockfile:f1")).toBeLessThan(h.log.indexOf("lockimport:imp1"));
+      expect(h.pending[0]).toMatchObject({ status: "pending", decisionRunId: null });
+      expect(h.pending[0].revision).not.toBe("after");
+      expect(h.log).toContain("reopen:imp1");
+    });
+    it("a newer upload replaced the changes (the generation moved on): the cell and the upload are left alone, partial", async () => {
+      decidedOnly({ id: "imp1", generation: 4, closedAt: new Date(), closedByRunId: "run1", file: { importGeneration: 5 } });
+      const r = await undoMerge("run1", { id: "u2" });
+      expect(r).toMatchObject({ ok: true, state: "partial", pendingRestored: 0, pendingLeftAlone: 1 });
+      expect(h.pending[0]).toMatchObject({ status: "approved", decisionRunId: "run1" });
+      expect(h.log.some((l) => l.startsWith("reopen:") || l.startsWith("pending:"))).toBe(false);
+    });
+    it("an upload still open (others wait) keeps open; an upload closed by another run is not reopened and its cells stay", async () => {
+      decidedOnly({ id: "imp1", generation: 4, closedAt: null, closedByRunId: null, file: { importGeneration: 4 } });
+      expect(await undoMerge("run1", { id: "u2" })).toMatchObject({ ok: true, state: "full", pendingRestored: 1 });
+      expect(h.log.some((l) => l.startsWith("reopen:"))).toBe(false);
+      h.run = { id: "run1", undoState: "none" }; h.log = [];
+      decidedOnly({ id: "imp1", generation: 4, closedAt: new Date(), closedByRunId: "run2", file: { importGeneration: 4 } });
+      expect(await undoMerge("run1", { id: "u2" })).toMatchObject({ ok: true, state: "partial", pendingLeftAlone: 1 });
+      expect(h.log.some((l) => l.startsWith("reopen:") || l.startsWith("pending:"))).toBe(false);
     });
   });
 });

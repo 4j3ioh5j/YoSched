@@ -19,6 +19,8 @@ type UnknownCode = { text: string; normalized: string; cells: { sheet: string; r
 type Row = DiffRow & { pick: ReviewPick; version: string | null; locked: boolean; warnings: Warning[]; sent?: { exportId: string; exportedAt: string } | null };
 type Review = {
   fileHash: string;
+  /** Card #648: differences dropped because this file's same proposal was rejected before. */
+  rejectedEarlier?: number;
   layout: { source: string; why?: string; name?: string | null; sheets?: string[] | null };
   headers: { sheet: string; headerRow: number; headers: string[]; dateCols: number[] }[];
   flags: { code: string; message: string }[];
@@ -53,7 +55,7 @@ type Review = {
 };
 type Start = { range: { start: string; end: string } | null; files: { id: string; name: string }[]; today: string; outputFormat?: "yosched" | "original" };
 type Person = { id: string; initials: string };
-type HistoryRun = { id: string; fileLabel: string; userName: string; fileName: string; rangeStart: string; rangeEnd: string; counts: { placed?: number; removed?: number }; undoState: string; createdAt: string };
+type HistoryRun = { id: string; fileLabel: string; userName: string; fileName: string; rangeStart: string; rangeEnd: string; counts: { placed?: number; removed?: number; rejected?: number }; undoState: string; createdAt: string };
 type ShiftLite = { id: string; code: string; dedicatedColumn?: boolean };
 
 const CLASS_LABELS: Record<DiffRow["class"], string> = {
@@ -587,7 +589,7 @@ export function MergeFileDialog({ onClose, onStaged, staff, shiftTypes }: {
                     <td className="p-1">{h.fileLabel}</td>
                     <td className="p-1">{h.rangeStart} to {h.rangeEnd}</td>
                     <td className="p-1">{h.userName}</td>
-                    <td className="p-1">{(h.counts.placed ?? 0) + (h.counts.removed ?? 0)} cells</td>
+                    <td className="p-1">{(h.counts.placed ?? 0) + (h.counts.removed ?? 0)} cells{h.counts.rejected ? `, ${h.counts.rejected} rejected` : ""}</td>
                     <td className="p-1">{h.undoState === "none"
                       ? <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} disabled={applying} onClick={() => void undo(h)}>Undo</button>
                       : h.undoState === "full" ? "Undone" : "Partly undone"}</td>
@@ -730,6 +732,7 @@ export function MergeFileDialog({ onClose, onStaged, staff, shiftTypes }: {
 
             <div className="flex flex-wrap items-center gap-2 text-sm text-slate-300">
               <span>{review.rows.length} difference{review.rows.length === 1 ? "" : "s"}</span>
+              {(review.rejectedEarlier ?? 0) > 0 && <span className="text-orange-300" title="Changes this file proposed before and you rejected (YoSched's value was kept). They are asked again only if the file proposes something else.">{review.rejectedEarlier} rejected earlier, not shown</span>}
               <select className={INPUT} value={classFilter} onChange={(e) => setClassFilter(e.target.value)}>
                 <option value="">All kinds</option>
                 {Object.entries(CLASS_LABELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}

@@ -7,6 +7,7 @@
  * left alone and listed. A backup version of each month comes before the writes. Scheduling
  * rules are not re-checked: Undo returns cells to what they were before the merge.
  */
+import { randomUUID } from "node:crypto";
 import { prisma } from "./prisma";
 import { DAY_CAP_TX, lockDayCaps } from "./day-cap-db";
 import { saveBackupVersions } from "./versions-db";
@@ -28,6 +29,9 @@ export type UndoResult =
     agreedLeftAlone: number;
     /** Card #648: remembered rejections not put back (a later decision or upload replaced them). */
     rejectionsLeftAlone: number;
+    /** Card #648 slice 3: file changes put back on the schedule, and those a newer upload replaced. */
+    pendingRestored: number;
+    pendingLeftAlone: number;
   }
   | { ok: false; status: number; error: string };
 
@@ -49,7 +53,9 @@ export async function undoMerge(runId: string, user: { id: string }, settings: M
   if (!head) return { ok: false, status: 404, error: "That merge is no longer in the history." };
   // Every date the run touched: its schedule cells, its agreed values AND (card #648) its remembered
   // rejections, so a run that only rejected is undoable.
-  const dates = [...head.cells, ...head.baselines, ...(head.rejections ?? [])].map((c) => day(c.date)).sort();
+  // Card #648 slice 3: and the file changes it decided on the schedule.
+  const decidedHead = await prisma.mergePendingCell.findMany({ where: { decisionRunId: runId }, select: { date: true } });
+  const dates = [...head.cells, ...head.baselines, ...(head.rejections ?? []), ...decidedHead].map((c) => day(c.date)).sort();
   // Card #611 slice 6b-2b: undoing a "marked as saved" confirmation always works, even one that
   // agreed nothing: it makes that download confirmable again (review #3656).
   const confirmRun = head.direction === "confirm-export";
@@ -64,6 +70,18 @@ export async function undoMerge(runId: string, user: { id: string }, settings: M
       if (lock.dates.length) await lockDayCaps(tx, lock.dates); // before any read
       // Card #648: (b) of the merge lock order, the file row.
       if (head.fileId) await lockMergeFiles(tx, [head.fileId]);
+      // Card #648 slice 3: (c) the imports of the file changes this run decided, in id order.
+      const decidedIds = await tx.mergePendingCell.findMany({ where: { decisionRunId: runId }, select: { importId: true } });
+      for (const id of [...new Set(decidedIds.map((c) => c.importId))].sort()) await tx.$queryRaw`SELECT id FROM "merge_imports" WHERE id = ${id} FOR UPDATE`;
+      const decided = decidedIds.length === 0 ? [] : await tx.mergePendingCell.findMany({
+        where: { decisionRunId: runId },
+        select: { id: true, importId: true, import: { select: { id: true, generation: true, closedAt: true, closedByRunId: true, file: { select: { importGeneration: true } } } } },
+      });
+      // A decided cell goes back to pending only while its upload is still the file's current one
+      // (open, or closed by this run); a newer upload replaced the others (review #3813).
+      const currentImport = (i: (typeof decided)[number]["import"]) => i.generation === i.file.importGeneration && (i.closedAt === null || i.closedByRunId === runId);
+      const backToPending = decided.filter((c) => currentImport(c.import));
+      const pendingLeftAlone = decided.length - backToPending.length;
       const run = await tx.mergeRun.findUnique({
         where: { id: runId },
         select: {
@@ -123,7 +141,7 @@ export async function undoMerge(runId: string, user: { id: string }, settings: M
       }
       // Card #648: remembered rejections, each by compare-and-set on its revision.
       const rej = await undoRejections(tx, run.fileId, run.rejections ?? []);
-      const state = leftAlone.length === 0 && agreedLeftAlone === 0 && rej.leftAlone === 0 ? "full" : "partial";
+      const state = leftAlone.length === 0 && agreedLeftAlone === 0 && rej.leftAlone === 0 && pendingLeftAlone === 0 ? "full" : "partial";
       // Claim the run (undone once): a second Undo, or one racing this, finds it no longer "none".
       const { count } = await tx.mergeRun.updateMany({ where: { id: runId, undoState: "none" }, data: { undoState: state, undoneAt: new Date() } });
       if (count === 0) throw new Refused(409, "That merge was already undone.");
@@ -155,8 +173,19 @@ export async function undoMerge(runId: string, user: { id: string }, settings: M
         }
       }
       if (agreedBack.length) await tx.mergeFile.update({ where: { id: run.fileId! }, data: { updatedAt: new Date() } });
+      if (backToPending.length) {
+        for (const c of backToPending) {
+          await tx.mergePendingCell.updateMany({
+            where: { id: c.id, decisionRunId: runId },
+            data: { status: "pending", revision: randomUUID(), decisionRunId: null, decidedAt: null, decidedBy: null },
+          });
+        }
+        const reopen = [...new Set(backToPending.filter((c) => c.import.closedByRunId === runId).map((c) => c.importId))];
+        for (const id of reopen) await tx.mergeImport.updateMany({ where: { id, closedByRunId: runId }, data: { closedAt: null, closedByRunId: null } });
+      }
       if (confirmRun) await tx.mergeExport.updateMany({ where: { confirmedRunId: runId }, data: { confirmedAt: null, confirmedRunId: null } });
-      return { ok: true as const, state, restored: restore.map((r) => ({ staffId: r.staffId, date: day(r.date) })), leftAlone, warnings, agreedLeftAlone, rejectionsLeftAlone: rej.leftAlone };
+      return { ok: true as const, state, restored: restore.map((r) => ({ staffId: r.staffId, date: day(r.date) })), leftAlone, warnings, agreedLeftAlone, rejectionsLeftAlone: rej.leftAlone,
+        pendingRestored: backToPending.length, pendingLeftAlone };
     }, DAY_CAP_TX);
   } catch (e) {
     if (e instanceof Refused) return { ok: false, status: e.status, error: e.message };

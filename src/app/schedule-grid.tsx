@@ -111,6 +111,7 @@ import { gridModalOpen } from "@/lib/grid-modal-guard";
 import { ExportYearDialog } from "./export-year-dialog";
 import { MergeFileDialog } from "./merge-file-dialog";
 import { fileChangeMarks, type FileMark, type PendingView } from "@/lib/file-change-marks";
+import { decidedText, fileKeysTarget, planFileDecisions, targetCells, warningText } from "@/lib/file-change-decide";
 import { exportYearChoices } from "@/lib/export-filename";
 import { BASE_PATH } from "@/lib/base-path";
 
@@ -589,6 +590,8 @@ export function ScheduleGrid({
   // Card #648: file changes shown on the schedule ("FL"): a display toggle beside RQ, remembered
   // per browser; off on the server and the first render, restored before paint.
   const [showFileChanges, setShowFileChanges] = useState(false);
+  const showFileChangesRef = useRef(false);
+  useEffect(() => { showFileChangesRef.current = showFileChanges; }, [showFileChanges]);
   useLayoutEffect(() => {
     // A one-time restore from storage after hydration (the documented exception to this rule).
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -1230,6 +1233,8 @@ export function ScheduleGrid({
   const fileMarks = useMemo(() => (showFileChanges && !liveMode && pendingView
     ? fileChangeMarks(pendingView, (id) => shiftTypeMap.get(id)?.code ?? "?", (sid, d) => assignmentMap.get(`${sid}:${d}`)?.shiftTypeId ?? null)
     : new Map<string, FileMark>()), [showFileChanges, liveMode, pendingView, shiftTypeMap, assignmentMap]);
+  const fileMarksRef = useRef(fileMarks);
+  useEffect(() => { fileMarksRef.current = fileMarks; }, [fileMarks]);
   // Card #468: shift display order, so a cell's combined request codes read in the same order
   // however the requests were entered.
   const shiftRankOf = useMemo(() => {
@@ -2693,6 +2698,13 @@ export function ScheduleGrid({
       // blocked in Live/auto-gen mode, where requests sit outside the sandbox.
       if (!liveModeRef.current && !picker && canEdit && !activeDedCol && (activeRow || selection.size > 0) && !e.metaKey && !e.ctrlKey && (e.key === "+" || e.key === "!" || e.key === "^")) {
         e.preventDefault();
+        // Card #648 slice 3: with file changes shown and one in a target cell, "+" / "!" decide the
+        // file changes INSTEAD of requests, never both (review #3841); "^" only resets requests.
+        const keyCells = targetCells(selection, activeCol, activeRow);
+        if (e.key !== "^" && fileKeysTarget(showFileChangesRef.current, fileMarksRef.current, keyCells)) {
+          void fileDecideRef.current(e.key === "+" ? "approve" : "reject");
+          return;
+        }
         requestApproveRef.current(e.key === "+" ? "approved" : e.key === "!" ? "declined" : "pending");
         return;
       }
@@ -3734,6 +3746,61 @@ export function ScheduleGrid({
   const requestApproveRef = useRef(handleRequestSetStatus);
   useEffect(() => { requestApproveRef.current = handleRequestSetStatus; }, [handleRequestSetStatus]);
 
+  // Card #648 slice 3: Approve / Reject the file changes (FL marks) in the selected cells, like
+  // requests ("+" / "!" while FL is on). One request per upload, each with its own key; the server
+  // checks everything again. Unseen rule warnings are confirmed once and sent back as seen. Written
+  // cells reload the page (as a merge does); otherwise the marks are read again.
+  const fileDeciding = useRef(false);
+  const handleFileDecide = useCallback(async (action: "approve" | "reject") => {
+    if (fileDeciding.current || liveModeRef.current || !canEdit) return;
+    const cells = targetCells(selection, activeCol, activeRow);
+    // Classed against what the page shows now: a change that became a conflict needs a choice.
+    const plan = planFileDecisions(fileMarks, cells, action, (sid, d) => assignmentMap.get(`${sid}:${d}`)?.shiftTypeId ?? null);
+    if (plan.batches.length === 0) { if (plan.needChoice) setPasteToast(decidedText({}, plan.needChoice)); return; }
+    fileDeciding.current = true;
+    const total = { approved: 0, rejected: 0, alreadyMatched: 0 };
+    let wrote = false;
+    let problem: string | null = null;
+    try {
+      batches: for (const b of plan.batches) {
+        const applyKey = crypto.randomUUID();
+        let seenWarnings: string[] = [];
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const r = await fetch("/api/schedule/merge/pending/decide", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ importId: b.importId, decisions: b.decisions, seenWarnings, applyKey }),
+          }).catch(() => null);
+          const j = r ? await r.json().catch(() => null) : null;
+          if (r?.ok) {
+            total.approved += Number(j?.approved ?? 0); total.rejected += Number(j?.rejected ?? 0); total.alreadyMatched += Number(j?.alreadyMatched ?? 0);
+            if (Number(j?.cells ?? 0) > 0 || j?.replay) wrote = true;
+            continue batches;
+          }
+          if (r?.status === 409 && Array.isArray(j?.unseen) && attempt === 0) {
+            const list = [...new Set((j.unseen as string[]).map(warningText))].join("\n");
+            if (!window.confirm(`Approving these file changes breaks scheduling rules:\n\n${list}\n\nApprove anyway?`)) { problem = "Nothing approved."; break batches; }
+            seenWarnings = j.unseen as string[];
+            continue;
+          }
+          if (r?.status === 409 && Array.isArray(j?.needChoice)) { problem = `${j.needChoice.length} file change${j.needChoice.length === 1 ? " needs" : "s need"} a choice: YoSched and the file both changed there since they last agreed.`; break batches; }
+          problem = typeof j?.error === "string" ? j.error : "The file changes could not be decided. Try again.";
+          break batches;
+        }
+      }
+    } finally {
+      fileDeciding.current = false;
+    }
+    if (wrote) {
+      if (problem) window.alert(problem);
+      window.location.reload();
+      return;
+    }
+    setFileRefresh((n) => n + 1);
+    setPasteToast(problem ?? decidedText(total, plan.needChoice));
+  }, [canEdit, selection, activeCol, activeRow, fileMarks, assignmentMap]);
+  const fileDecideRef = useRef(handleFileDecide);
+  useEffect(() => { fileDecideRef.current = handleFileDecide; }, [handleFileDecide]);
+
   // Delete an existing request (the × in the picker's request list).
   const handleDeleteRequest = useCallback(async (id: string) => {
     if (liveMode) return; // requests are not part of the Live what-if sandbox
@@ -4564,6 +4631,27 @@ export function ScheduleGrid({
           >
             FL
           </button>
+        )}
+        {/* Card #648 slice 3: decide the file changes in the selected cells (also "+" / "!" while FL is on). */}
+        {canEdit && showFileChanges && !liveMode && (
+          <>
+            <button
+              onClick={() => void fileDecideRef.current("approve")}
+              disabled={!!activeDedCol || !(selection.size > 0 || (activeRow && activeCol))}
+              className="px-3 py-1 text-sm bg-orange-800 hover:bg-orange-700 disabled:opacity-50 rounded transition-colors text-orange-50"
+              title="Take the file's value in the selected cells (+). Files that disagree, and changes made on both sides, need a choice."
+            >
+              Approve file
+            </button>
+            <button
+              onClick={() => void fileDecideRef.current("reject")}
+              disabled={!!activeDedCol || !(selection.size > 0 || (activeRow && activeCol))}
+              className="px-3 py-1 text-sm bg-slate-700 hover:bg-slate-600 disabled:opacity-50 rounded transition-colors text-orange-200"
+              title="Keep YoSched's value in the selected cells and remember it for this file (!)"
+            >
+              Reject file
+            </button>
+          </>
         )}
         {/* Card #173: a visible way to approve every pending request in the selected
             cells — the same action as the + key (requestApproveRef). Same gates as the

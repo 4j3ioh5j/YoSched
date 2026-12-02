@@ -18,6 +18,7 @@ async function handlePOST(_req: NextRequest, { params }: Ctx) {
   const changes = r.restored.length ? await syncRequestApprovalsAfterCommit("merge-undo", r.restored, a.userId) : [];
   return NextResponse.json({
     state: r.state, restored: r.restored.length, leftAlone: r.leftAlone, warnings: r.warnings, agreedLeftAlone: r.agreedLeftAlone,
+    pendingRestored: r.pendingRestored, pendingLeftAlone: r.pendingLeftAlone,
     requestChanges: visibleRequestChanges(changes, { permissions: a.permissions, staffId: a.staffId }),
   });
 }

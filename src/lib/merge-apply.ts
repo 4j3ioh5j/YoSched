@@ -20,7 +20,9 @@ import { computeReview, NOTHING_COMPARED, loadMergeData, liveSpan, type LiveRow,
 import { DAY_CAP_TX, dateKeysBetween, lockDayCaps } from "./day-cap-db";
 import { saveBackupVersions } from "./versions-db";
 import { resolveAutoOverride } from "./assignment-attribution";
-import { clearRejections, lockMergeFiles } from "./merge-rejections";
+import { clearRejections, lockMergeFiles, rejectCells, type RejectItem } from "./merge-rejections";
+import type { Prisma } from "@/generated/prisma/client";
+import type { Warning } from "./merge-review-run";
 
 export type ApplyArgs = ReviewArgs & {
   picks: Record<string, ReviewPick>;
@@ -112,16 +114,6 @@ export async function applyMerge(a: ApplyArgs): Promise<ApplyOk | ApplyFail> {
       if (vanished.length) throw new MergeRefused({ ok: false, status: 409, error: "The file or its columns no longer give what the review showed. Review again.", vanished });
       if (staleKeys.length) throw new MergeRefused({ ok: false, status: 409, error: "Someone changed the schedule after the review. Review again.", stale: staleKeys });
 
-      const seen = new Set(a.seenWarnings);
-      const unseen: string[] = [];
-      for (const w of writes) {
-        for (const warning of c.warnings.get(w.key) ?? []) {
-          if (warning.blocking) throw new MergeRefused({ ok: false, status: 409, error: `${warning.message} This must be resolved before merging.` });
-          if (!seen.has(warning.id)) unseen.push(warning.id);
-        }
-      }
-      if (unseen.length) throw new MergeRefused({ ok: false, status: 409, error: "There are warnings the review did not show. Review again.", unseen });
-
       // Agreed values move forward (slice 6a) only for a file identity, where both sides now agree:
       // cells that already agreed, and every applied file pick except an option chosen from a file
       // that contradicts itself (the file still disagrees there).
@@ -129,77 +121,16 @@ export async function applyMerge(a: ApplyArgs): Promise<ApplyOk | ApplyFail> {
       if (writes.length === 0 && !(remember && c.equal.length > 0)) {
         throw new MergeRefused({ ok: false, status: 400, error: "No difference is set to take the file's value." });
       }
-      const label = snap.file?.name ?? a.newFileName ?? a.fileName;
-      if (writes.length) {
-        const changedMonths = monthDays(writes.reduce((m, w) => (w.date < m ? w.date : m), writes[0].date), writes.reduce((m, w) => (w.date > m ? w.date : m), writes[0].date)).months;
-        await saveBackupVersions(tx, changedMonths, `Auto-backup before merging ${label}`.slice(0, 200));
-      }
-
-      let fileId = snap.file?.id ?? null;
-      if (!fileId && a.newFileName) {
-        try {
-          fileId = (await tx.mergeFile.create({ data: { name: a.newFileName }, select: { id: true } })).id;
-        } catch (e) {
-          if ((e as { code?: string }).code === "P2002") throw new MergeRefused({ ok: false, status: 409, error: `A file named "${a.newFileName}" already exists. Choose it from the list.` });
-          throw e;
-        }
-      }
-
-      const cells: { staffId: string; date: Date; before: CellState; after: CellState }[] = [];
-      for (const w of writes) {
-        const before = c.live.get(w.key) ?? null;
-        const where = { staffId_date: { staffId: w.staffId, date: asDate(w.date) } };
-        let after: CellState = null;
-        if (w.shiftTypeId === null) {
-          const { count } = await tx.assignment.deleteMany({ where: { staffId: w.staffId, date: asDate(w.date), isLocked: false } });
-          if (before && count !== 1) throw new MergeRefused({ ok: false, status: 409, error: "Someone changed the schedule after the review. Review again.", stale: [w.key] });
-        } else {
-          const row = await tx.assignment.upsert({
-            where,
-            update: { shiftTypeId: w.shiftTypeId, source: "imported", updatedBy: a.user.id, autoShiftTypeId: resolveAutoOverride(before, w.shiftTypeId) },
-            create: { staffId: w.staffId, date: asDate(w.date), shiftTypeId: w.shiftTypeId, source: "imported", updatedBy: a.user.id },
-          });
-          after = stateOf(row as LiveRow);
-        }
-        cells.push({ staffId: w.staffId, date: asDate(w.date), before: stateOf(before), after });
-      }
-
       const agreed = new Map<string, { staffId: string; date: string; value: string | null }>();
-      if (fileId) {
-        for (const e of c.equal) agreed.set(`${e.staffId}|${e.date}`, { staffId: e.staffId, date: e.date, value: e.shiftTypeId });
-        for (const w of writes) if (rowByKey.get(w.key)?.class !== "in-file-conflict") agreed.set(w.key, { staffId: w.staffId, date: w.date, value: w.shiftTypeId });
-      }
-      const placed = writes.filter((w) => w.shiftTypeId !== null).length;
-      const run = await tx.mergeRun.create({
-        data: {
-          fileId, fileLabel: label, userId: a.user.id, userName: a.user.name, fileName: a.fileName.slice(0, 200), fileHash,
-          rangeStart: asDate(a.range.start), rangeEnd: asDate(a.range.end), direction: "into-yosched",
-          counts: { placed, removed: writes.length - placed, agreed: agreed.size }, applyKey: a.applyKey,
-        },
-        select: { id: true },
+      for (const e of c.equal) agreed.set(`${e.staffId}|${e.date}`, { staffId: e.staffId, date: e.date, value: e.shiftTypeId });
+      for (const w of writes) if (rowByKey.get(w.key)?.class !== "in-file-conflict") agreed.set(w.key, { staffId: w.staffId, date: w.date, value: w.shiftTypeId });
+      const run = await commitMerge(tx, {
+        file: snap.file, newFileName: a.newFileName, label: snap.file?.name ?? a.newFileName ?? a.fileName, user: a.user, fileName: a.fileName, fileHash,
+        range: a.range, direction: "into-yosched", applyKey: a.applyKey, writes, live: c.live, warnings: c.warnings, seenWarnings: a.seenWarnings,
+        agreed: [...agreed.values()], baselines: snap.baselines ?? [], rejects: [], historyDays: a.settings.historyDays,
       });
-      if (fileId && agreed.size) {
-        const prior = new Map<string, { value: string | null; revision: string | null }>(
-          (snap.baselines ?? []).map((b) => [`${b.staffId}|${day(b.date)}`, { value: b.value, revision: b.revision ?? null }]),
-        );
-        const targets = [...agreed.values()];
-        await tx.mergeBaseline.deleteMany({ where: { fileId, OR: targets.map((t) => ({ staffId: t.staffId, date: asDate(t.date) })) } });
-        await tx.mergeBaseline.createMany({ data: targets.map((t) => ({ fileId: fileId!, staffId: t.staffId, date: asDate(t.date), value: t.value, revision: run.id })) });
-        await tx.mergeRunBaseline.createMany({
-          data: targets.map((t) => {
-            const was = prior.get(`${t.staffId}|${t.date}`);
-            return { runId: run.id, staffId: t.staffId, date: asDate(t.date), existed: !!was, before: was?.value ?? null, beforeRevision: was?.revision ?? null, after: t.value, afterRevision: run.id };
-          }),
-        });
-        // Card #648: both sides now agree on these cells, so a rejection remembered there is cleared
-        // (a tombstone carrying this run, which Undo restores by compare-and-set).
-        await clearRejections(tx, fileId, run.id, targets);
-        // A Forget from a page loaded before this merge must now be refused (its version is stale).
-        await tx.mergeFile.update({ where: { id: fileId }, data: { updatedAt: new Date() } });
-      }
-      if (cells.length) await tx.mergeRunCell.createMany({ data: cells.map((x) => ({ runId: run.id, staffId: x.staffId, date: x.date, before: x.before ?? undefined, after: x.after ?? undefined })) });
-      await tx.mergeRun.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - a.settings.historyDays * 86_400_000) } } });
-      return { ok: true as const, replay: false, runId: run.id, cells: writes.map((w) => ({ staffId: w.staffId, date: w.date })), fileId };
+      const fileId = run.fileId;
+      return { ok: true as const, replay: false, runId: run.runId, cells: writes.map((w) => ({ staffId: w.staffId, date: w.date })), fileId };
     }, DAY_CAP_TX);
   } catch (e) {
     if (e instanceof MergeRefused) return e.fail;
@@ -209,4 +140,127 @@ export async function applyMerge(a: ApplyArgs): Promise<ApplyOk | ApplyFail> {
     }
     throw e;
   }
+}
+
+type Tx = Prisma.TransactionClient;
+export type MergeWrite = { key: string; staffId: string; date: string; shiftTypeId: string | null };
+export type CommitInput = {
+  /** The file identity (locked by the caller), or null for an unnamed file. */
+  file: { id: string; name: string } | null;
+  /** Apply only: a name for a new file identity, created here. */
+  newFileName: string | null;
+  label: string;
+  user: { id: string; name: string };
+  fileName: string;
+  fileHash: string;
+  range: { start: string; end: string };
+  direction: "into-yosched" | "decide";
+  applyKey: string;
+  writes: readonly MergeWrite[];
+  /** The live cells read under the locks ("staffId|date"). */
+  live: ReadonlyMap<string, LiveRow>;
+  /** Rule checks on the whole proposed schedule, per written cell. */
+  warnings: ReadonlyMap<string, readonly Warning[]>;
+  seenWarnings: readonly string[];
+  /** Cells where both sides now agree: the agreed value moves to these (a named file only). */
+  agreed: readonly { staffId: string; date: string; value: string | null }[];
+  /** The file's agreed values as read under the locks (the before-image for Undo). */
+  baselines: readonly { staffId: string; date: Date; value: string | null; revision?: string | null }[];
+  /** Card #648: "YoSched is right" for these cells (a reject on the schedule). */
+  rejects: readonly RejectItem[];
+  extraCounts?: Record<string, number>;
+  historyDays: number;
+};
+
+/** A blocking warning refuses; a warning the page did not show refuses with its id. */
+export function refuseUnseen(writes: readonly MergeWrite[], warnings: ReadonlyMap<string, readonly Warning[]>, seenWarnings: readonly string[]): void {
+  const seen = new Set(seenWarnings);
+  const unseen: string[] = [];
+  for (const w of writes) {
+    for (const warning of warnings.get(w.key) ?? []) {
+      if (warning.blocking) throw new MergeRefused({ ok: false, status: 409, error: `${warning.message} This must be resolved before merging.` });
+      if (!seen.has(warning.id)) unseen.push(warning.id);
+    }
+  }
+  if (unseen.length) throw new MergeRefused({ ok: false, status: 409, error: "There are warnings the review did not show. Review again.", unseen });
+}
+
+/**
+ * Card #648 slice 3: the ONE commit of a merge, shared by Apply (the file read again) and the
+ * decisions on the schedule (stored file changes). Runs inside the caller's transaction, after the
+ * merge lock order and every check of its source. Warnings, then a backup version of each changed
+ * month, the cells (source "imported"), the run with full before/after cells, the agreed values
+ * with their before-image, the rejections cleared where both sides agree and remembered where
+ * YoSched was kept, and old history pruned.
+ */
+export async function commitMerge(tx: Tx, k: CommitInput): Promise<{ runId: string; fileId: string | null }> {
+  refuseUnseen(k.writes, k.warnings, k.seenWarnings);
+  const { writes } = k;
+  if (writes.length) {
+    const changedMonths = monthDays(writes.reduce((m, w) => (w.date < m ? w.date : m), writes[0].date), writes.reduce((m, w) => (w.date > m ? w.date : m), writes[0].date)).months;
+    await saveBackupVersions(tx, changedMonths, `Auto-backup before merging ${k.label}`.slice(0, 200));
+  }
+
+  let fileId = k.file?.id ?? null;
+  if (!fileId && k.newFileName) {
+    try {
+      fileId = (await tx.mergeFile.create({ data: { name: k.newFileName }, select: { id: true } })).id;
+    } catch (e) {
+      if ((e as { code?: string }).code === "P2002") throw new MergeRefused({ ok: false, status: 409, error: `A file named "${k.newFileName}" already exists. Choose it from the list.` });
+      throw e;
+    }
+  }
+
+  const cells: { staffId: string; date: Date; before: CellState; after: CellState }[] = [];
+  for (const w of writes) {
+    const before = k.live.get(w.key) ?? null;
+    const where = { staffId_date: { staffId: w.staffId, date: asDate(w.date) } };
+    let after: CellState = null;
+    if (w.shiftTypeId === null) {
+      const { count } = await tx.assignment.deleteMany({ where: { staffId: w.staffId, date: asDate(w.date), isLocked: false } });
+      if (before && count !== 1) throw new MergeRefused({ ok: false, status: 409, error: "Someone changed the schedule after the review. Review again.", stale: [w.key] });
+    } else {
+      const row = await tx.assignment.upsert({
+        where,
+        update: { shiftTypeId: w.shiftTypeId, source: "imported", updatedBy: k.user.id, autoShiftTypeId: resolveAutoOverride(before, w.shiftTypeId) },
+        create: { staffId: w.staffId, date: asDate(w.date), shiftTypeId: w.shiftTypeId, source: "imported", updatedBy: k.user.id },
+      });
+      after = stateOf(row as LiveRow);
+    }
+    cells.push({ staffId: w.staffId, date: asDate(w.date), before: stateOf(before), after });
+  }
+
+  const agreed = fileId ? k.agreed : [];
+  const placed = writes.filter((w) => w.shiftTypeId !== null).length;
+  const run = await tx.mergeRun.create({
+    data: {
+      fileId, fileLabel: k.label, userId: k.user.id, userName: k.user.name, fileName: k.fileName.slice(0, 200), fileHash: k.fileHash,
+      rangeStart: asDate(k.range.start), rangeEnd: asDate(k.range.end), direction: k.direction,
+      counts: { placed, removed: writes.length - placed, agreed: agreed.length, ...(k.rejects.length ? { rejected: k.rejects.length } : {}), ...(k.extraCounts ?? {}) },
+      applyKey: k.applyKey,
+    },
+    select: { id: true },
+  });
+  if (fileId && agreed.length) {
+    const prior = new Map<string, { value: string | null; revision: string | null }>(
+      k.baselines.map((b) => [`${b.staffId}|${day(b.date)}`, { value: b.value, revision: b.revision ?? null }]),
+    );
+    await tx.mergeBaseline.deleteMany({ where: { fileId, OR: agreed.map((t) => ({ staffId: t.staffId, date: asDate(t.date) })) } });
+    await tx.mergeBaseline.createMany({ data: agreed.map((t) => ({ fileId: fileId!, staffId: t.staffId, date: asDate(t.date), value: t.value, revision: run.id })) });
+    await tx.mergeRunBaseline.createMany({
+      data: agreed.map((t) => {
+        const was = prior.get(`${t.staffId}|${t.date}`);
+        return { runId: run.id, staffId: t.staffId, date: asDate(t.date), existed: !!was, before: was?.value ?? null, beforeRevision: was?.revision ?? null, after: t.value, afterRevision: run.id };
+      }),
+    });
+    // Card #648: both sides now agree on these cells, so a rejection remembered there is cleared
+    // (a tombstone carrying this run, which Undo restores by compare-and-set).
+    await clearRejections(tx, fileId, run.id, agreed);
+  }
+  if (fileId && k.rejects.length) await rejectCells(tx, fileId, run.id, k.rejects);
+  // A Forget from a page loaded before this merge must now be refused (its version is stale).
+  if (fileId && (agreed.length || k.rejects.length)) await tx.mergeFile.update({ where: { id: fileId }, data: { updatedAt: new Date() } });
+  if (cells.length) await tx.mergeRunCell.createMany({ data: cells.map((x) => ({ runId: run.id, staffId: x.staffId, date: x.date, before: x.before ?? undefined, after: x.after ?? undefined })) });
+  await tx.mergeRun.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - k.historyDays * 86_400_000) } } });
+  return { runId: run.id, fileId };
 }
