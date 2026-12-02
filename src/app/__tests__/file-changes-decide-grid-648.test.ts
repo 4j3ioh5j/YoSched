@@ -36,6 +36,11 @@ describe("deciding file changes on the grid", () => {
     expect(keys).toContain("const keyCells = targetCells(selection, activeCol, activeRow);");
     expect(grid).toMatch(/useEffect\(\(\) => \{ fileMarksRef\.current = fileMarks; \}, \[fileMarks\]\);/);
   });
+  it("a reply that arrives after the page is gone does nothing (no reload of the next page; review #3853)", () => {
+    const after = fn.slice(fn.indexOf("fileDeciding.current = false;"));
+    expect(after).toMatch(/^fileDeciding\.current = false;\s*\}\s*(\/\/[^\n]*\n\s*)?if \(!printMountedRef\.current\) return;/);
+    expect(after.indexOf("if (!printMountedRef.current) return;")).toBeLessThan(after.indexOf("window.location.reload()"));
+  });
   it("a refusal reads the marks again", () => {
     expect(fn).toMatch(/if \(wrote\) \{[\s\S]*\}\s*setFileRefresh\(\(n\) => n \+ 1\);/);
   });

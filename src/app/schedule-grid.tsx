@@ -3795,6 +3795,8 @@ export function ScheduleGrid({
     } finally {
       fileDeciding.current = false;
     }
+    // The page was left while the reply was on its way: nothing to show, and no reload of the next page (review #3853).
+    if (!printMountedRef.current) return;
     const { total, wrote, problem } = r;
     if (wrote) {
       if (problem) window.alert(problem);
