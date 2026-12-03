@@ -22,15 +22,15 @@ describe("dateKeysBetween", () => {
 });
 
 describe("lockDayCaps", () => {
-  it("issues one two-int advisory lock per date, ascending, with the YSDC namespace", async () => {
+  it("issues one schedule-scoped advisory lock per date, ascending, in the day-cap namespace (card #612)", async () => {
     const calls: { sql: string; values: unknown[] }[] = [];
     const tx = { $executeRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => { calls.push({ sql: strings.join("$"), values }); return 1; } };
     await lockDayCaps(tx, ["2026-11-10", "2026-11-09", "2026-11-09"]);
     expect(calls.map((c) => c.values)).toEqual([[DAY_CAP_LOCK_NS, "2026-11-09"], [DAY_CAP_LOCK_NS, "2026-11-10"]]);
     for (const c of calls) {
-      expect(c.sql).toMatch(/pg_advisory_xact_lock\(\$::int, hashtext\(\$::text\)\)/);
+      expect(c.sql).toMatch(/pg_advisory_xact_lock\(hashtextextended\(current_schema\(\) \|\| ':' \|\| \$::text \|\| ':' \|\| \$::text, 0\)\)/);
     }
-    expect(DAY_CAP_LOCK_NS).toBe(0x59534443);
+    expect(DAY_CAP_LOCK_NS).toBe("day-cap");
   });
 
   it("issues nothing for no dates", async () => {

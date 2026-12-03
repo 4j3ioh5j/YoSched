@@ -4,6 +4,7 @@ import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { encrypt, decrypt } from "@/lib/crypto";
 import { writeGate } from "@/lib/write-gate";
+import { inResolvedSchedule, resolveSchedule, type ScheduleRef } from "@/lib/schedule-context";
 import { decodeBackup, encodeBackup, BackupFileError, MAX_FILE_BYTES } from "./format";
 import { planSafetyPrune } from "./auto";
 import { listBackupFolder, removeFiles, writeAtomic } from "./files";
@@ -19,8 +20,19 @@ const TX = { timeout: 120_000, maxWait: 30_000 };
 /** The largest file a restore accepts — and so the largest any backup may be (card #315). */
 export const MAX_UPLOAD_BYTES = MAX_FILE_BYTES;
 
-export function backupDir(): string {
+/** The folder every schedule's backup folder lives in. */
+export function backupRoot(): string {
   return process.env.YOSCHED_BACKUP_DIR || path.join(os.homedir(), "yosched-backups");
+}
+
+/** Card #612: the current schedule's backup folder. The first schedule (schema public) keeps the
+ *  folder it has always used; every other schedule has its own folder under schedules/. */
+export async function backupDir(): Promise<string> {
+  return scheduleBackupDir(await resolveSchedule());
+}
+
+export function scheduleBackupDir(ref: ScheduleRef): string {
+  return ref.schemaName === "public" ? backupRoot() : path.join(backupRoot(), "schedules", ref.id);
 }
 
 const secrets: SecretCodec = { reveal: decrypt, protect: encrypt };
@@ -80,13 +92,15 @@ export class NotEmptyError extends Error {
 /** Written whole and synced, folder included, before the restore replaces anything (r1). */
 async function writeSafetyFile(bytes: Buffer): Promise<string> {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  return writeAtomic(backupDir(), `pre-restore-${stamp}.yosched-backup`, bytes);
+  return writeAtomic(await backupDir(), `pre-restore-${stamp}.yosched-backup`, bytes);
 }
 
 /** Replace everything with the file's contents. "initial" only on an empty install;
  *  "replace" first saves what is there now (encrypted with the same passphrase). */
 export async function restoreBackup(bytes: Buffer, passphrase: string, mode: "initial" | "replace", keyFile: Buffer | null = null): Promise<{ counts: Record<string, number>; safetyFile: string | null }> {
   const payload = (await decodeBackup(bytes, passphrase, { keyFile })) as BackupPayload; // CPU work, outside the gate
+  // Card #612: one schedule for the whole restore, the safety-copy prune after the gate included.
+  return inResolvedSchedule(async () => {
   const result = await writeGate.exclusive(() => prisma.$transaction(async (tx) => {
     const db = asDb(tx);
     const catalog = await readCatalog(db);
@@ -109,13 +123,14 @@ export async function restoreBackup(bytes: Buffer, passphrase: string, mode: "in
   }, TX));
   if (result.safetyFile) await pruneSafetyFiles(path.basename(result.safetyFile));
   return result;
+  });
 }
 
 /** Card #315: keep only the newest N safety copies (N from the restored settings). Never fails a restore. */
 async function pruneSafetyFiles(made: string): Promise<void> {
   try {
     const row = await prisma.backupSettings.findUnique({ where: { id: "default" }, select: { keepSafety: true } });
-    const dir = backupDir();
+    const dir = await backupDir();
     await removeFiles(dir, planSafetyPrune(await listBackupFolder(dir), row?.keepSafety ?? 10, made));
   } catch (e) {
     console.error(`[backup] old safety copies couldn't be removed: ${e instanceof Error ? e.message : String(e)}`);

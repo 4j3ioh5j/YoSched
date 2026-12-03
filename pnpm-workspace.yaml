@@ -1,5 +1,6 @@
 allowBuilds:
   '@prisma/engines': true
+  '@embedded-postgres/linux-x64': true
   esbuild: true
   prisma: true
   sharp: true

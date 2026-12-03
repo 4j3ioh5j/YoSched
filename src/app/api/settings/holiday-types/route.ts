@@ -1,4 +1,5 @@
 import { getSession } from "@/lib/auth-guard";
+import { advisoryXactLock } from "@/lib/advisory-lock";
 import { prisma } from "@/lib/prisma";
 import { NextRequest, NextResponse } from "next/server";
 import { HOLIDAY_RULES_LOCK_KEY } from "@/lib/holiday-rules-db";
@@ -63,7 +64,7 @@ async function handleDELETE(req: NextRequest) {
   const id = body.id;
   await prisma.$transaction(async (tx) => {
     // Same lock as the rules: a rules save in flight never sees half a deletion.
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(${HOLIDAY_RULES_LOCK_KEY}::bigint)`;
+    await advisoryXactLock(tx, HOLIDAY_RULES_LOCK_KEY);
     await tx.holidayType.deleteMany({ where: { id } });
   });
   return NextResponse.json({ ok: true });

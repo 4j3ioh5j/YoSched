@@ -39,6 +39,16 @@ pnpm install --frozen-lockfile
 
 echo "--- prisma generate"
 npx prisma generate
+# Card #612: the directory (companies and their schedules) has its own client.
+npx prisma generate --config prisma.dir.config.ts
+
+# Card #612: the directory's migrations run BEFORE the build. They only add (schema yosched_dir,
+# which the running build never reads), and the new build may read the directory while it builds.
+# Its first migration lists the schedule this server has always had (schema public). The
+# schedules' own migrations stay last, below. S1 has only that one schedule, so the existing
+# migrate covers it; S3 adds a step for every other ready schedule.
+echo "--- prisma migrate (directory)"
+npx prisma migrate deploy --config prisma.dir.config.ts
 
 echo "--- build"
 pnpm build

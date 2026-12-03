@@ -3,7 +3,9 @@ import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { writeGate } from "@/lib/write-gate";
 import { DEFAULT_AUTO, autoHealth, planPrune, type AutoSettings, type AutoSettingsInput, type AutoStatus } from "./auto";
-import { startAutoBackup, type AutoState, type JobDeps } from "./auto-job";
+import { autoTick, startAutoBackupLoop, type AutoState, type JobDeps } from "./auto-job";
+import { readySchedules } from "@/lib/directory/schedules";
+import { runInSchedule } from "@/lib/schedule-context";
 import { BackupFileError, MIN_PASSPHRASE, createBackupKey, decodeBackup, encodeAutoBackup, readBackupHeader } from "./format";
 import { cleanPartials, findKeyFiles, listBackupFolder, removeFiles, writeAtomic } from "./files";
 import { backupDir, snapshotPayload } from "./service";
@@ -89,7 +91,8 @@ async function setStatus(data: Partial<Pick<StatusRow, "lastAutoAttemptAt" | "la
 
 /** The real dependencies of the job (src/lib/backup/auto-job.ts). */
 export function jobDeps(): JobDeps {
-  const dir = backupDir();
+  // Card #612: the folder of the schedule the job runs in, read when used (never at creation).
+  const dir = () => backupDir();
   return {
     now: () => new Date(),
     exclusive: (fn) => writeGate.exclusive(fn),
@@ -97,20 +100,35 @@ export function jobDeps(): JobDeps {
     recordAttempt: (at) => setStatus({ lastAutoAttemptAt: at }),
     buildPayload: () => snapshotPayload(),
     encode: (payload, key) => encodeAutoBackup(payload, key),
-    write: async (name, bytes) => { await writeAtomic(dir, name, bytes); },
+    write: async (name, bytes) => { await writeAtomic(await dir(), name, bytes); },
     recordSuccess: (at) => setStatus({ lastAutoSuccessAt: at, lastAutoError: null, lastBackupAt: at }),
     recordFailure: (_at, error) => setStatus({ lastAutoError: error.slice(0, 500) }),
     recordBusy: (at, why) => writeGate.shared(() => setStatus({ lastAutoAttemptAt: at, lastAutoError: why.slice(0, 500) })),
-    list: () => listBackupFolder(dir),
-    remove: (names) => removeFiles(dir, names),
-    cleanPartials: () => cleanPartials(dir),
+    list: async () => listBackupFolder(await dir()),
+    remove: async (names) => removeFiles(await dir(), names),
+    cleanPartials: async () => cleanPartials(await dir()),
     log: (msg) => console.log(msg),
   };
 }
 
 /** Start the scheduler for this process (once; src/instrumentation.ts). */
 export function startAutoBackups(): boolean {
-  return startAutoBackup(jobDeps);
+  return startAutoBackupLoop(tickEverySchedule);
+}
+
+/** Card #612: each ready schedule in turn, each inside its own schedule (its settings, its gate,
+ *  its folder). One schedule's failure never stops the others. */
+export async function tickEverySchedule(): Promise<void> {
+  let schedules;
+  try { schedules = await readySchedules(); } catch (e) {
+    console.log(`[backup] the schedule list couldn't be read: ${e instanceof Error ? e.message : String(e)}`);
+    return;
+  }
+  for (const s of schedules) {
+    try { await runInSchedule(s, () => autoTick(jobDeps(), s.id)); } catch (e) {
+      console.log(`[backup] automatic backup check failed for schedule ${s.slug}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
 }
 
 export type AutoView = {
@@ -136,7 +154,7 @@ const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
 
 export async function getAutoView(now = new Date()): Promise<AutoView> {
   const { settings: s, status: st, pending, zone, storedZone } = await readAutoState();
-  const folder = backupDir();
+  const folder = await backupDir();
   let autoFiles = 0, keyFilesInFolder: string[] = [], folderError: string | null = null;
   try {
     const names = await listBackupFolder(folder);

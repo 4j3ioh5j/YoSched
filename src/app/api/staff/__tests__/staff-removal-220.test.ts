@@ -94,7 +94,9 @@ vi.mock("@/lib/prisma", () => {
     },
     $executeRaw: async (s: TemplateStringsArray | { sql: string; values: unknown[] }, ...vals: unknown[]) => {
       const text = Array.isArray(s) ? (s as TemplateStringsArray).join("?") : (s as { sql: string }).sql;
-      db.log.push(text.includes("hashtext") ? `rules-lock:${(Array.isArray(s) ? vals : (s as { values: unknown[] }).values).at(-1)}` : "eligibility-lock");
+      // Card #612: both locks go through advisoryXactLock(tx, namespace, key); the namespace tells them apart.
+      const v = Array.isArray(s) ? vals : (s as { values: unknown[] }).values;
+      db.log.push(v[0] === "staff-rules" ? `rules-lock:${v.at(-1)}` : v[0] === "eligibility" ? "eligibility-lock" : `other-lock:${String(v[0])}`);
       return 0;
     },
     $queryRaw: async (q: { sql: string; values: unknown[] }) => {

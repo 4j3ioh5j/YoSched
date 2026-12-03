@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { advisoryXactLock } from "@/lib/advisory-lock";
 import { getSession } from "@/lib/auth-guard";
 import { gated } from "@/lib/write-gate";
 import { prisma } from "@/lib/prisma";
@@ -40,7 +41,7 @@ async function handlePUT(req: NextRequest) {
   const aliases = body.aliases as unknown[];
   try {
     const saved = await prisma.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${MERGE_ALIAS_LOCK_KEY}::bigint)`;
+      await advisoryXactLock(tx, MERGE_ALIAS_LOCK_KEY);
       const [staff, existing, ded, aggs, counts, settingsRow] = await Promise.all([
         tx.staff.findMany({ select: { id: true, initials: true, name: true } }),
         tx.mergeStaffAlias.findMany({ select: { staffId: true, alias: true } }),

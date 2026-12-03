@@ -34,7 +34,7 @@ export function holidayRulesVersion(rules: readonly HolidayRuleSpec[]): string {
 }
 
 /** Serialises every write of the holiday rules and holiday types (advisory lock, transaction-scoped). */
-export const HOLIDAY_RULES_LOCK_KEY = 0x59534852; // "YSHR"
+export const HOLIDAY_RULES_LOCK_KEY = "holiday-rules"; // card #612: schedule-scoped lock namespace
 
 type RawClient = { $executeRawUnsafe: (sql: string) => Promise<number> };
 /**

@@ -1,4 +1,5 @@
 import { getSession } from "@/lib/auth-guard";
+import { advisoryXactLock } from "@/lib/advisory-lock";
 import { prisma } from "@/lib/prisma";
 import { NextRequest, NextResponse } from "next/server";
 import { validateHolidayRules } from "@/lib/holiday-rules";
@@ -37,7 +38,7 @@ async function handlePUT(req: NextRequest) {
 
   try {
     const saved = await prisma.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${HOLIDAY_RULES_LOCK_KEY}::bigint)`;
+      await advisoryXactLock(tx, HOLIDAY_RULES_LOCK_KEY);
       const current = await loadHolidayRules(tx);
       if (holidayRulesVersion(current) !== baseVersion) throw new Stale();
       const [types, shifts] = await Promise.all([

@@ -379,7 +379,7 @@ describe("/api/settings/file-merge/code-aliases (card #629 slice 2)", () => {
     const r = await put({ shiftTypeId: "d", aliases: ["Day shift", " dy "], aliasesAtLoad: ["Old"] });
     expect(r.status).toBe(200);
     expect(await json(r)).toEqual({ shiftTypeId: "d", aliases: ["Day shift", "dy"] });
-    expect(db.locks.some((l) => /pg_advisory_xact_lock/.test(l) && l.includes(String(0x59534d43)))).toBe(true);
+    expect(db.locks.some((l) => /pg_advisory_xact_lock/.test(l) && l.includes("merge-code-aliases"))).toBe(true);
     expect((await json(await codeAliasesRoute.GET())).aliases).toEqual({ d: ["Day shift", "dy"] });
   });
   it("a real code (any case) or another shift's other code is refused, and nothing changes", async () => {

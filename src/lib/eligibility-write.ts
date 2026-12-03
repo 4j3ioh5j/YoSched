@@ -10,13 +10,14 @@
 // the list exactly as stored (a no-op), otherwise it gets a 409 "reload".
 
 import type { Prisma } from "@/generated/prisma/client";
+import { advisoryXactLock } from "@/lib/advisory-lock";
 
 /** Advisory-lock key for every writer of the two eligibility tables. */
-export const ELIGIBILITY_LOCK_KEY = 750_075;
+export const ELIGIBILITY_LOCK_KEY = "eligibility"; // card #612: schedule-scoped lock namespace
 
 /** Take the eligibility lock. Call FIRST in the transaction, before reading what you compare. */
 export async function lockEligibility(tx: Prisma.TransactionClient): Promise<void> {
-  await tx.$executeRaw`SELECT pg_advisory_xact_lock(${ELIGIBILITY_LOCK_KEY}::bigint)`;
+  await advisoryXactLock(tx, ELIGIBILITY_LOCK_KEY);
 }
 
 export class EligibilityStale extends Error {

@@ -56,7 +56,8 @@ describe("the fail-closed backstop and the page writer (card #314)", () => {
     const src = readFileSync(path.join(ROOT, "lib/prisma.ts"), "utf8");
     expect(src).toMatch(/\$allOperations/);
     expect(src).toMatch(/isWriteOperation\(operation, args\)/);
-    expect(src).toMatch(/writeGate\.requireToken\(/);
+    expect(src).toMatch(/gate\.requireToken\(/);
+    expect(src).toMatch(/const gate = gateFor\(ref\.id\)/);
   });
   it("getPayPeriods holds the gate from its first statement", () => {
     const src = readFileSync(path.join(ROOT, "lib/pay-periods-server.ts"), "utf8");

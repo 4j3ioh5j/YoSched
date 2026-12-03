@@ -1,0 +1,42 @@
+// Card #612: the directory. One small schema (yosched_dir) beside the schedules' own schemas.
+// It holds only what is not a schedule's own data: companies and the list of schedules.
+// Logins move here in S2. Nothing about a schedule's contents is ever stored here.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../../src/generated/dir"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Company {
+  id        String     @id @default(cuid())
+  slug      String     @unique
+  name      String
+  status    String     @default("active")
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+  schedules Schedule[]
+
+  @@map("companies")
+}
+
+model Schedule {
+  id         String   @id @default(cuid())
+  companyId  String
+  company    Company  @relation(fields: [companyId], references: [id])
+  slug       String
+  name       String
+  /// The Postgres schema holding this schedule's tables: "public" for the first one,
+  /// s_<id> for the others. Local to this server; packages never carry it.
+  schemaName String   @unique
+  /// provisioning | ready | failed | archived
+  status     String   @default("provisioning")
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@unique([companyId, slug])
+  @@map("schedules")
+}

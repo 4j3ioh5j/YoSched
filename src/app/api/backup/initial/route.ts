@@ -16,7 +16,7 @@ async function empty(): Promise<boolean> {
 
 async function handleGET() {
   if (!(await empty())) return NextResponse.json({ available: false }, { status: 404 });
-  await ensureSetupCode(backupDir());
+  await ensureSetupCode(await backupDir());
   return NextResponse.json({ available: true });
 }
 
@@ -28,7 +28,7 @@ async function handlePOST(req: Request) {
   // The code travels in a header so it is checked before a byte of the upload is read:
   // nobody without it can make this server buffer anything.
   const code = req.headers.get("x-setup-code");
-  if (!code || !(await verifySetupCode(backupDir(), code))) {
+  if (!code || !(await verifySetupCode(await backupDir(), code))) {
     await req.body?.cancel().catch(() => {}); // refusing anyway
     return NextResponse.json({ error: "That setup code isn't right" }, { status: 403 });
   }
@@ -36,7 +36,7 @@ async function handlePOST(req: Request) {
   if (up instanceof NextResponse) return up;
   try {
     const { counts } = await restoreBackup(up.bytes, up.passphrase, "initial", up.keyFile);
-    await removeSetupCode(backupDir());
+    await removeSetupCode(await backupDir());
     console.log(`[backup] first-run restore committed: ${Object.values(counts).reduce((a, b) => a + b, 0)} rows`);
     return NextResponse.json({ ok: true, counts });
   } catch (e) {

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { advisoryXactLock } from "@/lib/advisory-lock";
 import { getSession } from "@/lib/auth-guard";
 import { gated } from "@/lib/write-gate";
 import { prisma } from "@/lib/prisma";
@@ -44,7 +45,7 @@ async function handlePUT(req: NextRequest) {
   const aliases = body.aliases as unknown[];
   try {
     const saved = await prisma.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${MERGE_CODE_ALIAS_LOCK_KEY}::bigint)`;
+      await advisoryXactLock(tx, MERGE_CODE_ALIAS_LOCK_KEY);
       const types = await tx.shiftType.findMany({ select: { id: true, code: true } });
       // Release the other codes of shift types that no longer exist.
       await tx.mergeCodeAlias.deleteMany({ where: { shiftTypeId: { notIn: types.map((t) => t.id) } } });

@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { NoScheduleError, ScheduleUnavailableError, currentScheduleRef, resolveSchedule, runInSchedule } from "@/lib/schedule-context";
 
 // Card #314: the write fence. YoSched runs as ONE Node process, so a readers–writer gate in
 // memory is enough to keep a backup or restore from seeing — or being followed by — half of
@@ -108,11 +109,61 @@ export function createWriteGate(opts: GateOptions = {}) {
   return { shared, exclusive, requireToken, gated, holding: () => als.getStore() ?? null };
 }
 
-// One gate per process. Next.js loads separate module copies for routes, pages and
-// instrumentation, so the instance lives on globalThis (card 266 lesson).
-const g = globalThis as unknown as { __yoschedWriteGate?: ReturnType<typeof createWriteGate> };
-export const writeGate = g.__yoschedWriteGate ?? (g.__yoschedWriteGate = createWriteGate());
-export const gated = writeGate.gated;
+// Card #612: one gate per SCHEDULE. A backup or restore of one schedule drains and blocks only
+// that schedule's requests. Next.js loads separate module copies for routes, pages and
+// instrumentation, so the gates live on globalThis (card 266 lesson). A schedule's Prisma client
+// checks ITS gate (src/lib/prisma.ts), so holding schedule A's gate never licenses a write to B.
+type Gate = ReturnType<typeof createWriteGate>;
+const g = globalThis as unknown as { __yoschedWriteGates?: Map<string, Gate> };
+const gates = g.__yoschedWriteGates ?? (g.__yoschedWriteGates = new Map<string, Gate>());
+
+export function gateFor(scheduleId: string): Gate {
+  let gate = gates.get(scheduleId);
+  if (!gate) { gate = createWriteGate(); gates.set(scheduleId, gate); }
+  return gate;
+}
+
+/** The gate of the current work's schedule (src/lib/schedule-context.ts). The work then runs
+ *  inside that schedule, so everything it does resolves to the same one. */
+export const writeGate = {
+  async shared<T>(fn: () => Promise<T>): Promise<T> {
+    const ref = await resolveSchedule();
+    return gateFor(ref.id).shared(() => runInSchedule(ref, fn));
+  },
+  async exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const ref = await resolveSchedule();
+    return gateFor(ref.id).exclusive(() => runInSchedule(ref, fn));
+  },
+  /** The mode the current work holds on its schedule's gate, or null. */
+  holding(): Mode | null {
+    const ref = currentScheduleRef();
+    return ref ? gateFor(ref.id).holding() : null;
+  },
+};
+
+function busyResponse(e: unknown): Response | null {
+  if (e instanceof GateBusyError || e instanceof GateDrainTimeoutError) {
+    return new Response(JSON.stringify({ error: e.message, busy: true }), { status: 503, headers: { "content-type": "application/json", "retry-after": "60" } });
+  }
+  if (e instanceof NoScheduleError || e instanceof ScheduleUnavailableError) {
+    return new Response(JSON.stringify({ error: e.message }), { status: 503, headers: { "content-type": "application/json" } });
+  }
+  return null;
+}
+
+/** Wrap a route handler: it resolves its schedule once and holds that schedule's gate shared
+ *  for its whole run. */
+export function gated<A extends unknown[]>(handler: (...args: A) => Promise<Response>): (...args: A) => Promise<Response> {
+  return async (...args: A) => {
+    try {
+      return await writeGate.shared(() => handler(...args));
+    } catch (e) {
+      const busy = busyResponse(e);
+      if (busy) return busy;
+      throw e;
+    }
+  };
+}
 
 /** Backup and restore routes: the handler does NOT hold the gate shared (it takes it
  *  exclusively inside, via src/lib/backup/service.ts); a busy gate becomes a 503. */
@@ -121,9 +172,8 @@ export function exclusiveRoute<A extends unknown[]>(handler: (...args: A) => Pro
     try {
       return await handler(...args);
     } catch (e) {
-      if (e instanceof GateBusyError || e instanceof GateDrainTimeoutError) {
-        return new Response(JSON.stringify({ error: e.message, busy: true }), { status: 503, headers: { "content-type": "application/json", "retry-after": "60" } });
-      }
+      const busy = busyResponse(e);
+      if (busy) return busy;
       throw e;
     }
   };

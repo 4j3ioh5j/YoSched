@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { advisoryXactLock } from "@/lib/advisory-lock";
 import type { Prisma } from "@/generated/prisma/client";
 import { NextResponse } from "next/server";
 import { buildDayCapLookup, dayCapMessage, type DayCapLookup } from "@/lib/day-cap";
@@ -61,11 +62,11 @@ export async function loadDayCaps(dates: readonly string[], client: Pick<typeof 
 // leave a day locked. Whole-range writers that don't check a cap (version restore)
 // take the same locks so a save can never land between their read and their delete.
 //
-// The key is the two-int form (classid, objid): classid = DAY_CAP_LOCK_NS, objid =
-// hashtext(date). The pay-period lock (src/lib/pay-periods-server.ts) uses the one-bigint
-// form, a different key space, so the two never collide.
+// Card #612: the key is (schedule, namespace DAY_CAP_LOCK_NS, date), hashed in
+// src/lib/advisory-lock.ts. Every lock names its own namespace, so no two kinds collide,
+// and each schedule has its own key space.
 
-export const DAY_CAP_LOCK_NS = 0x59534443; // "YSDC"
+export const DAY_CAP_LOCK_NS = "day-cap"; // card #612: a namespace of the schedule-scoped lock
 
 /** Prisma interactive-transaction options for every participating writer. The timeout
  *  runs from the transaction's start and INCLUDES time spent waiting on the advisory
@@ -96,7 +97,7 @@ void _assignable;
  *  FIRST statement of the transaction, before any read the write decision depends on. */
 export async function lockDayCaps(tx: DayCapLockTx, dates: readonly string[]): Promise<void> {
   for (const date of dayCapLockDates(dates)) {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(${DAY_CAP_LOCK_NS}::int, hashtext(${date}::text))`;
+    await advisoryXactLock(tx, DAY_CAP_LOCK_NS, date);
   }
 }
 

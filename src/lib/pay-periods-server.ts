@@ -1,10 +1,11 @@
 import { prisma } from "@/lib/prisma";
+import { advisoryXactLock } from "@/lib/advisory-lock";
 import { writeGate } from "@/lib/write-gate";
 import { periodsCovering } from "./pay-periods";
 
 // Serializes pay-period regeneration across concurrent requests (delete+recreate
 // from two racing transactions could otherwise interleave into duplicate rows).
-const PAY_PERIOD_LOCK_KEY = 0x59537050; // "YSpP"
+const PAY_PERIOD_LOCK_KEY = "pay-periods"; // card #612: schedule-scoped lock namespace
 
 type PayPeriodRow = { id: string; startDate: Date; endDate: Date; targetHours: number };
 
@@ -44,7 +45,7 @@ async function loadPayPeriods(): Promise<PayPeriodRow[]> {
   if (matches) return existing;
 
   return prisma.$transaction(async (tx) => {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PAY_PERIOD_LOCK_KEY})`;
+    await advisoryXactLock(tx, PAY_PERIOD_LOCK_KEY);
     // Re-read under the lock: a racing request may have regenerated already.
     const current = await tx.payPeriod.findMany({ orderBy: { startDate: "asc" } });
     const currentMatches =

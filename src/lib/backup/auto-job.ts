@@ -77,17 +77,20 @@ export async function runAutoBackup(deps: JobDeps): Promise<RunResult> {
 
 // One scheduler per process: Next.js loads separate module copies for instrumentation and routes
 // (card 266 lesson), so the state lives on globalThis.
-type SchedulerState = { running: Promise<RunResult> | null; timers: ReturnType<typeof setTimeout>[]; started: boolean };
+// Card #612: one run at a time PER SCHEDULE (keyed by schedule id).
+type SchedulerState = { running: Map<string, Promise<RunResult>>; timers: ReturnType<typeof setTimeout>[]; started: boolean };
 const KEY = Symbol.for("yosched.autoBackup");
 export function schedulerState(): SchedulerState {
   const g = globalThis as unknown as Record<symbol, SchedulerState | undefined>;
-  return (g[KEY] ??= { running: null, timers: [], started: false });
+  const st = (g[KEY] ??= { running: new Map(), timers: [], started: false });
+  if (!(st.running instanceof Map)) st.running = new Map(); // a state left by an older module copy
+  return st;
 }
 
-/** A cheap check outside the gate; only a due run takes it. One run at a time. */
-export async function autoTick(deps: JobDeps): Promise<RunResult> {
+/** A cheap check outside the gate; only a due run takes it. One run at a time per schedule. */
+export async function autoTick(deps: JobDeps, scheduleKey = "default"): Promise<RunResult> {
   const st = schedulerState();
-  if (st.running) return "busy";
+  if (st.running.has(scheduleKey)) return "busy";
   const run = (async (): Promise<RunResult> => {
     try {
       const { settings, status, zone } = await deps.readState();
@@ -106,8 +109,8 @@ export async function autoTick(deps: JobDeps): Promise<RunResult> {
       return "failed";
     }
   })();
-  st.running = run;
-  try { return await run; } finally { st.running = null; }
+  st.running.set(scheduleKey, run);
+  try { return await run; } finally { st.running.delete(scheduleKey); }
 }
 
 export const FIRST_TICK_MS = 60_000;
@@ -115,10 +118,15 @@ export const TICK_MS = 10 * 60_000;
 
 /** Start the scheduler once per process. Returns false if it was already running. */
 export function startAutoBackup(makeDeps: () => JobDeps, opts: { firstMs?: number; everyMs?: number } = {}): boolean {
+  return startAutoBackupLoop(async () => { await autoTick(makeDeps()); }, opts);
+}
+
+/** Card #612: start the timers with any tick (the real one visits every ready schedule). */
+export function startAutoBackupLoop(run: () => Promise<void>, opts: { firstMs?: number; everyMs?: number } = {}): boolean {
   const st = schedulerState();
   if (st.started) return false;
   st.started = true;
-  const tick = () => { void autoTick(makeDeps()); };
+  const tick = () => { run().catch((e) => console.log(`[backup] automatic backup tick failed: ${reason(e)}`)); };
   const first = setTimeout(tick, opts.firstMs ?? FIRST_TICK_MS);
   const every = setInterval(tick, opts.everyMs ?? TICK_MS);
   first.unref?.(); every.unref?.();
@@ -130,5 +138,5 @@ export function startAutoBackup(makeDeps: () => JobDeps, opts: { firstMs?: numbe
 export function stopAutoBackup(): void {
   const st = schedulerState();
   for (const t of st.timers) { clearTimeout(t); clearInterval(t); }
-  st.timers = []; st.started = false; st.running = null;
+  st.timers = []; st.started = false; st.running = new Map();
 }

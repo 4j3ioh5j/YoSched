@@ -17,8 +17,8 @@ export async function fileLabelOf(fileId: string | null): Promise<string | null>
   return (await prisma.mergeFile.findUnique({ where: { id: fileId }, select: { name: true } }))?.name ?? null;
 }
 /** One lock for every write of other header names: a name may belong to one person only. */
-export const MERGE_ALIAS_LOCK_KEY = 0x59534d41; // "YSMA"
-export const MERGE_CODE_ALIAS_LOCK_KEY = 0x59534d43; // "YSMC" (card #629 slice 2)
+export const MERGE_ALIAS_LOCK_KEY = "merge-aliases"; // card #612: schedule-scoped lock namespace
+export const MERGE_CODE_ALIAS_LOCK_KEY = "merge-code-aliases"; // card #629 slice 2; #612 namespace
 
 type Tx = Pick<typeof prisma, "staff" | "shiftType" | "printAggregateColumn" | "countColumn">;
 
