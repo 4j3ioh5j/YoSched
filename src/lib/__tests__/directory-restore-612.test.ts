@@ -280,4 +280,16 @@ describe("replacing the logins directory (a signed-in server administrator)", ()
         .rejects.toBeInstanceOf(BackupConflictError);
     } finally { await q("ROLLBACK"); }
   });
+
+  it("13. links for a schedule this server doesn't have are counted as skipped", async () => {
+    const before = await state();
+    const f = await file();
+    const GONE = "sgone000000000000000000";
+    f.schedules = [...(f.schedules ?? []), GONE];
+    setLinks(f, GONE, [["elsewhere1", "ur1"], ["elsewhere2", "lb"]]);
+    setLinks(f, SB, [["sb1", "ur1"], ["nosuchrow", "lb"]]);
+    const { r } = await replace(f);
+    expect(r.skippedLinks).toBe(3);
+    expect((await state()).links).toEqual(before.links);
+  });
 });

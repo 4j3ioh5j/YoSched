@@ -14,6 +14,12 @@ describe("the logins backup in the UI", () => {
     expect(panel).toMatch(/"\/api\/backup\/directory"/);
     expect(src("app/api/backup/status/route.ts")).toMatch(/isServerAdmin: isServerAdmin === true/);
   });
+  it("after a logins restore the page goes to the sign-in page under the app's base path", () => {
+    const panel = src("app/settings/backup-panel.tsx");
+    expect(panel).toMatch(/window\.location\.href = `\$\{BASE_PATH\}\/login`/);
+    // No page sends the browser to a bare root path: the app lives under BASE_PATH.
+    expect(panel).not.toMatch(/location\.(href\s*=|assign\(|replace\()\s*["'`]\//);
+  });
   it("first-run setup moves on to the schedule's file after the logins file", () => {
     const page = src("app/setup/restore/page.tsx");
     expect(page).toMatch(/body\?\.kind === "directory"/);

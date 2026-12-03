@@ -58,6 +58,9 @@ export async function replaceDirectory(db: Db, payload: DirectoryPayload, secret
 
   const covered = new Set(payload.schedules ?? []);
   let linksSet = 0, unlinked = 0, skippedLinks = 0;
+  // A link for a schedule this server doesn't have can't be set anywhere.
+  const here = new Set(schedules.map((s) => s.id));
+  skippedLinks += (payload.links ?? []).filter((l) => !here.has(l.scheduleId)).length;
   for (const s of schedules) {
     const users = `"${s.schemaName}"."users"`;
     const before = await db.query<{ id: string }>(`SELECT "id" FROM ${users} WHERE "loginId" IS NOT NULL`);

@@ -7,6 +7,7 @@ import { CONFIRM_WORD } from "@/lib/backup/reminder";
 import { AutoBackupSection } from "./auto-backup-section";
 import { KeyFilePicker, BackupFilePicker } from "./key-file-picker";
 import { backupKindOf, restoreGuide, HEAD_BYTES, type BackupKind } from "./restore-kind";
+import { BASE_PATH } from "@/lib/base-path";
 
 // Card #314: Settings › Backup and Restore. Shown only to logins holding
 // "Back Up and Restore All Data".
@@ -165,7 +166,7 @@ export function BackupPanel({ onError }: { onError: (e: string | undefined) => v
         at: "loginsRestore",
         text: `Restored ${out.logins} logins; ${out.linksSet} schedule rows linked to theirs, ${out.unlinked} rows left without one${out.skippedLinks ? `, ${out.skippedLinks} links to rows that no longer exist skipped` : ""}. What was here was saved on the server as "${out.safetyFile}". Everyone is signed out: taking you to sign in…`,
       });
-      setTimeout(() => { window.location.href = "/login"; }, 4000);
+      setTimeout(() => { window.location.href = `${BASE_PATH}/login`; }, 4000);
     } finally { setBusy(null); }
   }
 
