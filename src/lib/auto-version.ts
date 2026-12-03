@@ -45,7 +45,7 @@ export function monthsNeedingVersion(
 const pad2 = (n: number) => String(n).padStart(2, "0");
 
 /** The comment an automatic version carries: when (24-hour, in the Settings zone, card #320), and why. */
-export function autoVersionComment(kind: "print" | "export", now: Date, format: DateFormatKey, zone: string, year?: number): string {
+export function autoVersionComment(kind: "print" | "export", now: Date, format: DateFormatKey, zone: string, year?: number | string): string {
   const when = formatDateTimeZoned(now, zone, format);
   return kind === "print" ? `Auto: printed ${when}` : `Auto: exported ${year} on ${when}`;
 }

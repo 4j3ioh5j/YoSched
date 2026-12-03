@@ -20,7 +20,7 @@ describe("one Import/Export menu above the schedule (card #623)", () => {
   it("Print, Export year and Merge with a file are in the menu, and only there", () => {
     for (const [click, label] of [
       ["onClick={() => void printMonth()}", "Print"],
-      ["onClick={() => setShowExport(true)}", "Export year"],
+      ["onClick={() => setExportMonth({ year: viewYear, month: viewMonth })}", "Export…"], // card #655
       ["onClick={() => setShowMerge(true)}", "Merge with a file"],
     ]) {
       expect(menu, label).toContain(click);
@@ -31,7 +31,7 @@ describe("one Import/Export menu above the schedule (card #623)", () => {
   });
 
   it("keeps each item's Live and permission rules", () => {
-    expect(menu).toMatch(/onClick=\{\(\) => setShowExport\(true\)\}\s*disabled=\{liveMode\}/);
+    expect(menu).toMatch(/onClick=\{\(\) => setExportMonth\(\{ year: viewYear, month: viewMonth \}\)\}\s*disabled=\{liveMode\}/);
     expect(menu).toMatch(/onClick=\{\(\) => setShowMerge\(true\)\}\s*disabled=\{liveMode \|\| !canEdit\}/);
     expect(menu).toContain("Exit Live to export the saved schedule");
     expect(menu).toContain("Exit Live to merge with a file");

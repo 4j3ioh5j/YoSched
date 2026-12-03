@@ -8,7 +8,7 @@ import { join } from "node:path";
 
 const read = (p: string) => readFileSync(join(process.cwd(), p), "utf8");
 const grid = read("src/app/schedule-grid.tsx");
-const dialog = read("src/app/export-year-dialog.tsx");
+const dialog = read("src/app/export-dialog.tsx");
 const page = read("src/app/page.tsx");
 const settingsPage = read("src/app/settings/page.tsx");
 const settingsUi = read("src/app/settings/settings-page.tsx");
@@ -71,8 +71,8 @@ describe("Print saves a version first (card #312)", () => {
 describe("Export saves versions for the whole year first (card #312)", () => {
   it("the dialog awaits prepare(year) before building, and builds from its frozen input", () => {
     const run = dialog.slice(dialog.indexOf("const onExport = "));
-    const prep = run.indexOf("await prepare(year)");
-    const build = run.indexOf("runYearExport(");
+    const prep = run.indexOf("await prepare(runScope)"); // card #655: the scope, not only a year
+    const build = run.indexOf("runExport(");
     expect(prep).toBeGreaterThan(-1);
     expect(build).toBeGreaterThan(prep);
     expect(run).toMatch(/const input = ensured\.input;/);
@@ -80,9 +80,9 @@ describe("Export saves versions for the whole year first (card #312)", () => {
   });
 
   it("the grid freezes the input and the twelve months' hashes before the wait", () => {
-    const p = grid.slice(grid.indexOf("prepare={(year: number) => {"));
+    const p = grid.slice(grid.indexOf("prepare={(scope: ExportScope) => {"));
     const input = p.indexOf("const input = scheduleInputRef.current(false);");
-    const hashes = p.indexOf("yearMonths(year).map(");
+    const hashes = p.indexOf("scopeMonths(scope).map(");
     const wait = p.indexOf("prepareYearExport(");
     expect(input).toBeGreaterThan(-1);
     // Card #476: the shared builder deep-copies, so later edits cannot reach the frozen input.

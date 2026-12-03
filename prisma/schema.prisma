@@ -438,6 +438,9 @@ model SchedulingPreferences {
   printUdColumnWidths     Json     @default("{}")
   // Card #299: year export base file name template ({YEAR} filled); null = built-in default.
   exportFileName          String?
+  // Card #655: month and range export file name templates; null = built-in defaults.
+  exportFileNameMonth     String?
+  exportFileNameRange     String?
   // Card #312: Print / Export save a version first when a month changed: "auto" | "ask" | "off".
   autoVersionMode         String   @default("auto")
   /// Card #320: IANA time zone for every time shown or asked for; null = not chosen yet (behaves as UTC).

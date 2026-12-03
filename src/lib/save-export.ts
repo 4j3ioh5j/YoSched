@@ -4,6 +4,8 @@
 // warns about "edit files" on any other folder; its own "Ask where to save each file" setting
 // gives the Mac save dialog for any folder, so downloads are the one way.
 
+import { formatFiles, type ExportFormat } from "./export-scope";
+
 export type ExportEnv = {
   createObjectURL: (blob: Blob) => string;
   revokeObjectURL: (url: string) => void;
@@ -55,6 +57,7 @@ export async function runYearExport(
   baseName: string,
   generate: () => Promise<ExportBytes>,
   env: ExportEnv,
+  isStale?: () => boolean,
 ): Promise<ExportOutcome> {
   const names = { xlsx: `${baseName}.xlsx`, pdf: `${baseName}.pdf` };
   let files: ExportBytes;
@@ -66,7 +69,39 @@ export async function runYearExport(
   return startDownloads(
     (["xlsx", "pdf"] as const).map((k) => ({ name: names[k], mime: MIME[k], bytes: files[k] })),
     env,
+    isStale,
   );
+}
+
+/** Card #655: build the chosen format's files, then download only those. `isStale` (the
+ *  dialog closed or a newer run started while the files were built) is checked before any
+ *  download or object URL. */
+export async function runExport(
+  baseName: string,
+  generate: () => Promise<{ xlsx?: Uint8Array; pdf?: Uint8Array }>,
+  env: ExportEnv,
+  format: ExportFormat,
+  isStale?: () => boolean,
+): Promise<ExportOutcome> {
+  const kinds = formatFiles(format);
+  let files: { xlsx?: Uint8Array; pdf?: Uint8Array };
+  try {
+    files = await generate();
+  } catch (e) {
+    return outcome({ kind: "failed", message: `Export failed: ${errText(e)}. Nothing was saved.` });
+  }
+  const missing = kinds.filter((k) => !files[k]);
+  if (missing.length > 0) return outcome({ kind: "failed", message: `Export failed: the ${missing.join(" and ")} file was not made. Nothing was saved.` });
+  const list = kinds.map((k) => ({ name: `${baseName}.${k}`, mime: MIME[k], bytes: files[k]! }));
+  const r = startDownloads(list, env, isStale);
+  if (r.kind !== "downloads") return r;
+  const names = list.map((f) => f.name).join(" and ");
+  return {
+    ...r,
+    message: list.length > 1
+      ? `Downloads started: ${names}. If a file did not arrive, use its link below.`
+      : `Download started: ${names}. If the file did not arrive, use its link below.`,
+  };
 }
 
 /** Card #611: start downloads of files already built, kept as retry links until release().

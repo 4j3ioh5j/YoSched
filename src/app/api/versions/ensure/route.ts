@@ -6,6 +6,7 @@ import { snapshotMonth, VERSION_LIST_SELECT } from "@/lib/versions-db";
 import { lockDayCaps, dateKeysBetween, DAY_CAP_TX, isTxTimeout, busyResponse } from "@/lib/day-cap-db";
 import type { EnsureMonth } from "@/lib/auto-version";
 import { gated } from "@/lib/write-gate";
+import { EXPORT_RANGE_MAX } from "@/lib/export-scope";
 
 // Card #312: Print and Export call this first, so a printout or an exported file never
 // carries a stale or missing version number. For each month: no version yet (a blank
@@ -16,9 +17,9 @@ import { gated } from "@/lib/write-gate";
 // checked under their day locks in ONE transaction; if any month on the server differs
 // (another user, an edit still saving) NOTHING is saved and the stale months come back
 // as a 409, so the browser never prints cells under a version that does not hold them.
+// Card #655: an export may cover up to EXPORT_RANGE_MAX (24) months, still in one transaction.
 
 const KINDS = new Set(["print", "export"]);
-const MAX_MONTHS = 12;
 const MAX_COMMENT = 200;
 
 class StaleMonths extends Error {
@@ -32,7 +33,7 @@ function parseBody(body: unknown): { comment: string; months: EnsureMonth[] } | 
   const b = body as Record<string, unknown>;
   if (typeof b.kind !== "string" || !KINDS.has(b.kind)) return null;
   if (typeof b.comment !== "string" || !b.comment.trim() || b.comment.length > MAX_COMMENT) return null;
-  if (!Array.isArray(b.months) || b.months.length === 0 || b.months.length > MAX_MONTHS) return null;
+  if (!Array.isArray(b.months) || b.months.length === 0 || b.months.length > EXPORT_RANGE_MAX) return null;
   const seen = new Set<string>();
   const months: EnsureMonth[] = [];
   for (const m of b.months as unknown[]) {

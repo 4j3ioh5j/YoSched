@@ -298,6 +298,8 @@ export default async function Home() {
         dayShading={dayShadingFrom(schedPrefs)}
         printLayout={printLayoutFrom(schedPrefs)}
         exportFileName={schedPrefs?.exportFileName ?? null}
+        exportFileNameMonth={schedPrefs?.exportFileNameMonth ?? null}
+        exportFileNameRange={schedPrefs?.exportFileNameRange ?? null}
         autoVersionMode={parseAutoVersionMode(schedPrefs?.autoVersionMode)}
         weekendStartDow={readTuning(schedPrefs).weekendStartDow}
         currentVersions={currentVersions.map((v) => ({

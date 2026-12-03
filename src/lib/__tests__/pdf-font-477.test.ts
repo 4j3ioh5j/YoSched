@@ -100,7 +100,7 @@ describe("callers pass the font frozen with the cells (card #477)", () => {
     expect(src("src/app/schedule-grid.tsx")).toMatch(/fetchPdfFonts\(BASE_PATH, frozen\.printLayout\.pdfFont\)/);
   });
   it("the year export loads the frozen input's font", () => {
-    expect(src("src/app/export-year-dialog.tsx")).toMatch(/fetchPdfFonts\(BASE_PATH, input\.printLayout\.pdfFont\)/);
+    expect(src("src/app/export-dialog.tsx")).toMatch(/fetchPdfFonts\(BASE_PATH, input\.printLayout\.pdfFont\)/);
   });
   it("Settings › Table Font saves and resets the PDF font", () => {
     const ui = src("src/app/settings/settings-page.tsx");

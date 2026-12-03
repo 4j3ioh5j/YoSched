@@ -22,7 +22,7 @@ import { FACTORS_HEADER } from "@/lib/autogen-factor-order";
 import { liveBundleProblem } from "@/lib/live-bundle";
 import { formatDate, formatDateCompact, formatDateWithWeekday, calendarMonthBounds, type DateFormatKey, DEFAULT_DATE_FORMAT } from "@/lib/date-format";
 import { unsavedPrintWarning } from "@/lib/print-stamp";
-import { autoVersionComment, yearMonths, type AutoVersionMode } from "@/lib/auto-version";
+import { autoVersionComment, type AutoVersionMode, type YearMonth } from "@/lib/auto-version";
 import { exclusive, postEnsure, prepareYearExport, runPrintFlow, type VersionMeta } from "@/lib/auto-version-flow";
 import { buildUdWidthSnapshot, saveUdWidthSnapshot } from "@/lib/ud-width-snapshot";
 import { DEFAULT_PRINT_LAYOUT, renderPrintTemplate, footerLine, printFontStack, printRowHeightIn, printPageStyle, autoColNeedCh, printNeedPx, printReservedIn, printUdWidthsIn, udScreenSizing, udScreenEqualPx, PRINT_COL_IN, type UdPrintCol, formatDateColumn, formatDayColumn, ppLabelText, type PrintLayout, type PrintBlock, type PrintTemplateContext } from "@/lib/print-layout";
@@ -108,7 +108,8 @@ const REQUEST_FILTER_STATUSES: Record<RequestFilter, RequestStatus[]> = {
 const ALL_REQUEST_STATUSES: RequestStatus[] = ["pending", "approved", "declined", "withdrawn", "fulfilled"];
 import { useEscape } from "@/lib/use-escape";
 import { gridModalOpen } from "@/lib/grid-modal-guard";
-import { ExportYearDialog } from "./export-year-dialog";
+import { ExportDialog } from "./export-dialog";
+import { scopeLabel, scopeMonths, type ExportScope } from "@/lib/export-scope";
 import { MergeFileDialog } from "./merge-file-dialog";
 import { fileChangeMarks, type FileMark, type PendingView } from "@/lib/file-change-marks";
 import { decidedText, fileKeysTarget, planFileDecisions, targetCells } from "@/lib/file-change-decide";
@@ -293,6 +294,9 @@ type Props = {
   printLayout?: PrintLayout;
   /** Card #299: year export file name template ({YEAR}); null = the built-in default. */
   exportFileName?: string | null;
+  /** Card #655: month and range export file name templates; null = the built-in defaults. */
+  exportFileNameMonth?: string | null;
+  exportFileNameRange?: string | null;
   autoVersionMode?: AutoVersionMode; // card #312
   weekendStartDow: number; // card #215: the weekend's first day from Settings (0 = Sunday … 6 = Saturday)
   currentVersions?: CurrentVersionMeta[];
@@ -520,6 +524,8 @@ export function ScheduleGrid({
   dayShading = DEFAULT_DAY_SHADING,
   printLayout = DEFAULT_PRINT_LAYOUT,
   exportFileName = null,
+  exportFileNameMonth = null,
+  exportFileNameRange = null,
   autoVersionMode = "auto",
   weekendStartDow,
   currentVersions = [],
@@ -683,7 +689,9 @@ export function ScheduleGrid({
   // Editing → ripple highlight is S3; rendering still flows through the saved
   // grid + suggestion overlay for now.
   const [liveMode, setLiveMode] = useState(false);
-  const [showExport, setShowExport] = useState(false); // card #299: Export year dialog
+  // Card #299/#655: the Export dialog, with the month on screen frozen at the click.
+  const [exportMonth, setExportMonth] = useState<YearMonth | null>(null);
+  const showExport = exportMonth !== null;
   const [liveLoading, setLiveLoading] = useState(false);
   const [liveOutcome, setLiveOutcome] = useState<ScenarioOutcome | null>(null);
   // How wide the engine may re-solve to compensate for an edit (user-selectable in
@@ -4808,12 +4816,12 @@ export function ScheduleGrid({
                 </button>
                 <button
                   role="menuitem"
-                  onClick={() => setShowExport(true)}
+                  onClick={() => setExportMonth({ year: viewYear, month: viewMonth })}
                   disabled={liveMode}
                   className="flex w-full items-center px-3 py-1.5 text-left text-sm text-slate-300 hover:bg-slate-700 disabled:opacity-50 disabled:hover:bg-transparent transition-colors"
-                  title={liveMode ? "Exit Live to export the saved schedule" : "Save a whole year as Excel and PDF"}
+                  title={liveMode ? "Exit Live to export the saved schedule" : "Save this month, a year or a range as Excel or PDF"}
                 >
-                  Export year
+                  Export…
                 </button>
                 <button
                   role="menuitem"
@@ -6011,27 +6019,29 @@ export function ScheduleGrid({
       )}
 
       {/* Versions panel */}
-      {showExport && !liveMode && (
-        <ExportYearDialog
+      {exportMonth && !liveMode && (
+        <ExportDialog
           yearChoices={exportYearChoices([...localAssignments.map((a) => a.date), ...payPeriods.map((pp) => pp.startDate)], todayDate.getFullYear())}
-          defaultYear={todayDate.getFullYear()}
-          fileNameTemplate={exportFileName}
+          currentMonth={exportMonth}
+          templates={{ year: exportFileName, month: exportFileNameMonth, range: exportFileNameRange }}
           // The SAVED schedule (never a Live sandbox), copied at the Export click.
           // Card #312: the input AND the months' hashes are frozen together at the click,
           // from the same cells; versions from the server apply to that frozen input only.
-          prepare={(year: number) => {
+          prepare={(scope: ExportScope) => {
             const input = scheduleInputRef.current(false);
             if (!autoVersionOn) return Promise.resolve({ ok: true as const, input });
+            // Card #655: only the scope's months (a range may cross years).
+            const wanted = new Set(scopeMonths(scope).map((ym) => `${ym.year}-${ym.month}`));
             const byMonth = new Map<string, { staffId: string; date: string; shiftTypeId: string; isLocked: boolean }[]>();
             for (const a of localAssignments) {
               const [y, m] = a.date.split("-").map(Number);
-              if (y !== year) continue;
               const k = `${y}-${m - 1}`;
+              if (!wanted.has(k)) continue;
               const list = byMonth.get(k) ?? [];
               list.push({ staffId: a.staffId, date: a.date, shiftTypeId: a.shiftTypeId, isLocked: a.isLocked });
               byMonth.set(k, list);
             }
-            const months = yearMonths(year).map((ym) => ({ ...ym, hash: hashSnapshot(byMonth.get(`${ym.year}-${ym.month}`) ?? []) }));
+            const months = scopeMonths(scope).map((ym) => ({ ...ym, hash: hashSnapshot(byMonth.get(`${ym.year}-${ym.month}`) ?? []) }));
             return prepareYearExport({
               mode: autoVersionMode,
               input,
@@ -6039,13 +6049,13 @@ export function ScheduleGrid({
               currentOf: (y, m) => currentVersionMapRef.current.get(`${y}-${m}`) ?? null,
               confirm: (t) => window.confirm(t),
               ensure: async (ms) => {
-                const out = await ensureVersions("export", autoVersionComment("export", new Date(), dateFormat, zone, year))(ms);
+                const out = await ensureVersions("export", autoVersionComment("export", new Date(), dateFormat, zone, scopeLabel(scope)))(ms);
                 if (out.ok) adoptVersions(out.versions);
                 return out;
               },
             });
           }}
-          onClose={() => setShowExport(false)}
+          onClose={() => setExportMonth(null)}
         />
       )}
       {showVersions && (

@@ -120,7 +120,7 @@ describe("POST /api/versions/ensure (card #312)", () => {
   it.each([
     [{}],
     [{ kind: "print", comment: "Auto", months: [] }],
-    [{ kind: "print", comment: "Auto", months: Array.from({ length: 13 }, (_, i) => ({ year: 2026 + Math.floor(i / 12), month: i % 12, expectedHash: "h" })) }],
+    [{ kind: "print", comment: "Auto", months: Array.from({ length: 25 }, (_, i) => ({ year: 2026 + Math.floor(i / 12), month: i % 12, expectedHash: "h" })) }],
     [{ kind: "print", comment: "Auto", months: [{ year: 2026, month: 12, expectedHash: "h" }] }],
     [{ kind: "print", comment: "Auto", months: [{ year: 2026.5, month: 1, expectedHash: "h" }] }],
     [{ kind: "print", comment: "Auto", months: [{ year: 2026, month: 1 }] }],

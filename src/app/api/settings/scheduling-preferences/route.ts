@@ -13,7 +13,7 @@ import { isShiftShareBasis, SHIFT_SHARE_BASES } from "@/lib/shift-share";
 import { isHolidayPolicy, HOLIDAY_POLICIES, isHolidayCreditShift, isHolidayUsualWeekdayPct } from "@/lib/holiday-policy";
 import { isShadeColor } from "@/lib/day-shading";
 import { validateStaffOrderCriteria } from "@/lib/staff-order";
-import { exportFileNameError } from "@/lib/export-filename";
+import { exportFileNameError, exportTemplateError } from "@/lib/export-filename";
 import { AUTO_VERSION_MODES, type AutoVersionMode } from "@/lib/auto-version";
 import { isActivationGroupDefault, isActivationNewHireDefault, ACTIVATION_GROUP_DEFAULTS, ACTIVATION_NEW_HIRE_DEFAULTS } from "@/lib/shift-activation";
 import { gated } from "@/lib/write-gate";
@@ -36,7 +36,7 @@ async function handlePUT(req: NextRequest) {
   const { error } = await getSession("settings:edit");
   if (error) return error;
   const body = await req.json();
-  const { prefer3DayWeekends, prefer4DayWeekends, preferSequentialOff, deviceTrustDays, dateFormat, maxLeavePerDay, pendingRequestMode, requestConflictPolicy, approvalConflictPolicy, defaultOffStrategyOrder, defaultLiveScope, staffColumnOrder, specialColumnOrder, shiftShareBasis, holidayPolicy, leaveHoursPolicy, activationWorkedDefault, activationNeverDefault, activationNewHireDefault, shiftBalanceFrom, holidayShiftId, holidayUsualWeekdayPct, printWeekendColor, printHolidayColor, screenHolidayColor, printHeader, printFooter, printFontFamily, printFontSize, splitDateDayColumns, dateColumnFormat, dayColumnFormat, printPayPeriodLabels, printPaperSize, printPdfFont, printMarginHundredthsIn, printUdWidthMode, printUdWidthHundredths, printUdColumnWidths, exportFileName, autoVersionMode, requestArchiveDays, archiveLeaveMetBy } = body;
+  const { prefer3DayWeekends, prefer4DayWeekends, preferSequentialOff, deviceTrustDays, dateFormat, maxLeavePerDay, pendingRequestMode, requestConflictPolicy, approvalConflictPolicy, defaultOffStrategyOrder, defaultLiveScope, staffColumnOrder, specialColumnOrder, shiftShareBasis, holidayPolicy, leaveHoursPolicy, activationWorkedDefault, activationNeverDefault, activationNewHireDefault, shiftBalanceFrom, holidayShiftId, holidayUsualWeekdayPct, printWeekendColor, printHolidayColor, screenHolidayColor, printHeader, printFooter, printFontFamily, printFontSize, splitDateDayColumns, dateColumnFormat, dayColumnFormat, printPayPeriodLabels, printPaperSize, printPdfFont, printMarginHundredthsIn, printUdWidthMode, printUdWidthHundredths, printUdColumnWidths, exportFileName, exportFileNameMonth, exportFileNameRange, autoVersionMode, requestArchiveDays, archiveLeaveMetBy } = body;
   // Card #203: "Count shifts from" — a YYYY-MM-DD date, or null to clear. Strictly validated.
   const balanceFromValid = shiftBalanceFrom === null || (typeof shiftBalanceFrom === "string" && /^\d{4}-\d{2}-\d{2}$/.test(shiftBalanceFrom) && !Number.isNaN(Date.parse(shiftBalanceFrom + "T00:00:00Z")) && new Date(shiftBalanceFrom + "T00:00:00Z").toISOString().startsWith(shiftBalanceFrom));
   if (shiftBalanceFrom !== undefined && !balanceFromValid) {
@@ -176,12 +176,25 @@ async function handlePUT(req: NextRequest) {
       exportName = t;
     }
   }
+  // Card #655: the month and range export file name templates, same rules with sample values
+  // filled in; null clears one to its built-in default; a missing key leaves it unchanged.
+  const scopeNames: Record<string, string | null> = {};
+  for (const [key, kind, v] of [["exportFileNameMonth", "month", exportFileNameMonth], ["exportFileNameRange", "range", exportFileNameRange]] as const) {
+    if (v === undefined) continue;
+    if (v === null) { scopeNames[key] = null; continue; }
+    if (typeof v !== "string") return NextResponse.json({ error: `${key} must be text or null` }, { status: 400 });
+    const t = v.trim();
+    const why = t ? exportTemplateError(kind, t) : exportFileNameError("");
+    if (why) return NextResponse.json({ error: `${key}: ${why}` }, { status: 400 });
+    scopeNames[key] = t;
+  }
   // Card #312: what Print / Export do when a month has no version or changed since it.
   if (autoVersionMode !== undefined && !(AUTO_VERSION_MODES as readonly unknown[]).includes(autoVersionMode)) {
     return NextResponse.json({ error: `autoVersionMode must be one of ${AUTO_VERSION_MODES.join(", ")}` }, { status: 400 });
   }
   const printLayoutData = {
     ...(exportName !== undefined && { exportFileName: exportName }),
+    ...scopeNames,
     ...(autoVersionMode !== undefined && { autoVersionMode: autoVersionMode as AutoVersionMode }),
     ...(printFontFamily !== undefined && { printFontFamily: printFontFamily as string }),
     ...(printFontSize !== undefined && { printFontSize: printFontSize as number }),

@@ -4,16 +4,16 @@ import { join } from "node:path";
 
 // Card #299: the Export year button exports the SAVED schedule and is off in Live.
 const grid = readFileSync(join(__dirname, "../schedule-grid.tsx"), "utf8");
-const dialog = readFileSync(join(__dirname, "../export-year-dialog.tsx"), "utf8");
+const dialog = readFileSync(join(__dirname, "../export-dialog.tsx"), "utf8"); // card #655: the Export dialog
 
 describe("Export year button (card #299)", () => {
   it("is disabled in Live and the dialog never mounts in Live", () => {
-    expect(grid).toMatch(/onClick=\{\(\) => setShowExport\(true\)\}\s*disabled=\{liveMode\}/);
-    expect(grid).toMatch(/\{showExport && !liveMode && \(/);
+    expect(grid).toMatch(/onClick=\{\(\) => setExportMonth\(\{ year: viewYear, month: viewMonth \}\)\}\s*disabled=\{liveMode\}/);
+    expect(grid).toMatch(/\{exportMonth && !liveMode && \(/);
   });
 
   it("snapshots the saved assignments, not the Live display map", () => {
-    const snap = grid.slice(grid.indexOf("<ExportYearDialog"), grid.indexOf("onClose={() => setShowExport(false)}"));
+    const snap = grid.slice(grid.indexOf("<ExportDialog"), grid.indexOf("onClose={() => setExportMonth(null)}"));
     expect(snap).toMatch(/localAssignments\.map/);
     expect(snap).not.toMatch(/effectiveAssignmentMap|liveDisplayMap|liveOutcome/);
   });
@@ -21,10 +21,10 @@ describe("Export year button (card #299)", () => {
   // The "no await before runYearExport" pin protected the folder picker's user activation;
   // the picker is gone (card #311) and Export now awaits the version save first (card #312).
   it("the only wait before the downloads is the version save (card #312)", () => {
-    const body = dialog.slice(dialog.indexOf("const onExport = () => {"), dialog.indexOf("runYearExport("));
-    expect(body.match(/await /g)).toEqual(["await ", "await "]); // prepare(year), then runYearExport itself
+    const body = dialog.slice(dialog.indexOf("const onExport = () => {"), dialog.indexOf("runExport("));
+    expect(body.match(/await /g)).toEqual(["await ", "await "]); // prepare(scope), then runExport itself
     expect(body.endsWith("await ")).toBe(true);
-    expect(body).toContain("await prepare(year)");
+    expect(body).toContain("await prepare(runScope)");
   });
 });
 
@@ -42,8 +42,8 @@ describe("Export year: Export downloads; no folder button (cards #308, #311)", (
     expect(dialog).toMatch(/Ask where to save each file/);
   });
 
-  it("no .then chains before runYearExport", () => {
-    const body = dialog.slice(dialog.indexOf("const onExport = ("), dialog.indexOf("runYearExport("));
+  it("no .then chains before runExport", () => {
+    const body = dialog.slice(dialog.indexOf("const onExport = ("), dialog.indexOf("runExport("));
     expect(body).not.toMatch(/\.then\(/);
   });
 });

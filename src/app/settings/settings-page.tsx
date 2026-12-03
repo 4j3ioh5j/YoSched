@@ -69,7 +69,7 @@ import {
   type PrintTemplateContext,
 } from "@/lib/print-layout";
 import type { AutoVersionMode } from "@/lib/auto-version";
-import { DEFAULT_EXPORT_FILE_NAME, EXPORT_FILE_NAME_MAX, exportFileNameError, resolveExportFileName } from "@/lib/export-filename";
+import { DEFAULT_EXPORT_FILE_NAME, DEFAULT_EXPORT_FILE_NAME_MONTH, DEFAULT_EXPORT_FILE_NAME_RANGE, EXPORT_FILE_NAME_MAX, exportFileNameError, exportTemplateError, resolveScopeFileName } from "@/lib/export-filename";
 import { RecurrencePicker } from "../staff/recurrence-picker";
 import { FrequencyPicker } from "../staff/frequency-picker";
 import { deptPickerTarget, deptTargetPutBody, DEPT_DEFAULT_STRENGTH, type DeptTargetRow, type DeptPickerTarget } from "./dept-target-row";
@@ -171,6 +171,8 @@ type SchedulingPrefs = {
   screenHolidayColor: string | null; // card #209: null = no holiday tint on screen
   printLayout: PrintLayout; // card #301: header/footer, table font, DATE/DAY columns
   exportFileName: string | null; // card #299: year export file name template; null = built-in default
+  exportFileNameMonth: string | null; // card #655: month export file name template
+  exportFileNameRange: string | null; // card #655: range export file name template
   autoVersionMode: AutoVersionMode; // card #312: Print / Export save a version first
   leaveHoursPolicy: LeavePolicy;
   shiftBalanceFrom?: string | null;
@@ -6420,42 +6422,64 @@ function PrintPaperSection({ initial }: { initial: PrintLayout }) {
   );
 }
 
-// Card #299: the year export's file name. Stored as a template with {YEAR}; empty saves
-// null (the built-in default).
-function ExportFileNameSection({ initial }: { initial: string | null }) {
+// Card #299/#655: the export file names, one template per kind (a year, a month, a range).
+// Empty saves null (the built-in default for that kind).
+const EXPORT_NAME_FIELDS = [
+  { key: "year", label: "Whole year", aria: "Year export file name", def: DEFAULT_EXPORT_FILE_NAME, help: "{YEAR} is the year." },
+  { key: "month", label: "One month", aria: "Month export file name", def: DEFAULT_EXPORT_FILE_NAME_MONTH, help: "{YEAR} is the year, {MONTH} the month (01-12)." },
+  { key: "range", label: "Range of months", aria: "Range export file name", def: DEFAULT_EXPORT_FILE_NAME_RANGE, help: "{FROM} and {TO} are the first and last months (YYYY-MM); {YEAR} is the first year." },
+] as const;
+
+function ExportFileNameSection({ initial }: { initial: { year: string | null; month: string | null; range: string | null } }) {
   const canEdit = useCanEdit();
-  const { saved, draft, setDraft, status, error, busy, dirty, save } = useSavedDraft({ name: initial ?? "" });
-  const year = new Date().getFullYear();
-  const trimmed = draft.name.trim();
-  const example = resolveExportFileName(trimmed || null, year);
-  const why = trimmed ? exportFileNameError(trimmed.replaceAll("{YEAR}", String(year))) : null;
+  const { saved, draft, setDraft, status, error, busy, dirty, save } = useSavedDraft({ year: initial.year ?? "", month: initial.month ?? "", range: initial.range ?? "" });
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = now.getMonth();
+  const t = { year: draft.year.trim(), month: draft.month.trim(), range: draft.range.trim() };
+  const templates = { year: t.year || null, month: t.month || null, range: t.range || null };
+  const examples = {
+    year: resolveScopeFileName(templates, { kind: "year", year: y }),
+    month: resolveScopeFileName(templates, { kind: "month", year: y, month: m }),
+    range: resolveScopeFileName(templates, { kind: "range", from: { year: y, month: 0 }, to: { year: y, month: 11 } }),
+  };
+  const whys = {
+    year: t.year ? exportFileNameError(t.year.replaceAll("{YEAR}", String(y))) : null,
+    month: t.month ? exportTemplateError("month", t.month) : null,
+    range: t.range ? exportTemplateError("range", t.range) : null,
+  };
+  const anyWhy = !!(whys.year || whys.month || whys.range);
   return (
     <CollapsibleSection
       id="export-file-name"
-      title="Year Export File Name"
-      description="The name the Export year button suggests for the Excel and PDF files. {YEAR} is replaced by the exported year. Leave it empty for the built-in name."
+      title="Export File Names"
+      description="The names the Export dialog suggests for the Excel and PDF files, for a whole year, one month and a range of months. Leave one empty for its built-in name."
       status={status}
       error={error}
     >
       <div className="space-y-3">
-        <FieldRow label="File name" description={`Up to ${EXPORT_FILE_NAME_MAX} characters, without \\ / : * ? " < > |.`}>
-          <input
-            type="text"
-            aria-label="Year export file name"
-            maxLength={EXPORT_FILE_NAME_MAX}
-            placeholder={DEFAULT_EXPORT_FILE_NAME}
-            value={draft.name}
-            disabled={!canEdit || busy}
-            onChange={(e) => setDraft({ name: e.target.value })}
-            className={`${INPUT} w-72`}
-          />
-        </FieldRow>
-        <p className="text-xs text-slate-500">For {year}: {example}.xlsx and {example}.pdf</p>
-        {why && <p className="text-xs text-red-400">{why}</p>}
+        {EXPORT_NAME_FIELDS.map((f) => (
+          <div key={f.key} className="space-y-1">
+            <FieldRow label={f.label} description={`${f.help} Up to ${EXPORT_FILE_NAME_MAX} characters, without \\ / : * ? " < > |.`}>
+              <input
+                type="text"
+                aria-label={f.aria}
+                maxLength={EXPORT_FILE_NAME_MAX}
+                placeholder={f.def}
+                value={draft[f.key]}
+                disabled={!canEdit || busy}
+                onChange={(e) => setDraft({ ...draft, [f.key]: e.target.value })}
+                className={`${INPUT} w-72`}
+              />
+            </FieldRow>
+            <p className="text-xs text-slate-500">For example: {examples[f.key]}.xlsx</p>
+            {whys[f.key] && <p className="text-xs text-red-400">{whys[f.key]}</p>}
+          </div>
+        ))}
         <div className="flex gap-2">
-          <button type="button" disabled={!canEdit || busy || !dirty || !!why} onClick={() => save({ exportFileName: trimmed || null }, { name: trimmed })} className={BTN_SAVE}>Save</button>
+          <button type="button" disabled={!canEdit || busy || !dirty || anyWhy} onClick={() => save({ exportFileName: templates.year, exportFileNameMonth: templates.month, exportFileNameRange: templates.range }, t, { mustEcho: ["exportFileNameMonth", "exportFileNameRange"] })} className={BTN_SAVE}>Save</button>
           <button type="button" disabled={!canEdit || busy || !dirty} onClick={() => setDraft(saved)} className={BTN_PLAIN}>Cancel</button>
-          <button type="button" disabled={!canEdit || busy} onClick={() => save({ exportFileName: null }, { name: "" })} className={BTN_PLAIN}>Reset to default</button>
+          <button type="button" disabled={!canEdit || busy} onClick={() => save({ exportFileName: null, exportFileNameMonth: null, exportFileNameRange: null }, { year: "", month: "", range: "" }, { mustEcho: ["exportFileNameMonth", "exportFileNameRange"] })} className={BTN_PLAIN}>Reset to default</button>
         </div>
       </div>
     </CollapsibleSection>
@@ -6511,7 +6535,7 @@ function AutoVersionSection({ initial }: { initial: AutoVersionMode }) {
     <CollapsibleSection
       id="auto-version"
       title="Versions on Print and Export"
-      description="When a month has changed since its last saved version, or has never been saved (a blank month becomes Version 1), Print and Export year can save a new version first."
+      description="When a month has changed since its last saved version, or has never been saved (a blank month becomes Version 1), Print and Export can save a new version first."
       status={status}
       error={error}
     >
@@ -7289,7 +7313,7 @@ export function SettingsPage({ shiftTypes: initialShiftTypes, staffingReqs, payP
           <PrintHeaderFooterSection initial={schedulingPrefs.printLayout} />
           <PrintFontSection initial={schedulingPrefs.printLayout} />
           <PrintPaperSection initial={schedulingPrefs.printLayout} />
-          <ExportFileNameSection initial={schedulingPrefs.exportFileName} />
+          <ExportFileNameSection initial={{ year: schedulingPrefs.exportFileName, month: schedulingPrefs.exportFileNameMonth, range: schedulingPrefs.exportFileNameRange }} />
           <AutoVersionSection initial={schedulingPrefs.autoVersionMode} />
         </div>
 
