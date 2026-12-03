@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { gated, exclusiveRoute } from "@/lib/write-gate";
 import { prisma } from "@/lib/prisma";
 import { checkRateLimit } from "@/lib/rate-limit";
-import { backupDir, restoreBackup } from "@/lib/backup/service";
+import { backupDir, restoreFirstRun } from "@/lib/backup/service";
 import { ensureSetupCode, verifySetupCode, removeSetupCode } from "@/lib/backup/setup-code";
 import { readUpload, refusal } from "../http";
 
@@ -35,10 +35,16 @@ async function handlePOST(req: Request) {
   const up = await readUpload(req);
   if (up instanceof NextResponse) return up;
   try {
-    const { counts } = await restoreBackup(up.bytes, up.passphrase, "initial", up.keyFile);
+    // Card #612 S2a r1: the logins backup comes first; the setup code stays valid for the
+    // schedule's backup, which follows it (it holds no sign-in details of its own).
+    const { kind, counts } = await restoreFirstRun(up.bytes, up.passphrase, up.keyFile);
+    if (kind === "directory") {
+      console.log(`[backup] first-run logins restore committed: ${counts.logins} logins`);
+      return NextResponse.json({ ok: true, kind, counts });
+    }
     await removeSetupCode(await backupDir());
     console.log(`[backup] first-run restore committed: ${Object.values(counts).reduce((a, b) => a + b, 0)} rows`);
-    return NextResponse.json({ ok: true, counts });
+    return NextResponse.json({ ok: true, kind, counts });
   } catch (e) {
     return refusal(e);
   }

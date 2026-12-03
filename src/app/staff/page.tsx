@@ -3,8 +3,8 @@ import { StaffPage } from "./staff-page";
 import { NavHeader } from "../nav-header";
 import { getPageSession } from "@/lib/auth-guard";
 import { redirect } from "next/navigation";
-import { USER_SELECT, toClientUser } from "@/lib/user-view";
-import { STAFF_PAGE_INCLUDE, toClientStaff } from "@/lib/staff-client-row";
+import { USER_SELECT, toClientUsers } from "@/lib/user-view";
+import { STAFF_PAGE_INCLUDE, toClientStaff, staffLogins } from "@/lib/staff-client-row";
 
 export const dynamic = "force-dynamic";
 
@@ -25,8 +25,9 @@ export default async function Staff() {
     }),
     prisma.shiftType.findMany({ orderBy: { sortOrder: "asc" } }),
   ]);
+  const staffLoginMap = await staffLogins(staff);
   const rawLogins = canEditUsers ? await prisma.user.findMany({ select: USER_SELECT, orderBy: { name: "asc" } }) : [];
-  const logins = rawLogins.map(toClientUser).map((u) => ({
+  const logins = (await toClientUsers(rawLogins)).map((u) => ({
     id: u.id, name: u.name, email: u.email, staffId: u.staffId, isActive: u.isActive, loginComplete: u.loginComplete, isShell: u.isShell,
   }));
 
@@ -38,7 +39,7 @@ export default async function Staff() {
         canEdit={permissions!.includes("staff:edit")}
         canEditUsers={canEditUsers}
         logins={logins}
-        staff={staff.map(toClientStaff)}
+        staff={staff.map((p) => toClientStaff(p, staffLoginMap))}
         employmentTypes={employmentTypes.map((et) => ({
           id: et.id,
           name: et.name,

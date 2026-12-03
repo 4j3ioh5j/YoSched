@@ -37,6 +37,8 @@ type User = {
   loginComplete: boolean; // has both email + password (server-derived; gate 3 of activation)
   isShell?: boolean; // has neither email nor password (server-derived; unlinking deletes it)
   mustChangePassword?: boolean; // admin-set/generated password not yet replaced by the person
+  isServerAdmin?: boolean; // card #612 S2: manages sign-in details on this server
+  loginId?: string | null; // card #612 S2: the directory login this row gives access to (null = a shell)
   totpEnabled?: boolean;
   createdAt: string | Date;
 };
@@ -58,6 +60,7 @@ export function UsersPage({
   initialUsers,
   initialSort,
   currentUserId,
+  isServerAdmin = false,
   currentGroupLevel,
   groups,
   staff,
@@ -74,6 +77,8 @@ export function UsersPage({
   initialUsers: User[];
   initialSort: UserSort | null;
   currentUserId: string;
+  /** Owner decision #87 (card #612 S2): only server administrators manage sign-in details. */
+  isServerAdmin?: boolean;
   currentGroupLevel: number;
   groups: GroupOption[];
   staff: LinkOptionStaff[];
@@ -129,6 +134,9 @@ export function UsersPage({
   const [sort, setSort] = useState<UserSort | null>(initialSort);
   const [showForm, setShowForm] = useState(deepLink !== null);
   const [editingId, setEditingId] = useState<string | null>(deepLink?.editingId ?? null);
+  const editingOriginal = editingId ? users.find((u) => u.id === editingId) ?? null : null;
+  // Card #612 S2: the "Server administrator" box of the open form (server administrators only).
+  const [serverAdminBox, setServerAdminBox] = useState(() => !!initialUsers.find((u) => u.id === deepLink?.editingId)?.isServerAdmin);
   const [form, setForm] = useState(deepLink?.form ?? emptyForm);
   const [error, setError] = useState("");
   // A generated password, shown ONCE in the form until it closes (never stored client-side
@@ -226,8 +234,9 @@ export function UsersPage({
 
     if (editingId) {
       const original = users.find((u) => u.id === editingId);
-      const body: Record<string, string | null> = { id: editingId, email: form.email, name: form.name, groupId: form.groupId };
+      const body: Record<string, string | boolean | null> = { id: editingId, email: form.email, name: form.name, groupId: form.groupId };
       if (form.password) body.password = form.password;
+      if (isServerAdmin && original?.loginId && serverAdminBox !== !!original.isServerAdmin) body.isServerAdmin = serverAdminBox;
       const originalStaffId = original?.staffId ?? "";
       if (form.staffId !== originalStaffId) {
         body.staffId = form.staffId || null;
@@ -243,7 +252,7 @@ export function UsersPage({
       if (updated.deleted) setUsers((prev) => prev.filter((u) => u.id !== editingId));
       else setUsers((prev) => prev.map((u) => (u.id === editingId ? updated : u)));
     } else {
-      if (!form.password) { setError("Password required for new users"); return; }
+      // Card #612 S2: without a password, an existing login is given access by its email.
       const { staffId, ...rest } = form;
       const payload = staffId ? { ...rest, staffId } : rest;
       const res = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
@@ -264,7 +273,7 @@ export function UsersPage({
   // Staff-linked logins can't be deleted (Rule 5) — unlink them first (Edit → Linked
   // staff → none), or Reset them to a bare shell (disabled, no email, no password).
   async function handleReset(id: string) {
-    if (!confirm("Reset this staff login? This disables it and clears the email + password. The staff member stays in the system.")) return;
+    if (!confirm("Reset this staff login? It loses its access to this schedule and is disabled here. Its sign-in itself is kept. The staff member stays in the system.")) return;
     const res = await fetch("/api/users/reset", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
     if (!res.ok) { alert((await res.json()).error); return; }
     const updated = await res.json();
@@ -291,6 +300,7 @@ export function UsersPage({
   function startEdit(user: User) {
     setForm({ email: user.email ?? "", name: user.name, password: "", confirmPassword: "", groupId: user.groupId ?? defaultGroupId, staffId: user.staffId ?? "" });
     setEditingId(user.id);
+    setServerAdminBox(!!user.isServerAdmin);
     setShowForm(true);
     setGenerated(null);
     setCopied(false);
@@ -394,9 +404,14 @@ export function UsersPage({
                 placeholder="Email"
                 type="email"
                 value={form.email}
+                // Card #612 S2: a login's email is changed by a server administrator only; without
+                // one, an email gives an existing login access to this schedule.
+                disabled={!isServerAdmin && !!editingOriginal?.loginId}
+                title={!isServerAdmin && editingOriginal?.loginId ? "Only a server administrator can change a login's email" : undefined}
                 onChange={(e) => setForm({ ...form, email: e.target.value })}
                 className="px-3 py-2 bg-slate-900 border border-slate-700 rounded text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
+              {isServerAdmin && (<>
               <input
                 placeholder={editingId ? "New password (leave blank to keep)" : "Password"}
                 type="password"
@@ -411,6 +426,7 @@ export function UsersPage({
                 onChange={(e) => setForm({ ...form, confirmPassword: e.target.value })}
                 className="px-3 py-2 bg-slate-900 border border-slate-700 rounded text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
+              </>)}
               <select
                 value={form.groupId}
                 onChange={(e) => setForm({ ...form, groupId: e.target.value })}
@@ -420,6 +436,13 @@ export function UsersPage({
                   <option key={g.id} value={g.id}>{g.name}</option>
                 ))}
               </select>
+              {isServerAdmin && editingOriginal?.loginId && (
+                <label className="flex items-center gap-2 text-xs text-slate-300" title="Server administrators manage sign-in details (passwords, emails, two-factor) for every schedule on this server">
+                  <input type="checkbox" checked={serverAdminBox} onChange={(e) => setServerAdminBox(e.target.checked)} />
+                  Server administrator
+                </label>
+              )}
+              {isServerAdmin && (
               <div className="col-span-2 flex items-center gap-2">
                 <button
                   type="button"
@@ -432,6 +455,7 @@ export function UsersPage({
                 </button>
                 <span className="text-xs text-slate-500">They&#39;ll be asked to choose their own at sign-in.</span>
               </div>
+              )}
               {generated && (
                 <div className="col-span-2 rounded border border-emerald-800 bg-emerald-950/40 p-3 space-y-2">
                   <p className="text-xs text-emerald-300">
@@ -607,7 +631,7 @@ export function UsersPage({
                     )}
                   </td>
                   <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                    {manageable && user.totpEnabled && (
+                    {manageable && isServerAdmin && user.totpEnabled && (
                       <button
                         onClick={() => handleReset2FA(user.id)}
                         className="text-xs text-amber-500/60 hover:text-amber-400 mr-2"
@@ -626,7 +650,7 @@ export function UsersPage({
                     {manageable && (user.staff ? (
                       <button
                         onClick={() => handleReset(user.id)}
-                        title="Disable this login and clear its email + password (the staff member stays)"
+                        title="Remove this login's access to this schedule (the staff member stays)"
                         className="text-xs text-amber-500/60 hover:text-amber-400"
                       >
                         Reset

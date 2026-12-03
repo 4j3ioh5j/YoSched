@@ -5,9 +5,12 @@ import { USER_SELECT, toClientUser } from "@/lib/user-view";
 import { canManageGroupLevel } from "@/lib/permissions";
 import { NextRequest, NextResponse } from "next/server";
 import { gated } from "@/lib/write-gate";
+import { isServerAdminGuardViolation, SERVER_ADMIN_GUARD } from "@/lib/directory/logins";
 
-// Reset a STAFF-LINKED login back to a bare, disabled shell: disabled, no email, no
-// password. The row + its staff link are kept (the staff member stays in the system).
+// Reset a STAFF-LINKED login back to a bare, disabled shell. Card #612 S2: the row is DETACHED
+// from its login (disabled, no login) and the login itself is untouched: it may have access to
+// other schedules, and only a server administrator manages sign-in details (decision #87).
+// The row + its staff link are kept (the staff member stays in the system).
 // This is the only "removal" action allowed for staff logins — they can't be deleted
 // from /users (see DELETE in ../route.ts); deletion happens only via the staff lifecycle.
 async function handlePOST(req: NextRequest) {
@@ -37,12 +40,18 @@ async function handlePOST(req: NextRequest) {
     throw e;
   }
 
-  const user = await prisma.user.update({
-    where: { id },
-    data: { isActive: false, email: null, passwordHash: null, sessionVersion: { increment: 1 } }, // card #319
-    select: USER_SELECT,
-  });
-  return NextResponse.json(toClientUser(user));
+  let user;
+  try {
+    user = await prisma.user.update({
+      where: { id },
+      data: { isActive: false, loginId: null },
+      select: USER_SELECT,
+    });
+  } catch (e) {
+    if (isServerAdminGuardViolation(e)) return NextResponse.json({ error: SERVER_ADMIN_GUARD }, { status: 409 });
+    throw e;
+  }
+  return NextResponse.json(toClientUser(user, null));
 }
 
 export const POST = gated(handlePOST);

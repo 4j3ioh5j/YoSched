@@ -59,25 +59,26 @@ export async function appliedMigrations(db: Db): Promise<string[]> {
   return rows.map((r) => r.m);
 }
 
+/** A users row's sign-in columns as a schedule backup carries them: none. */
+const NO_CREDENTIALS = { email: null, passwordHash: null, totpSecret: null, totpEnabled: false, failedAttempts: 0, lockedUntil: null, mustChangePassword: false, sessionVersion: 0 } as const;
+
 export type SecretCodec = { reveal(stored: string): string; protect(plain: string): string };
 
 /** Every included table, as Postgres renders it to JSON (exact for every column type we use).
- *  users.totpSecret leaves encrypted with this install's key and is stored plain INSIDE the
- *  encrypted file, so a new install with a new key can still use it. */
-export async function buildPayload(db: Db, catalog: Catalog, migrations: string[], secrets: SecretCodec, meta: { appVersion: string; createdAt: string }): Promise<BackupPayload> {
+ *  Card #612 S2: sign-in details live in the directory and leave only in the logins backup
+ *  (src/lib/backup/directory.ts, server administrators only). A schedule backup can be downloaded
+ *  by the schedule's own administrators, so its users rows keep only their loginId: the
+ *  first schedule's mirrored credential columns are blanked here. Format 2 marks that, and the
+ *  previous build refuses it (it accepts format 1 only), so a rollback can't restore rows
+ *  without passwords. `secrets` is kept for the callers; nothing is revealed any more. */
+export async function buildPayload(db: Db, catalog: Catalog, migrations: string[], _secrets: SecretCodec, meta: { appVersion: string; createdAt: string }): Promise<BackupPayload> {
   const tables: Record<string, Record<string, unknown>[]> = {};
   for (const t of catalog) {
     const [row] = await db.query<{ rows: Record<string, unknown>[] }>(`SELECT coalesce(json_agg(x), '[]'::json) AS rows FROM ${q(t.name)} x`);
     tables[t.name] = row.rows;
   }
-  for (const u of tables.users ?? []) {
-    if (typeof u.totpSecret === "string" && u.totpSecret) {
-      try { u.totpSecret = secrets.reveal(u.totpSecret); } catch {
-        throw new BackupFileError("A login's two-factor key can't be read with this server's key, so a backup would lose it. Nothing was saved.");
-      }
-    }
-  }
-  const payload: BackupPayload = { format: 1, appVersion: meta.appVersion, createdAt: meta.createdAt, migrations, counts: Object.fromEntries(Object.entries(tables).map(([k, v]) => [k, v.length])), tables };
+  tables.users = (tables.users ?? []).map((u) => ({ ...u, ...Object.fromEntries(Object.entries(NO_CREDENTIALS).filter(([k]) => k in u)) }));
+  const payload: BackupPayload = { format: 2, appVersion: meta.appVersion, createdAt: meta.createdAt, migrations, counts: Object.fromEntries(Object.entries(tables).map(([k, v]) => [k, v.length])), tables };
   // Every backup (the download and the safety copy a restore takes before deleting anything)
   // passes the exact check a restore applies, so a file that is handed out can be restored.
   try { validatePayload(payload, catalog, migrations); } catch (e) {
@@ -90,7 +91,7 @@ export async function buildPayload(db: Db, catalog: Catalog, migrations: string[
 /** Replace every included table with the payload's rows. The caller has validated the payload
  *  against this catalog, holds the write gate exclusively and runs this in one transaction.
  *  `beforeDelete` runs after the locks and before the first delete (the safety backup). */
-export async function replaceAll(db: Db, catalog: Catalog, payload: BackupPayload, secrets: SecretCodec, beforeDelete: () => Promise<void>): Promise<void> {
+export async function replaceAll(db: Db, catalog: Catalog, payload: BackupPayload, secrets: SecretCodec, beforeDelete: () => Promise<void>, afterInsert: () => Promise<void> = async () => {}): Promise<void> {
   const order = topoOrder(catalog);
   await db.exec(`LOCK TABLE ${order.map(q).join(", ")} IN ACCESS EXCLUSIVE MODE`);
   await beforeDelete();
@@ -108,6 +109,9 @@ export async function replaceAll(db: Db, catalog: Catalog, payload: BackupPayloa
       await db.exec(`INSERT INTO ${q(t)} (${cols}) SELECT ${cols} FROM json_populate_recordset(NULL::${q(t)}, $1::json)`, JSON.stringify(chunk));
     }
   }
+  // Card #612 S2: the restored rows are reconciled with the directory logins while the tables'
+  // own triggers are still paused (src/lib/backup/logins-restore.ts).
+  await afterInsert();
   for (const t of triggered) await db.exec(`ALTER TABLE ${q(t.name)} ENABLE TRIGGER USER`);
   for (const t of triggered) {
     if (!t.triggers!.onUpdate) continue;

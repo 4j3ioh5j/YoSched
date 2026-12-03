@@ -87,7 +87,7 @@ type TxClient = Pick<typeof prisma, "user" | "savedGraphView" | "savedQuestion">
 export async function detachLoginForStaff(staffId: string, db: TxClient = prisma): Promise<DetachAction> {
   const login = await db.user.findUnique({
     where: { staffId },
-    select: { id: true, email: true, passwordHash: true },
+    select: { id: true, loginId: true },
   });
   return applyDetach(login, db);
 }
@@ -97,14 +97,14 @@ export async function detachLoginForStaff(staffId: string, db: TxClient = prisma
 export async function unlinkLogin(userId: string, db: TxClient = prisma): Promise<DetachAction> {
   const login = await db.user.findUnique({
     where: { id: userId },
-    select: { id: true, email: true, passwordHash: true, staffId: true },
+    select: { id: true, loginId: true, staffId: true },
   });
   if (!login || !login.staffId) return "none"; // already unlinked: nothing to do
   return applyDetach(login, db);
 }
 
 async function applyDetach(
-  login: { id: string; email: string | null; passwordHash: string | null } | null,
+  login: { id: string; loginId: string | null } | null,
   db: TxClient,
 ): Promise<DetachAction> {
   const action = detachAction(login);

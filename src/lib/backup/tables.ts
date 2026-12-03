@@ -22,7 +22,8 @@ export type TableInfo = {
 export type Catalog = TableInfo[];
 
 export type BackupPayload = {
-  format: 1;
+  /** 1: up to 0.669 (users rows carry sign-in details); 2: card #612 S2 (they don't). */
+  format: 1 | 2;
   appVersion: string;
   createdAt: string;
   migrations: string[];
@@ -57,7 +58,12 @@ const tupleKey = (row: Record<string, unknown>, cols: string[]) => {
  *  BackupFileError naming the first problem; returns the per-table row counts. */
 export function validatePayload(raw: unknown, catalog: Catalog, appliedMigrations: string[]): Record<string, number> {
   const p = raw as BackupPayload;
-  if (!p || typeof p !== "object" || p.format !== 1 || typeof p.tables !== "object" || !p.tables || !Array.isArray(p.migrations) || typeof p.counts !== "object" || !p.counts) {
+  if (p && typeof p === "object" && "kind" in p) {
+    fail((p as { kind?: unknown }).kind === "directory"
+      ? "This is a logins backup, not a schedule backup. Restore it as the logins backup."
+      : "The backup file's contents are not in the expected shape");
+  }
+  if (!p || typeof p !== "object" || (p.format !== 1 && p.format !== 2) || typeof p.tables !== "object" || !p.tables || !Array.isArray(p.migrations) || typeof p.counts !== "object" || !p.counts) {
     fail("The backup file's contents are not in the expected shape");
   }
   const applied = new Set(appliedMigrations);

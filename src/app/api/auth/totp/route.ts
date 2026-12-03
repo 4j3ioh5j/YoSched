@@ -1,4 +1,4 @@
-import { prisma } from "@/lib/prisma";
+import { enrollOwnTotp, disableOwnTotp } from "@/lib/directory/logins";
 import { getSession, isTotpRequired } from "@/lib/auth-guard";
 import { encrypt } from "@/lib/crypto";
 import { NextRequest, NextResponse } from "next/server";
@@ -21,7 +21,7 @@ async function handleGET() {
 }
 
 async function handlePOST(req: NextRequest) {
-  const { error, session } = await getSession(undefined, SETUP); // /account 2FA
+  const { error, loginId } = await getSession(undefined, SETUP); // /account 2FA
   if (error) return error;
 
   const { secret, code } = await req.json();
@@ -36,11 +36,7 @@ async function handlePOST(req: NextRequest) {
 
   // Card #319: only a login that isn't enrolled yet (a second browser can't replace the key),
   // and every session of it ends, this one included: sign in again with the code.
-  const { count } = await prisma.user.updateMany({
-    where: { id: session!.user!.id, totpEnabled: false },
-    data: { totpSecret: encrypt(secret), totpEnabled: true, sessionVersion: { increment: 1 } },
-  });
-  if (count === 0) {
+  if (!(await enrollOwnTotp(loginId!, encrypt(secret)))) {
     return NextResponse.json({ error: "Two-factor sign-in is already set up for this login. Reload the page." }, { status: 409 });
   }
 
@@ -48,7 +44,7 @@ async function handlePOST(req: NextRequest) {
 }
 
 async function handleDELETE() {
-  const { error, session } = await getSession(undefined, { allowPendingPasswordChange: true }); // /account 2FA
+  const { error, loginId } = await getSession(undefined, { allowPendingPasswordChange: true }); // /account 2FA
   if (error) return error;
 
   if (await isTotpRequired()) {
@@ -56,10 +52,7 @@ async function handleDELETE() {
   }
 
   // Card #319: every session of the login ends (trusted devices included).
-  await prisma.user.updateMany({
-    where: { id: session!.user!.id },
-    data: { totpSecret: null, totpEnabled: false, sessionVersion: { increment: 1 } },
-  });
+  await disableOwnTotp(loginId!);
 
   return NextResponse.json({ disabled: true, signInAgain: true });
 }

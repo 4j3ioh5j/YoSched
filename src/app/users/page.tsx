@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { getPageSession } from "@/lib/auth-guard";
-import { USER_SELECT, toClientUser, isHiddenStaffLogin } from "@/lib/user-view";
+import { USER_SELECT, toClientUsers, isHiddenStaffLogin } from "@/lib/user-view";
 import { parseUserSort } from "@/lib/users-sort";
 import { redirect } from "next/navigation";
 import { NavHeader } from "../nav-header";
@@ -41,7 +41,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
 
   // Same shape + filtering as GET /api/users: hide deactivated-staff logins and strip
   // the password hash (toClientUser derives loginComplete; the hash never reaches the client).
-  const users = rawUsers.filter((u) => !isHiddenStaffLogin(u)).map(toClientUser);
+  const users = await toClientUsers(rawUsers.filter((u) => !isHiddenStaffLogin(u)));
   // Staff ids held by logins that are hidden above — still taken for the link dropdown.
   const hiddenTakenStaffIds = rawUsers.filter((u) => isHiddenStaffLogin(u) && u.staffId).map((u) => u.staffId!);
 
@@ -52,6 +52,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
         initialUsers={users}
         initialSort={initialSort}
         currentUserId={result.userId!}
+        isServerAdmin={result.isServerAdmin === true}
         currentGroupLevel={result.groupLevel!}
         groups={groups}
         staff={staff}

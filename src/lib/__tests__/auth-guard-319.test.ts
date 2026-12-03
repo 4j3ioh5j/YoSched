@@ -16,6 +16,9 @@ vi.mock("../prisma", () => ({
     schedulingPreferences: { findFirst: async () => ({ requireTotp: state.requireTotp }) },
   },
 }));
+// Card #612 S2: sign-in state (session version, forced change, two-factor) is the directory
+// login's; access (active, group) is the schedule's users row. Both read the same test row.
+vi.mock("../directory/logins", () => ({ getLogin: async () => state.dbUser && { id: "u1", isServerAdmin: false, ...state.dbUser } }));
 vi.mock("next/navigation", () => ({
   redirect: (url: string) => { throw Object.assign(new Error("NEXT_REDIRECT"), { url }); },
 }));

@@ -6,7 +6,8 @@ const h = vi.hoisted(() => ({
   perms: ["data:backup"] as string[],
   users: 0,
   codeOk: true,
-  restore: vi.fn(async () => ({ counts: { users: 1 }, safetyFile: "/srv/b/pre-restore-x.yosched-backup" })),
+  kind: undefined as string | undefined,
+  restore: vi.fn(async (..._a: unknown[]) => ({ counts: { users: 1 }, safetyFile: "/srv/b/pre-restore-x.yosched-backup" })),
   create: vi.fn(async () => ({ bytes: Buffer.from("YOSCHED-BACKUP\n"), createdAt: new Date("2026-11-17T00:42:00Z") })),
   removeCode: vi.fn(async () => {}),
   autoHealth: null as string | null,
@@ -21,7 +22,10 @@ vi.mock("@/lib/backup/service", async () => {
   const fmt = await import("@/lib/backup/format");
   return {
     MAX_UPLOAD_BYTES: 1000, NotEmptyError: class extends Error {}, BackupFileError: fmt.BackupFileError,
-    backupDir: () => "/tmp/none", createBackup: h.create, restoreBackup: h.restore, checkBackup: vi.fn(), lastBackupAt: async () => null,
+    backupDir: () => "/tmp/none", createBackup: h.create, restoreBackup: h.restore,
+    // Card #612 S2a r1: first-run takes a logins file or a schedule file (kind from the file).
+    restoreFirstRun: async (b: Buffer, p: string, k: Buffer | null) => (h.kind === "directory" ? { kind: "directory", counts: { logins: 2 } } : { kind: "schedule", counts: (await h.restore(b, p, "initial", k)).counts }),
+    checkBackup: vi.fn(), lastBackupAt: async () => null,
   };
 });
 vi.mock("@/lib/backup/auto-service", () => ({ AutoConflictError: class extends Error {}, currentAutoHealth: async () => h.autoHealth }));
@@ -117,11 +121,21 @@ describe("backup routes (card #314)", () => {
     expect(h.removeCode).toHaveBeenCalled();
   });
 
+  it("first-run restore of the logins backup keeps the setup code for the schedule backup that follows", async () => {
+    h.users = 0; h.codeOk = true; h.kind = "directory";
+    try {
+      const r = await initialPost(upload({}, 10, { "x-setup-code": "right" }));
+      expect(r.status).toBe(200);
+      expect(await r.json()).toMatchObject({ ok: true, kind: "directory" });
+      expect(h.removeCode).not.toHaveBeenCalled();
+    } finally { h.kind = undefined; }
+  });
+
   it("status: only data:backup holders see it; no backup yet means due", async () => {
     h.perms = ["settings:view"];
     expect(await (await status()).json()).toEqual({ allowed: false });
     h.perms = ["data:backup"];
-    expect(await (await status()).json()).toEqual({ allowed: true, lastBackupAt: null, reminderDays: 7, due: true, autoHealth: null });
+    expect(await (await status()).json()).toEqual({ allowed: true, lastBackupAt: null, reminderDays: 7, due: true, autoHealth: null, isServerAdmin: false });
   });
 
   it("status carries a failing automatic backup's sentence (card #315), only to data:backup holders", async () => {

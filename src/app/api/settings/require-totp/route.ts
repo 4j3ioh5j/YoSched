@@ -2,6 +2,14 @@ import { prisma } from "@/lib/prisma";
 import { getSession, isTotpRequired } from "@/lib/auth-guard";
 import { NextRequest, NextResponse } from "next/server";
 import { gated } from "@/lib/write-gate";
+import { getLogin, getLogins } from "@/lib/directory/logins";
+
+/** Active logins of this schedule that have not set up two-factor sign-in (card #612 S2: from the directory). */
+async function countActiveWithoutTotp(): Promise<number> {
+  const rows = await prisma.user.findMany({ where: { isActive: true, loginId: { not: null } }, select: { loginId: true } });
+  const logins = await getLogins(rows.map((r) => r.loginId!));
+  return rows.filter((r) => !logins.get(r.loginId!)?.totpEnabled).length;
+}
 
 // Card #319: "Require two-factor sign-in for every login" (Users page, next to the trusted
 // device days). When on, a login without two-factor can only set it up after signing in.
@@ -11,13 +19,13 @@ async function handleGET() {
   if (error) return error;
   const [requireTotp, pendingLogins] = await Promise.all([
     isTotpRequired(),
-    prisma.user.count({ where: { isActive: true, totpEnabled: false } }),
+    countActiveWithoutTotp(),
   ]);
   return NextResponse.json({ requireTotp, pendingLogins });
 }
 
 async function handlePUT(req: NextRequest) {
-  const { error, userId } = await getSession("settings:edit");
+  const { error, loginId } = await getSession("settings:edit");
   if (error) return error;
 
   const body = await req.json().catch(() => null);
@@ -27,7 +35,7 @@ async function handlePUT(req: NextRequest) {
   }
 
   if (requireTotp) {
-    const me = await prisma.user.findUnique({ where: { id: userId! }, select: { totpEnabled: true } });
+    const me = await getLogin(loginId!);
     if (!me?.totpEnabled) {
       return NextResponse.json({ error: "Set up two-factor sign-in for your own login first (Account page), then turn this on." }, { status: 409 });
     }

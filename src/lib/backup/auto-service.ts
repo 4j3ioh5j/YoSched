@@ -8,7 +8,7 @@ import { readySchedules } from "@/lib/directory/schedules";
 import { runInSchedule } from "@/lib/schedule-context";
 import { BackupFileError, MIN_PASSPHRASE, createBackupKey, decodeBackup, encodeAutoBackup, readBackupHeader } from "./format";
 import { cleanPartials, findKeyFiles, listBackupFolder, removeFiles, writeAtomic } from "./files";
-import { backupDir, snapshotPayload } from "./service";
+import { backupDir, directoryBackupDir, directoryPayload, snapshotPayload } from "./service";
 import { convertWallTime, isValidZone, resolveZone } from "../time-zone";
 
 // Card #315: automatic daily backups, wired to the database and the backup folder.
@@ -90,23 +90,39 @@ async function setStatus(data: Partial<Pick<StatusRow, "lastAutoAttemptAt" | "la
 }
 
 /** The real dependencies of the job (src/lib/backup/auto-job.ts). */
-export function jobDeps(): JobDeps {
+export function jobDeps(opts: { withLogins?: boolean } = {}): JobDeps {
   // Card #612: the folder of the schedule the job runs in, read when used (never at creation).
   const dir = () => backupDir();
+  // Card #612 S2a r1: the first schedule's job also writes the logins backup (every login's
+  // sign-in details; a schedule's file holds none), under the same name in the logins folder,
+  // encrypted with the same key, and pruned with it, so each schedule file has its logins file.
+  let key: Parameters<JobDeps["encode"]>[1] | null = null;
   return {
     now: () => new Date(),
     exclusive: (fn) => writeGate.exclusive(fn),
     readState: async () => { const { settings, status, zone } = await readAutoState(); return { settings, status, zone }; },
     recordAttempt: (at) => setStatus({ lastAutoAttemptAt: at }),
     buildPayload: () => snapshotPayload(),
-    encode: (payload, key) => encodeAutoBackup(payload, key),
-    write: async (name, bytes) => { await writeAtomic(await dir(), name, bytes); },
+    encode: (payload, k) => { key = k; return encodeAutoBackup(payload, k); },
+    write: async (name, bytes) => {
+      if (opts.withLogins && key) {
+        // Logins first: a schedule file never stands without the logins file it needs.
+        await writeAtomic(directoryBackupDir(), name, await encodeAutoBackup(await directoryPayload(), key));
+      }
+      await writeAtomic(await dir(), name, bytes);
+    },
     recordSuccess: (at) => setStatus({ lastAutoSuccessAt: at, lastAutoError: null, lastBackupAt: at }),
     recordFailure: (_at, error) => setStatus({ lastAutoError: error.slice(0, 500) }),
     recordBusy: (at, why) => writeGate.shared(() => setStatus({ lastAutoAttemptAt: at, lastAutoError: why.slice(0, 500) })),
     list: async () => listBackupFolder(await dir()),
-    remove: async (names) => removeFiles(await dir(), names),
-    cleanPartials: async () => cleanPartials(await dir()),
+    remove: async (names) => {
+      await removeFiles(await dir(), names);
+      if (opts.withLogins) await removeFiles(directoryBackupDir(), names);
+    },
+    cleanPartials: async () => {
+      await cleanPartials(await dir());
+      if (opts.withLogins) await cleanPartials(directoryBackupDir()).catch(() => {}); // the folder may not exist yet
+    },
     log: (msg) => console.log(msg),
   };
 }
@@ -125,7 +141,7 @@ export async function tickEverySchedule(): Promise<void> {
     return;
   }
   for (const s of schedules) {
-    try { await runInSchedule(s, () => autoTick(jobDeps(), s.id)); } catch (e) {
+    try { await runInSchedule(s, () => autoTick(jobDeps({ withLogins: s.schemaName === "public" }), s.id)); } catch (e) {
       console.log(`[backup] automatic backup check failed for schedule ${s.slug}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }

@@ -8,23 +8,12 @@ import { isDeviceTrusted } from "./device-trust";
 import { checkRateLimit } from "./rate-limit";
 import { logLogin } from "./login-log";
 import { getEpoch } from "./auth-epoch";
+import { findLoginByEmail, recordFailedAttempt, clearFailedAttempts } from "./directory/logins";
 import type { SecondFactor } from "./require-totp";
 
 async function requireTotpOn(): Promise<boolean> {
   const prefs = await prisma.schedulingPreferences.findFirst({ select: { requireTotp: true } });
   return prefs?.requireTotp === true;
-}
-
-const MAX_FAILED_ATTEMPTS = 5;
-const LOCKOUT_MINUTES = 15;
-
-async function recordFailedAttempt(userId: string, currentAttempts: number) {
-  const attempts = currentAttempts + 1;
-  const data: { failedAttempts: number; lockedUntil?: Date | null } = { failedAttempts: attempts };
-  if (attempts >= MAX_FAILED_ATTEMPTS) {
-    data.lockedUntil = new Date(Date.now() + LOCKOUT_MINUTES * 60_000);
-  }
-  await prisma.user.update({ where: { id: userId }, data });
 }
 
 export const { handlers, signIn, signOut, auth } = NextAuth({
@@ -49,56 +38,53 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
         // Card #319: the epoch is read BEFORE the login, so a restore landing in between leaves
         // the token naming the old epoch (refused), never a new epoch with pre-restore data.
         const epoch = await getEpoch();
-        const user = await prisma.user.findUnique({ where: { email }, include: { group: true } });
-        if (!user) return null;
+        // Card #612 S2: the sign-in is the directory login; access is this schedule's users row.
+        const login = await findLoginByEmail(email);
+        if (!login) return null;
+        const user = await prisma.user.findUnique({ where: { loginId: login.id }, include: { group: true } });
+        if (!user || !user.isActive) return null;
+        if (login.lockedUntil && login.lockedUntil > new Date()) return null;
+        if (!login.passwordHash) return null; // no password set yet
 
-        if (!user.isActive) return null;
-        if (user.lockedUntil && user.lockedUntil > new Date()) return null;
-        if (!user.passwordHash) return null; // un-provisioned shell login — no credential set
-
-        const valid = await compare(password, user.passwordHash);
+        const valid = await compare(password, login.passwordHash);
         if (!valid) {
-          await recordFailedAttempt(user.id, user.failedAttempts);
+          await recordFailedAttempt(login.id);
           return null;
         }
 
         let totpVerifiedAt: number | undefined;
         let secondFactor: SecondFactor = "none";
-        if (user.totpEnabled && user.totpSecret) {
-          const trusted = await isDeviceTrusted(user);
+        if (login.totpEnabled && login.totpSecret) {
+          const trusted = await isDeviceTrusted(login);
           if (trusted) secondFactor = "trusted";
           else {
             if (!totpCode) return null;
-            const secret = decrypt(user.totpSecret);
+            const secret = decrypt(login.totpSecret);
             const { verifySync } = await import("otplib");
             const result = verifySync({ token: totpCode, secret });
             if (!result.valid) {
-              await recordFailedAttempt(user.id, user.failedAttempts);
-              await logLogin({ email, userId: user.id, success: false, reason: "bad_totp" });
+              await recordFailedAttempt(login.id);
+              await logLogin({ email, loginId: login.id, success: false, reason: "bad_totp" });
               return null;
             }
-            await logLogin({ email, userId: user.id, success: true, reason: "totp_verified" });
+            await logLogin({ email, loginId: login.id, success: true, reason: "totp_verified" });
             totpVerifiedAt = Date.now();
             secondFactor = "totp";
           }
         }
 
-        if (user.failedAttempts > 0) {
-          await prisma.user.update({
-            where: { id: user.id },
-            data: { failedAttempts: 0, lockedUntil: null },
-          });
-        }
+        await clearFailedAttempts(login.id);
 
         return {
-          id: user.id, email: user.email, name: user.name, totpVerifiedAt,
+          // token.sub = the LOGIN id; getSession finds the schedule's users row from it.
+          id: login.id, email: login.email, name: user.name, totpVerifiedAt,
           groupId: user.groupId, groupName: user.group?.name, groupLevel: user.group?.level,
           permissions: user.group?.permissions ?? [],
-          mustChangePassword: user.mustChangePassword,
+          mustChangePassword: login.mustChangePassword,
           // Card #319: what this session proved and its generation. getSession judges them
           // against the database on every call; mustSetUpTotp only steers page redirects.
-          secondFactor, sv: user.sessionVersion, ep: epoch,
-          mustSetUpTotp: secondFactor === "none" && !user.totpEnabled && (await requireTotpOn()),
+          secondFactor, sv: login.sessionVersion, ep: epoch,
+          mustSetUpTotp: secondFactor === "none" && !login.totpEnabled && (await requireTotpOn()),
         };
       },
     }),

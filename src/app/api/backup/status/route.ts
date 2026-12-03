@@ -8,14 +8,14 @@ import { currentAutoHealth } from "@/lib/backup/auto-service";
 
 // Card #314: when the last backup was made, and whether the reminder is showing.
 async function handleGET() {
-  const { error, permissions } = await getSession();
+  const { error, permissions, isServerAdmin } = await getSession();
   if (error) return error;
   if (!permissions.includes("data:backup")) return NextResponse.json({ allowed: false });
   const prefs = await prisma.schedulingPreferences.findFirst({ select: { backupReminderDays: true } });
   const reminderDays = prefs?.backupReminderDays ?? 7;
   const last = await lastBackupAt();
   const autoHealth = await currentAutoHealth(); // card #315: a failing automatic backup shows amber too
-  return NextResponse.json({ allowed: true, lastBackupAt: last?.toISOString() ?? null, reminderDays, due: backupDue(last, reminderDays, new Date()), autoHealth });
+  return NextResponse.json({ allowed: true, lastBackupAt: last?.toISOString() ?? null, reminderDays, due: backupDue(last, reminderDays, new Date()), autoHealth, isServerAdmin: isServerAdmin === true });
 }
 
 // Card #314: the reminder's number of days (0 = never). Same permission as backing up.

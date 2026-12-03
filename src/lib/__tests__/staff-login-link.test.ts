@@ -13,17 +13,13 @@ describe("isShellLogin / detachAction (Rules 2 + 4)", () => {
   it("no linked login → none", () => {
     expect(detachAction(null)).toBe("none");
   });
-  it("never-completed shell (no email, no password) → delete", () => {
-    expect(isShellLogin({ email: null, passwordHash: null })).toBe(true);
-    expect(detachAction({ email: null, passwordHash: null })).toBe("delete");
-    expect(detachAction({ email: "", passwordHash: null })).toBe("delete");
+  it("a row with no directory login is a never-completed shell → delete (card #612 S2)", () => {
+    expect(isShellLogin({ loginId: null })).toBe(true);
+    expect(detachAction({ loginId: null })).toBe("delete");
   });
-  it("partial credentials are a real login → detach, never delete", () => {
-    expect(detachAction({ email: "a@b.c", passwordHash: null })).toBe("detach");
-    expect(detachAction({ email: null, passwordHash: "$2b$hash" })).toBe("detach");
-  });
-  it("complete login (active or inactive, admin or not) → detach", () => {
-    expect(detachAction({ email: "a@b.c", passwordHash: "$2b$hash" })).toBe("detach");
+  it("a row with a login is a real person's access → detach, never delete", () => {
+    expect(isShellLogin({ loginId: "l1" })).toBe(false);
+    expect(detachAction({ loginId: "l1" })).toBe("detach");
   });
 });
 

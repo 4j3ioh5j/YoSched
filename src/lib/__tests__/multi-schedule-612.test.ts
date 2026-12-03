@@ -175,8 +175,8 @@ describe("card #612: two schedules", () => {
     // A's gate held, B's write attempted: the context refuses to switch, and B's own gate is not held.
     await expect(inA(() => m.gate.writeGate.shared(() => write()))).resolves.toBeTruthy(); // lands in A (its own schedule)
     const { gateFor, GateMissingError } = m.gate;
-    const bClient = m.prisma.prismaForSchedule(B);
-    await expect(gateFor(A.id).shared(() => bClient.authState.create({ data: { id: "b-y", epoch: "e" } })))
+    // A's own gate held (no schedule context yet), then a write that runs in B.
+    await expect(gateFor(A.id).shared(() => inB(() => m.prisma.prisma.authState.create({ data: { id: "b-y", epoch: "e" } }))))
       .rejects.toBeInstanceOf(GateMissingError);
     expect(await inB(() => m.prisma.prisma.authState.count({ where: { id: { in: ["b-x", "b-y"] } } }))).toBe(0);
   });
@@ -214,5 +214,18 @@ describe("card #612: two schedules", () => {
     const { scheduleBackupDir, backupRoot } = await import("@/lib/backup/service");
     expect(scheduleBackupDir(A)).toBe(backupRoot());
     expect(scheduleBackupDir(B)).toBe(path.join(backupRoot(), "schedules", B.id));
+  });
+});
+
+describe("pool cap (review #3911 follow-up)", () => {
+  it("with every pool busy, one more schedule still gets a working pool (a busy pool is never closed, nor the new one)", async () => {
+    const { MAX_OPEN_SCHEDULES } = m.prisma;
+    const refs = Array.from({ length: MAX_OPEN_SCHEDULES + 1 }, (_, i) => ({ id: `scap${String(i).padStart(21, "0")}`, schemaName: "public" }));
+    const busy = refs.slice(0, MAX_OPEN_SCHEDULES).map((r) =>
+      m.ctx.runInSchedule(r, () => m.prisma.prisma.$queryRawUnsafe<{ z: string }[]>(`SELECT pg_sleep(0.4)::text AS z`)));
+    await new Promise((res) => setTimeout(res, 100)); // every pool now holds a running query
+    const extra = await m.ctx.runInSchedule(refs[MAX_OPEN_SCHEDULES], () => m.prisma.prisma.$queryRawUnsafe<{ ok: number }[]>(`SELECT 1 AS ok`));
+    expect(extra).toEqual([{ ok: 1 }]);
+    expect((await Promise.allSettled(busy)).every((r) => r.status === "fulfilled")).toBe(true);
   });
 });

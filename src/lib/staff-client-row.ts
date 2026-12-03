@@ -4,19 +4,27 @@
 import { staffLoginStatus } from "@/lib/staff-login-status";
 import { ruleVersionsOf } from "@/lib/staff-rule-versions";
 import type { Prisma } from "@/generated/prisma/client";
+import { getLogins, type Login } from "@/lib/directory/logins";
 
 export const STAFF_PAGE_INCLUDE = {
   employmentType: true, eligibleShifts: true, availabilityRules: true, shiftEligibilityRules: true, shiftMinimumTargets: true, standingCommitments: true, shiftOverrides: true,
-  loginUser: { select: { id: true, isActive: true, email: true, passwordHash: true } },
+  loginUser: { select: { id: true, isActive: true, loginId: true } },
 } satisfies Prisma.StaffInclude;
 
 export type StaffPageRow = Prisma.StaffGetPayload<{ include: typeof STAFF_PAGE_INCLUDE }>;
 
-export function toClientStaff(p: StaffPageRow) {
+/** Card #612 S2: the directory logins of these rows' linked users (sign-in details live there). */
+export function staffLogins(rows: StaffPageRow[]): Promise<Map<string, Login>> {
+  return getLogins(rows.map((r) => r.loginUser?.loginId).filter((x): x is string => !!x));
+}
+
+export function toClientStaff(p: StaffPageRow, logins: Map<string, Login>) {
+  const u = p.loginUser;
+  const l = u?.loginId ? logins.get(u.loginId) : undefined;
   return {
     id: p.id,
     name: p.name,
-    loginStatus: staffLoginStatus(p.loginUser),
+    loginStatus: staffLoginStatus(u ? { isActive: u.isActive, email: l?.email ?? null, passwordHash: l?.passwordHash ?? null } : null),
     loginUserId: p.loginUser?.id ?? null,
     initials: p.initials,
     employmentTypeId: p.employmentTypeId,

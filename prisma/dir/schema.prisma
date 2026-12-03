@@ -40,3 +40,50 @@ model Schedule {
   @@unique([companyId, slug])
   @@map("schedules")
 }
+
+/// Card #612 S2: a sign-in, shared by every schedule it is given access to. Access itself is the
+/// schedule's own users row whose loginId is this id. Credentials live only here (the first
+/// schedule's users table keeps a database-side mirror for one release, for a rollback).
+model Login {
+  id                 String    @id @default(cuid())
+  email              String?   @unique
+  name               String
+  passwordHash       String?
+  totpSecret         String?
+  totpEnabled        Boolean   @default(false)
+  failedAttempts     Int       @default(0)
+  lockedUntil        DateTime?
+  mustChangePassword Boolean   @default(false)
+  sessionVersion     Int       @default(0)
+  /// Only server administrators manage sign-in details (owner decision #87).
+  isServerAdmin      Boolean   @default(false)
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  @@map("logins")
+}
+
+/// The server's auth epoch (card #319), named by every session token and trusted-device cookie.
+model DirAuthState {
+  id        String   @id @default("default")
+  epoch     String
+  updatedAt DateTime @default(now()) @updatedAt
+
+  @@map("auth_state")
+}
+
+/// Sign-in history: sign-in happens before any schedule is chosen.
+model DirLoginLog {
+  id        String   @id @default(cuid())
+  email     String
+  loginId   String?
+  success   Boolean
+  reason    String?
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  @@index([email])
+  @@index([createdAt])
+  @@map("login_logs")
+}

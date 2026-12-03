@@ -16,6 +16,8 @@ export default function FirstRunRestorePage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
+  // Card #612 S2a r1: the logins backup comes first; then the schedule's backup, same setup code.
+  const [logins, setLogins] = useState<number | null>(null);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -31,6 +33,12 @@ export default function FirstRunRestorePage() {
       if (!res.ok) {
         const body = (await res.json().catch(() => null)) as { error?: string } | null;
         setError(res.status === 404 ? "This YoSched already has accounts. Sign in and use Settings › Backup and Restore." : body?.error ?? `The server answered ${res.status}`);
+        return;
+      }
+      const body = (await res.json().catch(() => null)) as { kind?: string; counts?: Record<string, number> } | null;
+      if (body?.kind === "directory") {
+        setLogins(body.counts?.logins ?? 0);
+        setFile(null); setKeyFile(null); setPass("");
         return;
       }
       setDone(true);
@@ -49,7 +57,11 @@ export default function FirstRunRestorePage() {
           <p className="text-emerald-400">Restored. <Link href="/login" className="underline">Sign in</Link> with an account from the backup.</p>
         ) : (
           <form onSubmit={submit} className="space-y-3 text-sm">
-            <p className="text-slate-400">This YoSched has no data yet. Choose a backup file, enter its passphrase and the setup code from the server.</p>
+            {logins === null ? (
+              <p className="text-slate-400">This YoSched has no data yet. Restore the logins backup first (it holds the sign-in details), then the schedule&apos;s backup. Choose a file, enter its passphrase and the setup code from the server.</p>
+            ) : (
+              <p className="text-emerald-400">{logins} logins restored. Now choose the schedule&apos;s backup file. The setup code stays the same.</p>
+            )}
             <div className="space-y-1 text-slate-400">Backup file:
               <BackupFilePicker file={file} onChange={setFile} disabled={busy} />
             </div>

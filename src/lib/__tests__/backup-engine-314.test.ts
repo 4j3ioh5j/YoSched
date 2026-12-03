@@ -37,13 +37,17 @@ function fakeDb(tables: Record<string, Record<string, unknown>[]>) {
 }
 
 describe("backup engine (card #314)", () => {
-  it("export reveals the two-factor key; restore protects it with the new install's key", async () => {
+  // Card #612 S2: a schedule backup holds no sign-in details (they leave only in the logins
+  // backup). An older backup's plain key is still protected with the new install's key.
+  it("export carries no two-factor key; restoring an older backup protects its key with the new install's key", async () => {
     const src = fakeDb({ groups: [{ id: "g", permissions: ["users:edit"] }], users: [{ id: "u", groupId: "g", isActive: true, totpSecret: "old:ABC" }] });
     const payload = await buildPayload(src.db, catalog, ["m1"], oldKey, { appVersion: "0.603.0", createdAt: "t" });
-    expect(payload.tables.users[0].totpSecret).toBe("ABC");
+    expect(payload.format).toBe(2);
+    expect(payload.tables.users[0].totpSecret).toBeNull();
     expect(payload.counts).toEqual({ users: 1, groups: 1 });
+    const older: BackupPayload = { ...payload, format: 1, tables: { ...payload.tables, users: [{ id: "u", groupId: "g", isActive: true, totpSecret: "ABC" }] } };
     const dst = fakeDb({ groups: [{ id: "x" }], users: [] });
-    await replaceAll(dst.db, catalog, payload, newKey, async () => {});
+    await replaceAll(dst.db, catalog, older, newKey, async () => {});
     expect(dst.tables.users[0].totpSecret).toBe("new:ABC");
     expect(dst.tables.groups).toEqual([{ id: "g", permissions: ["users:edit"] }]);
   });
@@ -59,10 +63,11 @@ describe("backup engine (card #314)", () => {
     expect(dst.tables.users).toEqual([{ id: "y", groupId: "x", isActive: true, totpSecret: null }]);
   });
 
-    it("a two-factor key this server can't read stops the backup instead of losing it", async () => {
-    const src = fakeDb({ groups: [], users: [{ id: "u", groupId: "g", totpSecret: "garbled" }] });
+  it("a schedule backup never reads a two-factor key, so an unreadable one can't stop it", async () => {
+    const src = fakeDb({ groups: [{ id: "g", permissions: ["users:edit"] }], users: [{ id: "u", groupId: "g", isActive: true, totpSecret: "garbled" }] });
     const bad = { ...oldKey, reveal: () => { throw new Error("bad tag"); } };
-    await expect(buildPayload(src.db, catalog, [], bad, { appVersion: "", createdAt: "" })).rejects.toThrow(/two-factor key/);
+    const payload = await buildPayload(src.db, catalog, [], bad, { appVersion: "", createdAt: "" });
+    expect(payload.tables.users[0].totpSecret).toBeNull();
   });
 
   it("locks first, takes the safety backup before any delete, deletes children first, inserts parents first", async () => {

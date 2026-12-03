@@ -72,7 +72,7 @@ function evictIdle(): void {
 function entryFor(ref: ScheduleRef): Entry {
   let e = entries.get(ref.id);
   if (e && e.ref.schemaName !== ref.schemaName) { entries.delete(ref.id); closeEntry(e); e = undefined; }
-  if (!e) { e = createEntry(ref); entries.set(ref.id, e); evictIdle(); }
+  if (!e) { e = createEntry(ref); entries.set(ref.id, e); }
   return e;
 }
 
@@ -96,8 +96,10 @@ function checkMigrated(e: Entry): Promise<void> {
 async function withClient<T>(fn: (c: PrismaClient) => Promise<T>): Promise<T> {
   const ref = await resolveSchedule();
   const e = entryFor(ref);
+  // Reserved BEFORE any eviction (review #3911): a pool in use, the new one included, is never closed.
   e.inflight++;
   e.lastUsed = Date.now();
+  evictIdle();
   try {
     await checkMigrated(e);
     return await fn(e.client);
@@ -105,11 +107,6 @@ async function withClient<T>(fn: (c: PrismaClient) => Promise<T>): Promise<T> {
     e.inflight--;
     e.lastUsed = Date.now();
   }
-}
-
-/** The client of one schedule, for code that already knows which (backup jobs, scripts). */
-export function prismaForSchedule(ref: ScheduleRef): PrismaClient {
-  return entryFor(ref).client;
 }
 
 type AnyFn = (...a: unknown[]) => Promise<unknown>;

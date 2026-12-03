@@ -1,0 +1,98 @@
+// Card #612 S2a r1 (Codex CRITICAL 2): the logins backup. Sign-in details live in the directory
+// (yosched_dir.logins), shared by every schedule, and leave the server only in this file, which
+// only a server administrator may download. It carries every login (those with no schedule
+// access included) and who is a server administrator, so a fresh server is rebuilt exactly:
+// this file first, then each schedule's backup (which holds no sign-in details) links its rows.
+// The sign-in history (login_logs) is never backed up, like a schedule's.
+
+import type { Db, SecretCodec } from "./engine";
+import { BackupFileError } from "./format";
+
+/** Every column of yosched_dir.logins (prisma/dir/schema.prisma, model Login). */
+export const LOGIN_COLUMNS = ["id", "email", "name", "passwordHash", "totpSecret", "totpEnabled", "failedAttempts", "lockedUntil",
+  "mustChangePassword", "sessionVersion", "isServerAdmin", "createdAt", "updatedAt"] as const;
+const REQUIRED = ["id", "name", "totpEnabled", "failedAttempts", "mustChangePassword", "sessionVersion", "isServerAdmin", "createdAt", "updatedAt"];
+
+export type DirectoryPayload = {
+  format: 2;
+  kind: "directory";
+  appVersion: string;
+  createdAt: string;
+  migrations: string[];
+  counts: { logins: number };
+  tables: { logins: Record<string, unknown>[] };
+};
+
+const fail = (m: string): never => { throw new BackupFileError(m); };
+
+/** The directory's applied migrations (none recorded: an empty list). */
+export async function dirMigrations(db: Db): Promise<string[]> {
+  const [{ t }] = await db.query<{ t: string | null }>(`SELECT to_regclass('yosched_dir._prisma_migrations')::text AS t`);
+  if (!t) return [];
+  const rows = await db.query<{ m: string }>(`SELECT migration_name AS m FROM yosched_dir."_prisma_migrations" WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL ORDER BY 1`);
+  return rows.map((r) => r.m);
+}
+
+/** Every login, the two-factor key readable inside the (encrypted) file, so a new server with a
+ *  new key can still use it. Checked exactly as a restore would check it before it is handed out. */
+export async function buildDirectoryPayload(db: Db, migrations: string[], secrets: SecretCodec, meta: { appVersion: string; createdAt: string }): Promise<DirectoryPayload> {
+  const cols = LOGIN_COLUMNS.map((c) => `"${c}"`).join(", ");
+  const [{ rows }] = await db.query<{ rows: Record<string, unknown>[] }>(`SELECT coalesce(json_agg(x ORDER BY x."id"), '[]'::json) AS rows FROM (SELECT ${cols} FROM yosched_dir."logins") x`);
+  for (const l of rows) {
+    if (typeof l.totpSecret === "string" && l.totpSecret) {
+      try { l.totpSecret = secrets.reveal(l.totpSecret); } catch {
+        fail("A login's two-factor key can't be read with this server's key, so a backup would lose it. Nothing was saved.");
+      }
+    }
+  }
+  const payload: DirectoryPayload = { format: 2, kind: "directory", ...meta, migrations, counts: { logins: rows.length }, tables: { logins: rows } };
+  try { validateDirectoryPayload(payload, migrations); } catch (e) {
+    if (e instanceof BackupFileError) fail(`This logins backup couldn't be restored, so it wasn't made: ${e.message}`);
+    throw e;
+  }
+  return payload;
+}
+
+/** Check a decoded logins backup BEFORE anything is touched. */
+export function validateDirectoryPayload(raw: unknown, applied: string[]): DirectoryPayload {
+  const p = raw as DirectoryPayload;
+  if (!p || typeof p !== "object") fail("The backup file's contents are not in the expected shape");
+  if (p.kind !== "directory") fail("This is a schedule backup, not a logins backup. Restore it as a schedule backup.");
+  if (p.format !== 2 || !Array.isArray(p.migrations) || !p.tables || !Array.isArray(p.tables.logins) || !p.counts) fail("The backup file's contents are not in the expected shape");
+  const known = new Set(applied);
+  if (p.migrations.some((m) => !known.has(m))) fail("This backup was made by a newer YoSched. Update YoSched first, then restore it.");
+  const logins = p.tables.logins;
+  if (p.counts.logins !== logins.length) fail("The backup's logins are incomplete");
+  const allowed = new Set<string>(LOGIN_COLUMNS);
+  const ids = new Set<string>();
+  const emails = new Set<string>();
+  for (const l of logins) {
+    if (!l || typeof l !== "object" || Array.isArray(l)) fail("The backup's logins are damaged");
+    for (const k of Object.keys(l)) if (!allowed.has(k)) fail(`The backup's logins have a column this YoSched doesn't know: ${k}. Nothing was changed.`);
+    for (const k of LOGIN_COLUMNS) if (!(k in l)) fail("The backup's logins are damaged (a column is missing)");
+    for (const k of REQUIRED) if (l[k] === null || l[k] === undefined) fail(`A login in the backup is missing ${k}`);
+    if (typeof l.id !== "string" || ids.has(l.id)) fail("The backup repeats a login");
+    ids.add(l.id as string);
+    if (typeof l.email === "string") {
+      if (emails.has(l.email)) fail(`The backup repeats the email ${l.email}`);
+      emails.add(l.email);
+    }
+  }
+  if (!logins.some((l) => l.isServerAdmin === true)) fail("The backup has no server administrator, so nobody could manage sign-ins after restoring it");
+  return p;
+}
+
+/** First-run recovery only: an empty directory takes the backup's logins. Runs in the caller's
+ *  transaction; the caller has validated the payload. */
+export async function restoreDirectoryFirstRun(db: Db, payload: DirectoryPayload, secrets: SecretCodec): Promise<number> {
+  await db.exec(`LOCK TABLE yosched_dir."logins" IN ACCESS EXCLUSIVE MODE`);
+  const [{ n }] = await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM yosched_dir."logins"`);
+  if (n > 0) fail("This server already has logins, so a logins backup can only be restored on a fresh server.");
+  const rows = payload.tables.logins.map((l) => (typeof l.totpSecret === "string" && l.totpSecret ? { ...l, totpSecret: secrets.protect(l.totpSecret) } : l));
+  if (!rows.length) return 0;
+  const cols = Object.keys(rows[0]).map((c) => `"${c.replace(/"/g, "")}"`).join(", ");
+  for (let i = 0; i < rows.length; i += 500) {
+    await db.exec(`INSERT INTO yosched_dir."logins" (${cols}) SELECT ${cols} FROM json_populate_recordset(NULL::yosched_dir."logins", $1::json)`, JSON.stringify(rows.slice(i, i + 500)));
+  }
+  return rows.length;
+}

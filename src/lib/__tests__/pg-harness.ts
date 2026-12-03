@@ -1,0 +1,80 @@
+// Card #612: a private, throwaway Postgres for the multi-schedule tests (embedded server in a
+// temp folder, on a free port; never the live database). Builds the directory from its real
+// migrations, and each schedule schema from schema.prisma plus the migrations whose SQL is
+// written to be re-runnable (their triggers and data copies are what the tests exercise).
+
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import EmbeddedPostgres from "embedded-postgres";
+import type { Client } from "pg";
+
+const ROOT = path.resolve(__dirname, "../../..");
+/** Schedule migrations replayed on top of the schema.prisma build (each one re-runnable). */
+const RERUN_MIGRATIONS = ["20261225000000_logins_612"];
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = createServer();
+    srv.once("error", reject);
+    srv.listen(0, "127.0.0.1", () => { const a = srv.address(); srv.close(() => resolve(typeof a === "object" && a ? a.port : 0)); });
+  });
+}
+
+export type TestPg = {
+  admin: Client;
+  /** Run SQL with search_path set to one schema. */
+  inSchema(schema: string, sql: string, params?: unknown[]): Promise<import("pg").QueryResult>;
+  stop(): Promise<void>;
+};
+
+/** `schemas`: schedule schemas to build; `migrated`: those that get the build's migration row. */
+export async function startTestPg(schemas: string[], migrated: string[] = schemas, beforeSchedules?: (admin: Client, schema: string) => Promise<void>): Promise<TestPg> {
+  const dataDir = mkdtempSync(path.join(tmpdir(), "yosched-pg-"));
+  const port = await freePort();
+  const pg = new EmbeddedPostgres({ databaseDir: dataDir, port, user: "t612", password: "t612", persistent: false, onLog: () => {}, onError: () => {} });
+  await pg.initialise();
+  await pg.start();
+  await pg.createDatabase("ys");
+  const savedUrl = process.env.DATABASE_URL;
+  process.env.DATABASE_URL = `postgresql://t612:t612@127.0.0.1:${port}/ys`;
+
+  const env = { ...process.env };
+  delete env.DATABASE_URL;
+  const tablesSql = execFileSync("npx", ["prisma", "migrate", "diff", "--from-empty", "--to-schema", "prisma/schema.prisma", "--script"], { cwd: ROOT, env, encoding: "utf8" })
+    .replace(/^CREATE SCHEMA IF NOT EXISTS "public";$/m, "");
+  const { REQUIRED_MIGRATION } = await import("@/lib/schema-version");
+
+  const admin = pg.getPgClient("ys");
+  await admin.connect();
+  await admin.query(`CREATE SCHEMA yosched_dir; SET search_path = yosched_dir;`);
+  const dirMigrations = path.join(ROOT, "prisma/dir/migrations");
+  for (const d of readdirSync(dirMigrations).filter((n) => /^\d{14}_/.test(n)).sort()) {
+    await admin.query(readFileSync(path.join(dirMigrations, d, "migration.sql"), "utf8"));
+  }
+  for (const s of schemas) {
+    await admin.query(`CREATE SCHEMA IF NOT EXISTS ${s}; SET search_path = ${s};`);
+    await admin.query(tablesSql);
+    await admin.query(`CREATE TABLE "_prisma_migrations" ("id" text PRIMARY KEY, "checksum" text NOT NULL, "finished_at" timestamptz, "migration_name" text NOT NULL, "logs" text, "rolled_back_at" timestamptz, "started_at" timestamptz NOT NULL DEFAULT now(), "applied_steps_count" int NOT NULL DEFAULT 0)`);
+    if (beforeSchedules) await beforeSchedules(admin, s);
+    for (const mig of RERUN_MIGRATIONS) await admin.query(readFileSync(path.join(ROOT, "prisma/migrations", mig, "migration.sql"), "utf8"));
+    if (migrated.includes(s)) await admin.query(`INSERT INTO "_prisma_migrations" ("id","checksum","finished_at","migration_name") VALUES ('m1','x',now(),$1)`, [REQUIRED_MIGRATION]);
+  }
+  await admin.query(`SET search_path = public`);
+
+  return {
+    admin,
+    async inSchema(schema, sql, params = []) {
+      await admin.query(`SET search_path = ${schema}`);
+      try { return await admin.query(sql, params); } finally { await admin.query(`SET search_path = public`); }
+    },
+    async stop() {
+      await admin.end().catch(() => {});
+      await pg.stop();
+      if (savedUrl === undefined) delete process.env.DATABASE_URL; else process.env.DATABASE_URL = savedUrl;
+      rmSync(dataDir, { recursive: true, force: true });
+    },
+  };
+}

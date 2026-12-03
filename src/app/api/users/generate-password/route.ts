@@ -6,6 +6,7 @@ import { getSession } from "@/lib/auth-guard";
 import { canManageGroupLevel } from "@/lib/permissions";
 import { generatePassword } from "@/lib/generate-password";
 import { gated } from "@/lib/write-gate";
+import { getLogin, adminSetPassword } from "@/lib/directory/logins";
 
 // POST {id}: give an existing login a fresh one-time password (Admin / Super User). The
 // password is returned ONCE in the response (never stored in clear, never logged); the
@@ -22,8 +23,12 @@ async function handlePOST(req: NextRequest) {
     return NextResponse.json({ error: "Change your own password on your Account page" }, { status: 400 });
   }
 
-  const target = await prisma.user.findUnique({ where: { id }, select: { email: true, group: { select: { level: true } } } });
+  // Owner decision #87 (card #612 S2): only a server administrator sets someone's password.
+  if (!result.isServerAdmin) return NextResponse.json({ error: "Only a server administrator can set a password" }, { status: 403 });
+  const target = await prisma.user.findUnique({ where: { id }, select: { loginId: true, group: { select: { level: true } } } });
   if (!target) return NextResponse.json({ error: "User not found" }, { status: 404 });
+  const login = target.loginId ? await getLogin(target.loginId) : null;
+  if (!login) return NextResponse.json({ error: "This row has no login yet: set its email first" }, { status: 400 });
   if (!canManageGroupLevel(result.groupLevel, target.group.level)) {
     return NextResponse.json({ error: "Cannot edit a user above your group level" }, { status: 403 });
   }
@@ -31,13 +36,10 @@ async function handlePOST(req: NextRequest) {
   const password = generatePassword(randomInt);
   const passwordHash = await hash(password, 12);
   // A fresh password also lifts a lockout from failed attempts on the old one.
-  await prisma.user.update({
-    where: { id },
-    data: { passwordHash, mustChangePassword: true, failedAttempts: 0, lockedUntil: null, sessionVersion: { increment: 1 } }, // card #319
-  });
+  await adminSetPassword(login.id, passwordHash, true); // card #319: ends its sessions
 
   return NextResponse.json(
-    { password, hasEmail: !!target.email },
+    { password, hasEmail: !!login.email },
     { headers: { "Cache-Control": "no-store, private", Pragma: "no-cache" } },
   );
 }

@@ -4,6 +4,7 @@ import { PERMISSION_KEYS } from "@/lib/permission-catalog";
 import { assertUsersAdminSurvives, AdminGuardError } from "@/lib/user-lifecycle";
 import { NextRequest, NextResponse } from "next/server";
 import { gated } from "@/lib/write-gate";
+import { isServerAdminGuardViolation, SERVER_ADMIN_GUARD } from "@/lib/directory/logins";
 
 async function handleGET() {
   const { error } = await getSession("groups:view");
@@ -81,11 +82,19 @@ async function handlePUT(req: NextRequest) {
     }
   }
 
-  const updated = await prisma.group.update({
-    where: { id },
-    data,
-    include: { _count: { select: { users: true } } },
-  });
+  let updated;
+  try {
+    updated = await prisma.group.update({
+      where: { id },
+      data,
+      include: { _count: { select: { users: true } } },
+    });
+  } catch (e) {
+    // Card #612: the database refuses taking user management from the group of the last server
+    // administrator who can sign in.
+    if (isServerAdminGuardViolation(e)) return NextResponse.json({ error: SERVER_ADMIN_GUARD }, { status: 409 });
+    throw e;
+  }
   return NextResponse.json(updated);
 }
 

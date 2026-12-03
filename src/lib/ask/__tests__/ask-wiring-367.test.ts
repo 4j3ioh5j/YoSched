@@ -65,7 +65,7 @@ describe("saved questions table", () => {
     const life = src("src/lib/user-lifecycle.ts");
     expect(life).toContain('"user" | "savedGraphView" | "savedQuestion"');
     expect(life).toContain("await db.savedQuestion.deleteMany({ where: { ownerId: login!.id, isShared: false } });");
-    expect(src("src/app/api/users/route.ts")).toContain("await prisma.savedQuestion.deleteMany({ where: { ownerId: id, isShared: false } });");
+    expect(src("src/app/api/users/route.ts")).toContain("await tx.savedQuestion.deleteMany({ where: { ownerId: id, isShared: false } });");
   });
 });
 

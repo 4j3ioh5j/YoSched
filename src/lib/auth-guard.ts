@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { ACCOUNT_PATH, MUST_CHANGE_QUERY } from "./must-change-password";
 import { effectivePermissions } from "./permissions";
 import { getEpoch } from "./auth-epoch";
+import { getLogin } from "./directory/logins";
 import { sessionAccess, SETUP_2FA_QUERY, type SessionClaims } from "./require-totp";
 
 export type Permission =
@@ -19,8 +20,14 @@ export type Permission =
 
 type SessionOk = {
   error: null;
+  /** session.user.id is the directory LOGIN id (card #612 S2). */
   session: { user: { id: string; email?: string | null; name?: string | null } };
+  /** This schedule's users row: every piece of schedule data (owners, audit) uses it. */
   userId: string;
+  /** The directory login: sign-in details and self-service only. */
+  loginId: string;
+  /** Owner decision #87: only server administrators manage sign-in details. */
+  isServerAdmin: boolean;
   permissions: string[];
   groupLevel: number;
   groupName: string;
@@ -37,6 +44,8 @@ type SessionErr = {
   /** Card #319: signed in with a password only, two-factor is required and not set up yet. */
   mustSetUpTotp?: true;
   userId?: undefined;
+  loginId?: undefined;
+  isServerAdmin?: undefined;
   permissions?: undefined;
   groupLevel?: undefined;
   groupName?: undefined;
@@ -68,25 +77,31 @@ export async function getSession(required?: Permission | Permission[], opts: Ses
     return { error: NextResponse.json({ error: "Unauthorized" }, { status: 401 }), session: null };
   }
 
-  const dbUser = await prisma.user.findUnique({
-    where: { id: session.user.id },
-    select: { isActive: true, staffId: true, mustChangePassword: true, sessionVersion: true, totpEnabled: true, group: { select: { permissions: true, level: true, name: true } } },
-  });
+  // Card #612 S2: the token names the directory login; access is this schedule's users row
+  // linked to it (active). Sign-in state comes from the login, permissions from the row.
+  const loginId = session.user.id;
+  const [login, dbUser] = await Promise.all([
+    getLogin(loginId),
+    prisma.user.findUnique({
+      where: { loginId },
+      select: { id: true, isActive: true, staffId: true, group: { select: { permissions: true, level: true, name: true } } },
+    }),
+  ]);
 
-  if (!dbUser || !dbUser.isActive) return unauthorized();
+  if (!login || !dbUser || !dbUser.isActive) return unauthorized();
 
   // Card #319: the session's generation and what it proved at sign-in, judged against the
   // database on every call. A revoked token (older session version, or issued before the
   // last restore) must sign in again; a password-only session of a login that hasn't set
   // up two-factor, while it is required, may only set it up.
   const [epoch, requireTotp] = await Promise.all([getEpoch(), isTotpRequired()]);
-  const access = sessionAccess(session.user as SessionClaims, dbUser, epoch, requireTotp);
+  const access = sessionAccess(session.user as SessionClaims, login, epoch, requireTotp);
   if (access === "signin") return unauthorized();
 
   // Forced password change: read from the DB on every call, so it holds even when the
   // session token predates the flag (an admin generated a password while they were signed
   // in) or was tampered with. Pages are redirected by getPageSession / the middleware.
-  if (dbUser.mustChangePassword && !opts.allowPendingPasswordChange) {
+  if (login.mustChangePassword && !opts.allowPendingPasswordChange) {
     return {
       error: NextResponse.json({ error: "You must change your password before continuing", mustChangePassword: true }, { status: 403 }),
       session: null,
@@ -118,7 +133,11 @@ export async function getSession(required?: Permission | Permission[], opts: Ses
   }
 
   const user = session.user!;
-  return { error: null, session: { user: user as { id: string } }, userId: user.id!, permissions, groupLevel, groupName, staffId: dbUser.staffId };
+  return {
+    error: null, session: { user: user as { id: string } },
+    userId: dbUser.id, loginId: login.id, isServerAdmin: login.isServerAdmin,
+    permissions, groupLevel, groupName, staffId: dbUser.staffId,
+  };
 }
 
 /** getSession for server-rendered PAGES: a pending password change (or, card #319, a

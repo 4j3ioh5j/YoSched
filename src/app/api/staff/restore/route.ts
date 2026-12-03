@@ -3,7 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/auth-guard";
 import { NextRequest, NextResponse } from "next/server";
 import { restoreStaff, RestoreRefused, isRestoreConflict, REMOVAL_TX } from "@/lib/staff-removal";
-import { STAFF_PAGE_INCLUDE, toClientStaff } from "@/lib/staff-client-row";
+import { STAFF_PAGE_INCLUDE, toClientStaff, staffLogins } from "@/lib/staff-client-row";
 import { gated } from "@/lib/write-gate";
 
 async function handlePOST(req: NextRequest) {
@@ -16,9 +16,9 @@ async function handlePOST(req: NextRequest) {
       const id = await restoreStaff(tx, removalId);
       // Read in the same transaction, under its locks: the row and its rule versions belong together.
       const p = await tx.staff.findUnique({ where: { id }, include: STAFF_PAGE_INCLUDE });
-      return p ? toClientStaff(p) : null;
+      return p;
     }, REMOVAL_TX);
-    return NextResponse.json(row);
+    return NextResponse.json(row ? toClientStaff(row, await staffLogins([row])) : null);
   } catch (e) {
     if (e instanceof RestoreRefused) return NextResponse.json({ error: e.message, reason: "stale" }, { status: 409 });
     if (isRestoreConflict(e)) return NextResponse.json({ error: "This can't be undone any more: something this person used (for example a shift or their staff type) was removed or taken since.", reason: "stale" }, { status: 409 });

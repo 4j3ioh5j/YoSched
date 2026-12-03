@@ -17,16 +17,21 @@ vi.mock("@/lib/auth-guard", () => ({
   getSession: async (p: unknown) => { st.perm.push(p); return st.guard; },
   isTotpRequired: async () => st.required,
 }));
+vi.mock("@/lib/directory/logins", () => ({
+  getLogin: async () => st.me,
+  getLogins: async () => new Map(),
+}));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    user: { findUnique: async () => st.me, count: async () => st.pending },
+    // Card #612 S2: three active rows with logins, none enrolled (two-factor state is the login's).
+    user: { findMany: async () => Array.from({ length: st.pending }, (_, i) => ({ loginId: `l${i}` })) },
     schedulingPreferences: { upsert: async (a: unknown) => { st.writes.push(a); return {}; } },
   },
 }));
 
 import { GET, PUT } from "../route";
 
-const ok = { error: null, session: { user: { id: "u1" } }, userId: "u1" };
+const ok = { error: null, session: { user: { id: "u1" } }, userId: "row1", loginId: "u1" };
 const req = (body: unknown) => ({ json: async () => body }) as unknown as NextRequest;
 beforeEach(() => { st.guard = ok; st.perm = []; st.me = { totpEnabled: true }; st.writes = []; st.required = false; });
 

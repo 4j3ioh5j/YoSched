@@ -396,8 +396,16 @@ async function main() {
       console.log("existing login from another admin session) and re-run the seed.");
     } else {
       const { password, fromEnv, envIgnored } = resolveBootstrapPassword(process.env.SEED_ADMIN_PASSWORD);
-      await prisma.user.create({
-        data: { email, name: "Admin", passwordHash: hashSync(password, 12), groupId: adminGroup!.id },
+      // Card #612 S2: the database turns this row's credentials into a directory login (the
+      // users table's mirror trigger); the bootstrap admin also manages sign-in details.
+      // One transaction: the row and its server administration exist together or not at all.
+      const passwordHash = hashSync(password, 12);
+      await prisma.$transaction(async (tx) => {
+        const made = await tx.user.create({
+          data: { email, name: "Admin", passwordHash, groupId: adminGroup!.id },
+          select: { id: true },
+        });
+        await tx.$executeRawUnsafe(`UPDATE yosched_dir."logins" SET "isServerAdmin" = true WHERE "id" = $1`, made.id);
       });
       if (fromEnv) {
         console.log(`Created bootstrap admin ${email} using the provided SEED_ADMIN_PASSWORD.`);

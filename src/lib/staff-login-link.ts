@@ -7,14 +7,15 @@
 //
 // Kept DB-free so every decision is unit-tested; the routes do the I/O.
 
-export type LoginCredentials = { email: string | null; passwordHash: string | null };
+/** Card #612 S2: a users row and the directory login it gives access to (null = none). */
+export type LoginCredentials = { loginId: string | null };
 
-/** A never-completed login: no email AND no password. Such a login can't sign in and
- *  can't be activated (activation requires both), so it is safe to delete outright. A
- *  login with EITHER credential belongs to a real person and is never deleted by the
+/** A never-completed row: no directory login. It can't sign in and can't be activated
+ *  (activation requires a login with an email and a password), so it is safe to delete
+ *  outright. A row with a login belongs to a real person and is never deleted by the
  *  link/lifecycle paths. */
 export function isShellLogin(u: LoginCredentials): boolean {
-  return !u.email && !u.passwordHash;
+  return !u.loginId;
 }
 
 export type DetachAction = "none" | "delete" | "detach";

@@ -11,11 +11,16 @@ const st = vi.hoisted(() => ({
   required: false,
 }));
 vi.mock("@/lib/auth-guard", () => ({
-  getSession: async (_p: unknown, o: Record<string, unknown>) => { st.opts.push(o); return { error: null, session: { user: { id: "u1", email: "a@x" } }, userId: "u1" }; },
+  getSession: async (_p: unknown, o: Record<string, unknown>) => { st.opts.push(o); return { error: null, session: { user: { id: "u1", email: "a@x" } }, userId: "row1", loginId: "u1" }; },
   isTotpRequired: async () => st.required,
 }));
-vi.mock("@/lib/prisma", () => ({
-  prisma: { user: { updateMany: async (a: { where: Record<string, unknown>; data: Record<string, unknown> }) => { st.updates.push(a); return { count: st.count }; } } },
+// Card #612 S2: two-factor state lives on the directory login (src/lib/directory/logins.ts).
+type Upd = { where: Record<string, unknown>; data: Record<string, unknown> };
+vi.mock("@/lib/directory/client", () => ({
+  dirPrisma: () => ({ login: {
+    updateMany: async (a: Upd) => { st.updates.push(a); return { count: st.count }; },
+    update: async (a: Upd) => { st.updates.push(a); return {}; },
+  } }),
 }));
 vi.mock("@/lib/crypto", () => ({ encrypt: (s: string) => `enc(${s})` }));
 vi.mock("otplib", () => ({ generateSecret: () => "S", generateURI: () => "otpauth://x", verifySync: () => ({ valid: true }) }));

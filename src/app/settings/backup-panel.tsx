@@ -16,7 +16,7 @@ const BTN = "px-3 py-1.5 text-xs bg-blue-600 hover:bg-blue-500 disabled:opacity-
 const BTN_DANGER = "px-3 py-1.5 text-xs bg-red-700 hover:bg-red-600 disabled:opacity-40 rounded text-white";
 const INPUT = "bg-slate-800 border border-slate-600 rounded px-2 py-1 text-sm text-slate-100 disabled:opacity-50";
 
-type Status = { lastBackupAt: string | null; reminderDays: number; due: boolean };
+type Status = { lastBackupAt: string | null; reminderDays: number; due: boolean; isServerAdmin?: boolean };
 type Summary = { createdAt: string; appVersion: string; counts: Record<string, number> };
 
 // Card #320: in the Settings time zone, with its label. Card #334: "today" / "N days ago"
@@ -44,7 +44,7 @@ export function BackupPanel({ onError }: { onError: (e: string | undefined) => v
   const [days, setDays] = useState("");
   const [pass, setPass] = useState("");
   const [pass2, setPass2] = useState("");
-  const [busy, setBusy] = useState<null | "download" | "check" | "restore" | "days">(null);
+  const [busy, setBusy] = useState<null | "download" | "logins" | "check" | "restore" | "days">(null);
   const [note, setNote] = useState<{ at: "download" | "restore"; text: string } | null>(null);
   const [file, setFile] = useState<File | null>(null);
   // Card #335: what the chosen file needs; bound to that file, so a late read of an earlier pick is ignored.
@@ -74,10 +74,12 @@ export function BackupPanel({ onError }: { onError: (e: string | undefined) => v
   const kind = file && read && read.file === file ? read.kind : null;
   const guide = restoreGuide(kind, (iso) => new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric", timeZone: zone }));
 
-  async function download() {
-    setBusy("download"); onError(undefined); setNote(null);
+  // Card #612 S2a r1: the logins backup (every login's sign-in details; server administrators
+  // only) downloads the same way, to its own file. A schedule's backup holds no sign-in details.
+  async function download(what: "download" | "logins" = "download") {
+    setBusy(what); onError(undefined); setNote(null);
     try {
-      const res = await fetch("/api/backup", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ passphrase: pass }) });
+      const res = await fetch(what === "logins" ? "/api/backup/directory" : "/api/backup", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ passphrase: pass }) });
       if (!res.ok) return fail(await errorOf(res));
       const name = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? "YoSched backup.yosched-backup";
       const url = URL.createObjectURL(await res.blob());
@@ -160,8 +162,12 @@ export function BackupPanel({ onError }: { onError: (e: string | undefined) => v
         <div className="flex flex-wrap gap-2">
           <input type="password" autoComplete="new-password" placeholder="Passphrase" className={INPUT} value={pass} onChange={(e) => setPass(e.target.value)} disabled={busy !== null} />
           <input type="password" autoComplete="new-password" placeholder="Passphrase again" className={INPUT} value={pass2} onChange={(e) => setPass2(e.target.value)} disabled={busy !== null} />
-          <button type="button" className={BTN} disabled={busy !== null || !passOk} onClick={download}>{busy === "download" ? "Preparing…" : "Download backup"}</button>
+          <button type="button" className={BTN} disabled={busy !== null || !passOk} onClick={() => download()}>{busy === "download" ? "Preparing…" : "Download backup"}</button>
+          {status?.isServerAdmin && (
+            <button type="button" className={BTN} disabled={busy !== null || !passOk} onClick={() => download("logins")}>{busy === "logins" ? "Preparing…" : "Download logins backup"}</button>
+          )}
         </div>
+        <p className="text-xs text-slate-500">A schedule&apos;s backup holds no passwords or two-factor keys. Those are in the logins backup, which only a server administrator can download. To rebuild a server, restore the logins backup first, then each schedule&apos;s backup.</p>
         {pass2 && pass !== pass2 && <p className="text-xs text-amber-400">The two passphrases differ.</p>}
         {note?.at === "download" && <p className="text-xs text-emerald-400">{note.text}</p>}
       </div>

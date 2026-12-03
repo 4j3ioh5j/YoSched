@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { redirect } from "next/navigation";
 import { NavHeader } from "../nav-header";
 import { AccountPage } from "./account-page";
+import { getLogin } from "@/lib/directory/logins";
 
 export const dynamic = "force-dynamic";
 
@@ -12,14 +13,16 @@ export default async function Page() {
   if (!session?.user) redirect("/login");
   // Card #319: the same checks as every API (a revoked session signs in again), with the two
   // exemptions this page exists for: changing the password and setting up two-factor.
-  const { error } = await getSession(undefined, { allowPendingPasswordChange: true, allowPendingTotpSetup: true });
+  const { error, userId, loginId } = await getSession(undefined, { allowPendingPasswordChange: true, allowPendingTotpSetup: true });
   if (error) redirect("/login?relogin=1");
 
-  const user = await prisma.user.findUnique({
-    where: { id: session.user.id },
-    select: { id: true, email: true, name: true, totpEnabled: true, mustChangePassword: true, group: { select: { name: true } } },
-  });
-  if (!user) redirect("/login");
+  // Card #612 S2: sign-in details from the directory login, name and group from this schedule.
+  const [row, login] = await Promise.all([
+    prisma.user.findUnique({ where: { id: userId }, select: { id: true, name: true, group: { select: { name: true } } } }),
+    getLogin(loginId),
+  ]);
+  if (!row || !login) redirect("/login");
+  const user = { ...row, email: login.email, totpEnabled: login.totpEnabled, mustChangePassword: login.mustChangePassword };
 
   return (
     <>

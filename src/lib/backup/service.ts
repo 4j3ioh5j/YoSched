@@ -10,6 +10,7 @@ import { planSafetyPrune } from "./auto";
 import { listBackupFolder, removeFiles, writeAtomic } from "./files";
 import { validatePayload, type BackupPayload } from "./tables";
 import { rotateEpoch } from "@/lib/auth-epoch";
+import { linkedLogins, reconcileLogins } from "./logins-restore";
 import { appliedMigrations, buildPayload, readCatalog, replaceAll, type Db, type SecretCodec } from "./engine";
 
 // Card #314: backup and restore, wired to the database. Both hold the write gate EXCLUSIVELY:
@@ -97,8 +98,8 @@ async function writeSafetyFile(bytes: Buffer): Promise<string> {
 
 /** Replace everything with the file's contents. "initial" only on an empty install;
  *  "replace" first saves what is there now (encrypted with the same passphrase). */
-export async function restoreBackup(bytes: Buffer, passphrase: string, mode: "initial" | "replace", keyFile: Buffer | null = null): Promise<{ counts: Record<string, number>; safetyFile: string | null }> {
-  const payload = (await decodeBackup(bytes, passphrase, { keyFile })) as BackupPayload; // CPU work, outside the gate
+export async function restoreBackup(bytes: Buffer, passphrase: string, mode: "initial" | "replace", keyFile: Buffer | null = null, decoded?: unknown): Promise<{ counts: Record<string, number>; safetyFile: string | null }> {
+  const payload = (decoded ?? (await decodeBackup(bytes, passphrase, { keyFile }))) as BackupPayload; // CPU work, outside the gate
   // Card #612: one schedule for the whole restore, the safety-copy prune after the gate included.
   return inResolvedSchedule(async () => {
   const result = await writeGate.exclusive(() => prisma.$transaction(async (tx) => {
@@ -106,6 +107,7 @@ export async function restoreBackup(bytes: Buffer, passphrase: string, mode: "in
     const catalog = await readCatalog(db);
     const counts = validatePayload(payload, catalog, await appliedMigrations(db));
     let safetyFile: string | null = null;
+    const loginsBefore = await linkedLogins(db);
     await replaceAll(db, catalog, payload, secrets, async () => {
       if (mode === "initial") {
         const [row] = await db.query<{ n: number }>(`SELECT ((SELECT count(*) FROM "users") + (SELECT count(*) FROM "staff") + (SELECT count(*) FROM "assignments"))::int AS n`);
@@ -114,10 +116,11 @@ export async function restoreBackup(bytes: Buffer, passphrase: string, mode: "in
         const current = await buildPayload(db, catalog, await appliedMigrations(db), secrets, meta());
         safetyFile = await writeSafetyFile(await encodeBackup(current, passphrase));
       }
-    });
-    // Card #319: every session and trusted-device cookie issued before the restore stops
-    // working, whatever sessionVersion the restored logins carry.
-    await rotateEpoch(db);
+    }, () => reconcileLogins(db, loginsBefore, { initial: mode === "initial" }));
+    // Card #319 / #612 S2: every session of this schedule's logins ended above (their session
+    // version moved). First-run setup also starts a new epoch for the whole server; a restore of
+    // one schedule leaves the other schedules' sessions alone.
+    if (mode === "initial") await rotateEpoch(db);
     await markBackedUp(db, new Date());
     return { counts, safetyFile };
   }, TX));
@@ -143,3 +146,50 @@ export async function lastBackupAt(): Promise<Date | null> {
 }
 
 export { BackupFileError };
+
+// Card #612 S2a r1: the logins backup (src/lib/backup/directory.ts), server administrators only.
+// One directory transaction; outside every schedule's write gate (logins are not schedule data).
+export async function createDirectoryBackup(passphrase: string): Promise<{ bytes: Buffer; createdAt: Date }> {
+  const payload = await directoryPayload();
+  return { bytes: await encodeBackup(payload, passphrase), createdAt: new Date(payload.createdAt) };
+}
+
+/** The logins folder (beside the first schedule's files): the automatic logins backups. */
+export function directoryBackupDir(): string {
+  return path.join(backupRoot(), "directory");
+}
+
+/** Every login, read in one directory transaction (src/lib/backup/directory.ts). */
+export async function directoryPayload() {
+  const { dirPrisma } = await import("@/lib/directory/client");
+  const { buildDirectoryPayload, dirMigrations } = await import("./directory");
+  return dirPrisma().$transaction(async (tx) => {
+    const db: Db = {
+      query: <T>(sql: string, ...params: unknown[]) => tx.$queryRawUnsafe<T[]>(sql, ...params),
+      exec: (sql: string, ...params: unknown[]) => tx.$executeRawUnsafe(sql, ...params),
+    };
+    return buildDirectoryPayload(db, await dirMigrations(db), secrets, meta());
+  }, { isolationLevel: "RepeatableRead", timeout: 30_000, maxWait: 15_000 });
+}
+
+/** First-run recovery (card #612 S2a r1): the logins backup first, then the schedule's backup.
+ *  One decode; the file's own kind says which it is. The logins file is taken only by an empty
+ *  directory (restoreDirectoryFirstRun refuses otherwise); the caller checks the schedule is empty. */
+export async function restoreFirstRun(bytes: Buffer, passphrase: string, keyFile: Buffer | null): Promise<{ kind: "directory" | "schedule"; counts: Record<string, number> }> {
+  const decoded = await decodeBackup(bytes, passphrase, { keyFile });
+  if (!decoded || typeof decoded !== "object" || (decoded as { kind?: unknown }).kind !== "directory") {
+    const { counts } = await restoreBackup(bytes, passphrase, "initial", keyFile, decoded);
+    return { kind: "schedule", counts };
+  }
+  const { dirPrisma } = await import("@/lib/directory/client");
+  const { validateDirectoryPayload, restoreDirectoryFirstRun, dirMigrations } = await import("./directory");
+  const logins = await dirPrisma().$transaction(async (tx) => {
+    const db: Db = {
+      query: <T>(sql: string, ...params: unknown[]) => tx.$queryRawUnsafe<T[]>(sql, ...params),
+      exec: (sql: string, ...params: unknown[]) => tx.$executeRawUnsafe(sql, ...params),
+    };
+    const payload = validateDirectoryPayload(decoded, await dirMigrations(db));
+    return restoreDirectoryFirstRun(db, payload, secrets);
+  }, { timeout: 60_000, maxWait: 15_000 });
+  return { kind: "directory", counts: { logins } };
+}
