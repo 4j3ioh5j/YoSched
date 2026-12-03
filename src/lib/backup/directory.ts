@@ -7,6 +7,7 @@
 
 import type { Db, SecretCodec } from "./engine";
 import { BackupFileError } from "./format";
+import { SCHEMA_NAME_RE } from "../directory/db-url";
 
 /** Every column of yosched_dir.logins (prisma/dir/schema.prisma, model Login). */
 export const LOGIN_COLUMNS = ["id", "email", "name", "passwordHash", "totpSecret", "totpEnabled", "failedAttempts", "lockedUntil",
@@ -19,9 +20,23 @@ export type DirectoryPayload = {
   appVersion: string;
   createdAt: string;
   migrations: string[];
-  counts: { logins: number };
+  counts: { logins: number; links?: number };
   tables: { logins: Record<string, unknown>[] };
+  /** Card #612 S2c: the ready schedules whose users rows were read, and every linked row in them.
+   *  A restore sets exactly these links in those schedules. Absent in a 0.670.0 file. */
+  schedules?: string[];
+  links?: DirectoryLink[];
 };
+export type DirectoryLink = { scheduleId: string; userId: string; loginId: string };
+const LINK_KEYS = ["scheduleId", "userId", "loginId"];
+
+/** Every ready schedule that has a users table, in id order (read in the caller's transaction). */
+export async function readyScheduleSchemas(db: Db): Promise<{ id: string; schemaName: string }[]> {
+  const rows = await db.query<{ id: string; schemaName: string }>(
+    `SELECT "id", "schemaName" FROM yosched_dir."schedules"
+      WHERE "status" = 'ready' AND to_regclass(format('%I."users"', "schemaName")) IS NOT NULL ORDER BY "id"`);
+  return rows.filter((r) => SCHEMA_NAME_RE.test(r.schemaName) && r.schemaName !== "yosched_dir");
+}
 
 const fail = (m: string): never => { throw new BackupFileError(m); };
 
@@ -45,7 +60,19 @@ export async function buildDirectoryPayload(db: Db, migrations: string[], secret
       }
     }
   }
-  const payload: DirectoryPayload = { format: 2, kind: "directory", ...meta, migrations, counts: { logins: rows.length }, tables: { logins: rows } };
+  // Card #612 S2c: the links, so restoring this file (a safety copy included) puts every row of
+  // these schedules back on the login it had. A link to a login that no longer exists is left out.
+  const schedules = await readyScheduleSchemas(db);
+  const links: DirectoryLink[] = [];
+  for (const sc of schedules) {
+    const rs = await db.query<{ u: string; l: string }>(
+      `SELECT u."id" AS u, u."loginId" AS l FROM "${sc.schemaName}"."users" u JOIN yosched_dir."logins" l ON l."id" = u."loginId" ORDER BY u."id"`);
+    for (const r of rs) links.push({ scheduleId: sc.id, userId: r.u, loginId: r.l });
+  }
+  const payload: DirectoryPayload = {
+    format: 2, kind: "directory", ...meta, migrations, counts: { logins: rows.length, links: links.length }, tables: { logins: rows },
+    schedules: schedules.map((sc) => sc.id), links,
+  };
   try { validateDirectoryPayload(payload, migrations); } catch (e) {
     if (e instanceof BackupFileError) fail(`This logins backup couldn't be restored, so it wasn't made: ${e.message}`);
     throw e;
@@ -79,7 +106,38 @@ export function validateDirectoryPayload(raw: unknown, applied: string[]): Direc
     }
   }
   if (!logins.some((l) => l.isServerAdmin === true)) fail("The backup has no server administrator, so nobody could manage sign-ins after restoring it");
+  validateLinks(p, ids);
   return p;
+}
+
+/** Card #612 S2c: the schedules and links parts, both or neither (a 0.670.0 file has neither). */
+function validateLinks(p: DirectoryPayload, loginIds: Set<string>): void {
+  const has = (k: string) => Object.prototype.hasOwnProperty.call(p, k) && (p as Record<string, unknown>)[k] !== undefined;
+  if (!has("schedules") && !has("links")) {
+    if (p.counts.links !== undefined) fail("The backup's links are incomplete");
+    return;
+  }
+  if (!Array.isArray(p.schedules) || !Array.isArray(p.links)) fail("The backup's links are damaged");
+  const schedules = new Set<string>();
+  for (const s of p.schedules!) {
+    if (typeof s !== "string" || schedules.has(s)) fail("The backup's list of schedules is damaged");
+    schedules.add(s);
+  }
+  if (p.counts.links !== p.links!.length) fail("The backup's links are incomplete");
+  const rows = new Set<string>();
+  const perSchedule = new Set<string>();
+  for (const l of p.links!) {
+    if (!l || typeof l !== "object" || Array.isArray(l)) fail("The backup's links are damaged");
+    const keys = Object.keys(l);
+    if (keys.length !== LINK_KEYS.length || !LINK_KEYS.every((k) => typeof (l as Record<string, unknown>)[k] === "string")) fail("The backup's links are damaged");
+    if (!schedules.has(l.scheduleId)) fail("The backup links a row of a schedule it doesn't list");
+    if (!loginIds.has(l.loginId)) fail("The backup links a row to a login it doesn't have");
+    const row = JSON.stringify([l.scheduleId, l.userId]);
+    const pair = JSON.stringify([l.scheduleId, l.loginId]);
+    if (rows.has(row)) fail("The backup links one row twice");
+    if (perSchedule.has(pair)) fail("The backup links one login to two rows of one schedule");
+    rows.add(row); perSchedule.add(pair);
+  }
 }
 
 /** First-run recovery only: an empty directory takes the backup's logins. Runs in the caller's

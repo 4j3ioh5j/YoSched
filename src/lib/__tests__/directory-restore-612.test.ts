@@ -1,0 +1,283 @@
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { startTestPg, type TestPg } from "./pg-harness";
+import type { Db } from "../backup/engine";
+import { buildDirectoryPayload, validateDirectoryPayload, dirMigrations, type DirectoryPayload } from "../backup/directory";
+import { replaceDirectory } from "../backup/directory-restore";
+import { BackupConflictError, BackupFileError } from "../backup/format";
+
+// Card #612 S2c: a signed-in server administrator replaces the logins directory from a logins
+// backup. The replace is AUTHORITATIVE for the links of every schedule the file covers, so the
+// safety copy it saves first undoes it exactly (Codex PLAN r1–r3). Real migrations, real triggers,
+// two schedule schemas.
+
+let db: TestPg;
+const q = (sql: string, params: unknown[] = []) => db.admin.query(sql, params);
+const asDb = (): Db => ({
+  query: async <T,>(sql: string, ...params: unknown[]) => (await db.admin.query(sql, params)).rows as T[],
+  exec: async (sql: string, ...params: unknown[]) => (await db.admin.query(sql, params)).rowCount ?? 0,
+});
+const codec = { reveal: (s: string) => s.replace(/^enc:/, ""), protect: (s: string) => `enc:${s}` };
+const meta = { appVersion: "t", createdAt: "2026-12-03T00:00:00Z" };
+const SB = "sb0000000000000000000000";
+const ready = async () => new Set((await q(`SELECT id FROM yosched_dir.schedules WHERE status = 'ready'`)).rows.map((r) => r.id as string));
+
+/** The logins backup of what is there now. */
+async function file(): Promise<DirectoryPayload> {
+  const d = asDb();
+  return structuredClone(await buildDirectoryPayload(d, await dirMigrations(d), codec, meta));
+}
+
+/** One replace in its own transaction; the safety copy is kept in memory. */
+async function replace(p: DirectoryPayload, caller = "uadmin") {
+  let safety: DirectoryPayload | null = null;
+  await q("BEGIN");
+  try {
+    const r = await replaceDirectory(asDb(), p, codec, {
+      gatedIds: await ready(), callerLoginId: caller, meta,
+      writeSafety: async (s) => { safety = structuredClone(s); return "pre-restore-test.yosched-backup"; },
+    });
+    await q("COMMIT");
+    return { r, safety: safety as unknown as DirectoryPayload };
+  } catch (e) {
+    await q("ROLLBACK").catch(() => {});
+    throw e;
+  }
+}
+
+/** Everything a replace may change and its undo must bring back. */
+async function state() {
+  const logins = (await q(`SELECT id, email, name, "passwordHash", "totpSecret", "totpEnabled", "failedAttempts", "lockedUntil",
+    "mustChangePassword", "isServerAdmin", "createdAt" FROM yosched_dir.logins ORDER BY id`)).rows;
+  const links = (await q(`SELECT 'public' AS s, id, "loginId" FROM public.users UNION ALL SELECT 's_b', id, "loginId" FROM s_b.users ORDER BY 1, 2`)).rows;
+  const mirror = (await q(`SELECT id, email, "passwordHash", "totpSecret" FROM public.users ORDER BY id`)).rows;
+  const epoch = (await q(`SELECT epoch FROM yosched_dir.auth_state`)).rows[0]?.epoch ?? null;
+  return { logins, links, mirror, epoch };
+}
+const link = async (schema: string, id: string) => (await q(`SELECT "loginId" FROM ${schema}.users WHERE id = $1`, [id])).rows[0]?.loginId ?? null;
+const login = async (id: string) => (await q(`SELECT * FROM yosched_dir.logins WHERE id = $1`, [id])).rows[0];
+const setLinks = (p: DirectoryPayload, scheduleId: string, pairs: [string, string][]) => {
+  p.links = [...(p.links ?? []).filter((l) => l.scheduleId !== scheduleId), ...pairs.map(([userId, loginId]) => ({ scheduleId, userId, loginId }))];
+  p.counts.links = p.links.length;
+};
+const dropLogin = (p: DirectoryPayload, id: string) => {
+  p.tables.logins = p.tables.logins.filter((l) => l.id !== id);
+  p.counts.logins = p.tables.logins.length;
+  p.links = (p.links ?? []).filter((l) => l.loginId !== id);
+  p.counts.links = p.links.length;
+};
+const MAIN = "smain0000000000000000000";
+
+beforeAll(async () => {
+  db = await startTestPg(["public", "s_b"], ["public", "s_b"], async (admin, schema) => {
+    if (schema !== "public") return;
+    // The first schedule: the server administrator, R1 and R2 (each its own login), a shell.
+    await admin.query(`INSERT INTO groups (id, name, permissions, level, "updatedAt") VALUES
+      ('gadmin', 'Administrators', ARRAY['users:view','users:edit'], 3, now()),
+      ('gstaff', 'Staff', ARRAY['schedule:view'], 1, now())`);
+    await admin.query(`INSERT INTO users (id, email, name, "passwordHash", "groupId", "isActive", "updatedAt") VALUES
+      ('uadmin', 'admin@example.com', 'Admin', 'hash-admin', 'gadmin', true, now()),
+      ('ur1', 'user-1@example.com', 'R One', 'hash-1', 'gstaff', true, now()),
+      ('ur2', 'user-2@example.com', 'R Two', 'hash-2', 'gstaff', true, now()),
+      ('ushell', NULL, 'Shell', NULL, 'gstaff', true, now())`);
+  });
+  await q(`SET search_path = public`);
+  // A detached login (B), with two-factor sign-in; and a second ready schedule.
+  await q(`INSERT INTO yosched_dir.logins (id, email, name, "passwordHash", "totpSecret", "totpEnabled", "updatedAt") VALUES ('lb', 'user-3@example.com', 'B', 'hash-b', 'enc:KEYB', true, now())`);
+  await q(`INSERT INTO yosched_dir.schedules (id, "companyId", slug, name, "schemaName", status, "updatedAt") VALUES ($1, 'cmain0000000000000000000', 'b', 'B', 's_b', 'ready', now())`, [SB]);
+  await q(`INSERT INTO s_b.groups (id, name, permissions, "updatedAt") VALUES ('gb', 'Staff', ARRAY['schedule:view'], now())`);
+  await q(`INSERT INTO s_b.users (id, name, "groupId", "isActive", "loginId", "updatedAt") VALUES
+    ('sb1', 'R One here', 'gb', true, 'ur1', now()), ('sb2', 'Shell here', 'gb', true, NULL, now())`);
+}, 180_000);
+afterAll(async () => { await db?.stop(); }, 60_000);
+
+describe("the logins backup carries the links of every schedule", () => {
+  it("lists each ready schedule and every linked row", async () => {
+    const p = await file();
+    expect(p.schedules?.slice().sort()).toEqual([MAIN, SB].sort());
+    const pairs = (p.links ?? []).map((l) => `${l.scheduleId}/${l.userId}/${l.loginId}`).sort();
+    expect(pairs).toEqual([`${MAIN}/uadmin/uadmin`, `${MAIN}/ur1/ur1`, `${MAIN}/ur2/ur2`, `${SB}/sb1/ur1`].sort());
+    expect(p.counts.links).toBe(4);
+  });
+
+  it("a damaged links or schedules part is refused", async () => {
+    const d = asDb();
+    const applied = await dirMigrations(d);
+    const p = await file();
+    expect(() => validateDirectoryPayload(p, applied)).not.toThrow();
+    const bad = (f: (x: DirectoryPayload) => void) => () => { const x = structuredClone(p); f(x); validateDirectoryPayload(x, applied); };
+    expect(bad((x) => { delete x.schedules; })).toThrow(BackupFileError);
+    expect(bad((x) => { delete x.links; })).toThrow(BackupFileError);
+    expect(bad((x) => { x.schedules = [MAIN, MAIN, SB]; })).toThrow(BackupFileError);
+    expect(bad((x) => { x.schedules = [MAIN]; })).toThrow(BackupFileError); // a link names a schedule not listed
+    expect(bad((x) => { x.links![0] = { ...x.links![0], loginId: "nobody" }; })).toThrow(BackupFileError);
+    expect(bad((x) => { x.links!.push({ ...x.links![0] }); x.counts.links = x.links!.length; })).toThrow(BackupFileError);
+    expect(bad((x) => { const l = x.links!.find((k) => k.userId === "ur2")!; l.loginId = "ur1"; })).toThrow(BackupFileError); // one login twice in a schedule
+    expect(bad((x) => { (x.links![0] as Record<string, unknown>).extra = 1; })).toThrow(BackupFileError);
+    expect(bad((x) => { x.counts.links = 99; })).toThrow(BackupFileError);
+    // A 0.670.0 file: neither part.
+    expect(() => { const x = structuredClone(p); delete x.schedules; delete x.links; delete x.counts.links; validateDirectoryPayload(x, applied); }).not.toThrow();
+  });
+});
+
+describe("replacing the logins directory (a signed-in server administrator)", () => {
+  it("1. a reassigned link: R1→A becomes R1→B, and the safety copy puts R1→A back with B detached", async () => {
+    const before = await state();
+    const f = await file();
+    dropLogin(f, "ur1");
+    setLinks(f, MAIN, [["uadmin", "uadmin"], ["ur2", "ur2"], ["ur1", "lb"]]);
+    const { r, safety } = await replace(f);
+    expect(await link("public", "ur1")).toBe("lb");
+    expect(await link("s_b", "sb1")).toBeNull();
+    expect(await login("ur1")).toBeUndefined();
+    expect((await q(`SELECT email FROM public.users WHERE id = 'ur1'`)).rows[0].email).toBe("user-3@example.com");
+    expect(r.safetyFile).toBe("pre-restore-test.yosched-backup");
+    await replace(safety);
+    const after = await state();
+    expect(after.links).toEqual(before.links);
+    expect(after.logins).toEqual(before.logins);
+    expect(after.mirror).toEqual(before.mirror);
+  });
+
+  it("2. a row that had no login is given one by the file; the safety copy takes it away again", async () => {
+    const f = await file();
+    setLinks(f, SB, [["sb1", "ur1"], ["sb2", "lb"]]);
+    const { safety } = await replace(f);
+    expect(await link("s_b", "sb2")).toBe("lb");
+    await replace(safety);
+    expect(await link("s_b", "sb2")).toBeNull();
+    expect(await link("s_b", "sb1")).toBe("ur1");
+  });
+
+  it("3. a removed login comes back with its rows' links in both schedules", async () => {
+    const f = await file();
+    dropLogin(f, "ur1");
+    const { r, safety } = await replace(f);
+    expect([await link("public", "ur1"), await link("s_b", "sb1")]).toEqual([null, null]);
+    expect(r.unlinked).toBe(2);
+    expect((await q(`SELECT email, "passwordHash" FROM public.users WHERE id = 'ur1'`)).rows[0]).toEqual({ email: null, passwordHash: null });
+    await replace(safety);
+    expect([await link("public", "ur1"), await link("s_b", "sb1")]).toEqual(["ur1", "ur1"]);
+    expect((await q(`SELECT email FROM public.users WHERE id = 'ur1'`)).rows[0].email).toBe("user-1@example.com");
+  });
+
+  it("4. two rows swap their logins (public emails are unique), and the safety copy swaps them back", async () => {
+    const before = await state();
+    const f = await file();
+    setLinks(f, MAIN, [["uadmin", "uadmin"], ["ur1", "ur2"], ["ur2", "ur1"]]);
+    const { safety } = await replace(f);
+    expect([await link("public", "ur1"), await link("public", "ur2")]).toEqual(["ur2", "ur1"]);
+    const emails = (await q(`SELECT id, email FROM public.users WHERE id IN ('ur1','ur2') ORDER BY id`)).rows;
+    expect(emails).toEqual([{ id: "ur1", email: "user-2@example.com" }, { id: "ur2", email: "user-1@example.com" }]);
+    await replace(safety);
+    const after = await state();
+    expect([after.links, after.logins, after.mirror]).toEqual([before.links, before.logins, before.mirror]);
+  });
+
+  it("5. full state: replace then the safety copy gives back every link, login and mirrored credential", async () => {
+    const before = await state();
+    const f = await file();
+    dropLogin(f, "ur2");
+    setLinks(f, SB, [["sb2", "lb"]]);
+    f.tables.logins = f.tables.logins.map((l) => (l.id === "lb" ? { ...l, passwordHash: "hash-b-old", totpSecret: null, totpEnabled: false } : l));
+    const { safety } = await replace(f);
+    expect((await login("lb")).passwordHash).toBe("hash-b-old");
+    await replace(safety);
+    const after = await state();
+    expect(after.logins).toEqual(before.logins);
+    expect(after.links).toEqual(before.links);
+    expect(after.mirror).toEqual(before.mirror);
+  });
+
+  it("6. a schedule the file does not cover keeps its links, except to logins that are gone", async () => {
+    const f = await file();
+    f.schedules = [MAIN];
+    f.links = f.links!.filter((l) => l.scheduleId === MAIN);
+    f.counts.links = f.links.length;
+    await q(`UPDATE s_b.users SET "loginId" = 'lb' WHERE id = 'sb2'`);
+    dropLogin(f, "lb");
+    const { safety } = await replace(f);
+    expect(await link("s_b", "sb1")).toBe("ur1"); // survives: not covered, login still there
+    expect(await link("s_b", "sb2")).toBeNull(); // its login is gone
+    await replace(safety);
+    expect(await link("s_b", "sb2")).toBe("lb");
+    await q(`UPDATE s_b.users SET "loginId" = NULL WHERE id = 'sb2'`);
+  });
+
+  it("7. a 0.670.0 file (no links) covers no schedule: surviving links stay, links to removed logins go", async () => {
+    const f = await file();
+    delete f.schedules; delete f.links; delete f.counts.links;
+    dropLogin(f, "ur2");
+    delete f.links; delete f.counts.links;
+    const { safety } = await replace(f);
+    expect([await link("public", "ur1"), await link("s_b", "sb1"), await link("public", "ur2")]).toEqual(["ur1", "ur1", null]);
+    await replace(safety);
+    expect(await link("public", "ur2")).toBe("ur2");
+  });
+
+  it("8. two-factor keys are protected again; every session version moves past both values; a new epoch", async () => {
+    const before = await state();
+    const svBefore = (await login("ur1")).sessionVersion as number;
+    const f = await file();
+    f.tables.logins = f.tables.logins.map((l) => (l.id === "ur1" ? { ...l, sessionVersion: svBefore + 7 } : l));
+    const { safety } = await replace(f);
+    expect((await login("lb")).totpSecret).toBe("enc:KEYB");
+    expect((await login("ur1")).sessionVersion).toBe(svBefore + 8);
+    expect((await q(`SELECT "sessionVersion" FROM public.users WHERE id = 'ur1'`)).rows[0].sessionVersion).toBe(svBefore + 8);
+    const s1 = await state();
+    expect(s1.epoch).not.toBe(before.epoch);
+    expect(s1.epoch).toBeTruthy();
+    await replace(safety);
+    expect((await login("ur1")).sessionVersion).toBe(svBefore + 9);
+  });
+
+  it("9. damaged input is refused and nothing changes", async () => {
+    const before = await state();
+    const f = await file();
+    f.links![0] = { ...f.links![0], loginId: "nobody" };
+    await expect(replace(f)).rejects.toBeInstanceOf(BackupFileError);
+    const g = await file();
+    (g as Record<string, unknown>).kind = "schedule";
+    await expect(replace(g)).rejects.toThrow(/schedule backup/);
+    const h = await file();
+    h.migrations = [...h.migrations, "29990101000000_future"];
+    await expect(replace(h)).rejects.toThrow(/newer YoSched/);
+    expect(await state()).toEqual(before);
+  });
+
+  it("10. a file whose only server administrator could not sign in is refused (409), nothing changed", async () => {
+    const before = await state();
+    const f = await file();
+    // uadmin is the server administrator; the file links nobody to uadmin, so no usable one remains.
+    setLinks(f, MAIN, [["ur1", "ur1"], ["ur2", "ur2"]]);
+    await expect(replace(f)).rejects.toBeInstanceOf(BackupConflictError);
+    await expect(replace(f)).rejects.toThrow(/no server administrator/);
+    expect(await state()).toEqual(before);
+  });
+
+  it("11. the caller would lose sign-in management: refused (409), nothing changed", async () => {
+    const before = await state();
+    // Another usable server administrator, so only the caller check can refuse.
+    await q(`UPDATE public.users SET "groupId" = 'gadmin' WHERE id = 'ur2'`);
+    await q(`UPDATE yosched_dir.logins SET "isServerAdmin" = true WHERE id = 'ur2'`);
+    const mid = await state();
+    const notAdmin = await file();
+    notAdmin.tables.logins = notAdmin.tables.logins.map((l) => (l.id === "uadmin" ? { ...l, isServerAdmin: false } : l));
+    await expect(replace(notAdmin)).rejects.toThrow(/could not manage sign-ins yourself/);
+    const absent = await file();
+    dropLogin(absent, "uadmin");
+    await expect(replace(absent)).rejects.toBeInstanceOf(BackupConflictError);
+    expect(await state()).toEqual(mid);
+    await q(`UPDATE yosched_dir.logins SET "isServerAdmin" = false WHERE id = 'ur2'`);
+    await q(`UPDATE public.users SET "groupId" = 'gstaff' WHERE id = 'ur2'`);
+    expect((await state()).links).toEqual(before.links);
+  });
+
+  it("12. a ready schedule whose gate is not held is refused (made meanwhile)", async () => {
+    const f = await file();
+    await q("BEGIN");
+    try {
+      await expect(replaceDirectory(asDb(), f, codec, { gatedIds: new Set([MAIN]), callerLoginId: "uadmin", meta, writeSafety: async () => "x" }))
+        .rejects.toBeInstanceOf(BackupConflictError);
+    } finally { await q("ROLLBACK"); }
+  });
+});

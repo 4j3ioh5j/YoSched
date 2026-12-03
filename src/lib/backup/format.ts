@@ -39,6 +39,10 @@ export type Limits = { maxFileBytes?: number; maxUnpackedBytes?: number };
 export class BackupFileError extends Error {
   constructor(message: string) { super(message); this.name = "BackupFileError"; }
 }
+/** Card #612 S2c: a file that is fine but can't be restored in the server's current state (409). */
+export class BackupConflictError extends BackupFileError {
+  constructor(message: string) { super(message); this.name = "BackupConflictError"; }
+}
 const TOO_LARGE = "This backup would be too large to restore, so it wasn't made and nothing was changed";
 
 const gzip = promisify(gzipCb);

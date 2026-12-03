@@ -10,13 +10,28 @@ import { isServerAdminGuardViolation } from "../directory/logins";
 
 const CRED = ["email", "passwordHash", "totpSecret", "totpEnabled", "failedAttempts", "lockedUntil", "mustChangePassword", "sessionVersion"] as const;
 const cols = (prefix = "") => CRED.map((c) => `${prefix}"${c}"`).join(", ");
-const MIRROR_ON = `SELECT set_config('yosched.mirror', '1', true)`;
-const MIRROR_OFF = `SELECT set_config('yosched.mirror', '', true)`;
+export const MIRROR_ON = `SELECT set_config('yosched.mirror', '1', true)`;
+export const MIRROR_OFF = `SELECT set_config('yosched.mirror', '', true)`;
 
 /** The logins this schedule's users rows name right now (read before the restore replaces them). */
 export async function linkedLogins(db: Db): Promise<string[]> {
   const rows = await db.query<{ id: string }>(`SELECT "loginId" AS id FROM "users" WHERE "loginId" IS NOT NULL`);
   return rows.map((r) => r.id);
+}
+
+/** The users table's credential columns, rebuilt from the directory. `mirrored`: the first
+ *  schedule's table, which mirrors its rows' logins for one release; any other holds none. Run with
+ *  the mirror flag set. Every email is cleared first: the column is unique and checked row by
+ *  row, so two rows that swapped logins would collide half way (Codex, card #612 S2c). */
+export async function rebuildCredentialMirror(db: Db, table: string, mirrored: boolean): Promise<void> {
+  if (mirrored) {
+    await db.exec(`UPDATE ${table} SET "email" = NULL WHERE "email" IS NOT NULL`);
+    await db.exec(`UPDATE ${table} u SET (${cols()}) = (SELECT ${cols("l.")} FROM yosched_dir."logins" l WHERE l."id" = u."loginId") WHERE u."loginId" IS NOT NULL`);
+  }
+  await db.exec(
+    `UPDATE ${table} SET "email" = NULL, "passwordHash" = NULL, "totpSecret" = NULL, "totpEnabled" = false, "failedAttempts" = 0,
+            "lockedUntil" = NULL, "mustChangePassword" = false
+      WHERE ${mirrored ? `"loginId" IS NULL AND` : ""} ("email" IS NOT NULL OR "passwordHash" IS NOT NULL OR "totpSecret" IS NOT NULL)`);
 }
 
 /** After the restored rows are written, before the triggers come back:
@@ -54,13 +69,7 @@ export async function reconcileLogins(db: Db, before: string[], opts: { initial?
   if (all.length) await db.exec(`UPDATE yosched_dir."logins" SET "sessionVersion" = "sessionVersion" + 1, "updatedAt" = now() WHERE "id" = ANY($1::text[])`, all);
 
   const [{ s }] = await db.query<{ s: string }>(`SELECT current_schema() AS s`);
-  if (s === "public") {
-    await db.exec(`UPDATE "users" u SET (${cols()}) = (SELECT ${cols("l.")} FROM yosched_dir."logins" l WHERE l."id" = u."loginId") WHERE u."loginId" IS NOT NULL`);
-  }
-  await db.exec(
-    `UPDATE "users" SET "email" = NULL, "passwordHash" = NULL, "totpSecret" = NULL, "totpEnabled" = false, "failedAttempts" = 0,
-            "lockedUntil" = NULL, "mustChangePassword" = false
-      WHERE ${s === "public" ? `"loginId" IS NULL AND` : ""} ("email" IS NOT NULL OR "passwordHash" IS NOT NULL OR "totpSecret" IS NOT NULL)`);
+  await rebuildCredentialMirror(db, `"users"`, s === "public");
   await db.query(MIRROR_OFF);
 
   // Strict, as on every other path; skipped only on a server that has no server administrator at

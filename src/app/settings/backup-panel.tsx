@@ -44,8 +44,15 @@ export function BackupPanel({ onError }: { onError: (e: string | undefined) => v
   const [days, setDays] = useState("");
   const [pass, setPass] = useState("");
   const [pass2, setPass2] = useState("");
-  const [busy, setBusy] = useState<null | "download" | "logins" | "check" | "restore" | "days">(null);
-  const [note, setNote] = useState<{ at: "download" | "restore"; text: string } | null>(null);
+  const [busy, setBusy] = useState<null | "download" | "logins" | "check" | "restore" | "days" | "loginsRestore">(null);
+  const [note, setNote] = useState<{ at: "download" | "restore" | "loginsRestore"; text: string } | null>(null);
+  // Card #612 S2c: restoring the logins backup (server administrators only).
+  const [lfile, setLfile] = useState<File | null>(null);
+  const [lkey, setLkey] = useState<File | null>(null);
+  const [lpass, setLpass] = useState("");
+  const [lconfirm, setLconfirm] = useState("");
+  const [lread, setLread] = useState<{ file: File; kind: BackupKind } | null>(null);
+  const lpicked = useRef<File | null>(null);
   const [file, setFile] = useState<File | null>(null);
   // Card #335: what the chosen file needs; bound to that file, so a late read of an earlier pick is ignored.
   const [read, setRead] = useState<{ file: File; kind: BackupKind } | null>(null);
@@ -73,6 +80,8 @@ export function BackupPanel({ onError }: { onError: (e: string | undefined) => v
   const fail = (e: string) => { onError(e); setNote(null); };
   const kind = file && read && read.file === file ? read.kind : null;
   const guide = restoreGuide(kind, (iso) => new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric", timeZone: zone }));
+  const lkind = lfile && lread && lread.file === lfile ? lread.kind : null;
+  const lguide = restoreGuide(lkind, (iso) => new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric", timeZone: zone }));
 
   // Card #612 S2a r1: the logins backup (every login's sign-in details; server administrators
   // only) downloads the same way, to its own file. A schedule's backup holds no sign-in details.
@@ -128,6 +137,35 @@ export function BackupPanel({ onError }: { onError: (e: string | undefined) => v
       const out = (await res.json()) as { safetyFile: string | null };
       setNote({ at: "restore", text: `Restored. The data it replaced was saved on the server as "${out.safetyFile}". Reloading…` });
       setTimeout(() => window.location.reload(), 2500);
+    } finally { setBusy(null); }
+  }
+
+  function pickLogins(f: File | null) {
+    lpicked.current = f;
+    setLfile(f); setLread(null); setLconfirm("");
+    if (!f) return;
+    f.slice(0, HEAD_BYTES).arrayBuffer()
+      .then((b) => backupKindOf(new Uint8Array(b)), () => ({ kind: "unknown" }) as BackupKind)
+      .then((k) => { if (lpicked.current === f) setLread({ file: f, kind: k }); });
+  }
+
+  async function restoreLogins() {
+    if (!lfile) return;
+    setBusy("loginsRestore"); onError(undefined); setNote(null);
+    try {
+      const fd = new FormData();
+      fd.set("file", lfile);
+      if (lguide.needsKey && lkey) fd.set("keyfile", lkey); // a manual backup never takes one
+      fd.set("passphrase", lpass);
+      fd.set("confirm", lconfirm);
+      const res = await fetch("/api/backup/directory/restore", { method: "POST", body: fd });
+      if (!res.ok) return fail(await errorOf(res));
+      const out = (await res.json()) as { logins: number; linksSet: number; unlinked: number; skippedLinks: number; safetyFile: string };
+      setNote({
+        at: "loginsRestore",
+        text: `Restored ${out.logins} logins; ${out.linksSet} schedule rows linked to theirs, ${out.unlinked} rows left without one${out.skippedLinks ? `, ${out.skippedLinks} links to rows that no longer exist skipped` : ""}. What was here was saved on the server as "${out.safetyFile}". Everyone is signed out: taking you to sign in…`,
+      });
+      setTimeout(() => { window.location.href = "/login"; }, 4000);
     } finally { setBusy(null); }
   }
 
@@ -207,6 +245,36 @@ export function BackupPanel({ onError }: { onError: (e: string | undefined) => v
         )}
         {note?.at === "restore" && <p className="text-xs text-emerald-400">{note.text}</p>}
       </div>
+
+      {status.isServerAdmin && (
+        <div className="border-t border-slate-700 pt-4 space-y-2">
+          <h4 className="font-medium text-slate-200">Restore a logins backup</h4>
+          <p className="text-xs text-slate-500">Sign-ins, and which schedule rows they belong to, return to the file&apos;s state. Anyone added or changed since loses it; their schedule rows and history stay. Everyone is signed out, you included. A copy of the current state is saved on the server first, and restoring that copy undoes this.</p>
+          <div className="flex flex-wrap items-center gap-2">
+            Logins backup file:
+            <BackupFilePicker file={lfile} onChange={pickLogins} disabled={busy !== null} />
+          </div>
+          <p className={`text-xs ${lkind?.kind === "unknown" ? "text-amber-400" : "text-slate-400"}`}>{lfile && !lkind ? "Reading the file…" : lguide.text}</p>
+          {lguide.askPass && (
+            <>
+              <div className="flex flex-wrap items-center gap-2">
+                {lguide.needsKey && (
+                  <div className="flex items-center gap-1 text-xs text-slate-400">Key file:
+                    <KeyFilePicker file={lkey} onChange={setLkey} disabled={busy !== null} />
+                  </div>
+                )}
+                <input type="password" autoComplete="off" placeholder={lguide.passPlaceholder} aria-label={lguide.passPlaceholder} className={`${INPUT} w-80 max-w-full`} value={lpass} onChange={(e) => setLpass(e.target.value)} disabled={busy !== null} />
+              </div>
+              <label className="flex flex-wrap items-center gap-2">
+                Type {CONFIRM_WORD} to replace every login:
+                <input className={`${INPUT} w-28`} value={lconfirm} onChange={(e) => setLconfirm(e.target.value)} disabled={busy !== null} />
+                <button type="button" className={BTN_DANGER} disabled={busy !== null || !lfile || !lpass || (lguide.needsKey && !lkey) || lconfirm !== CONFIRM_WORD} onClick={restoreLogins}>{busy === "loginsRestore" ? "Restoring…" : "Restore logins"}</button>
+              </label>
+            </>
+          )}
+          {note?.at === "loginsRestore" && <p className="text-xs text-emerald-400">{note.text}</p>}
+        </div>
+      )}
     </div>
   );
 }

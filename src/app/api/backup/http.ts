@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { BackupFileError, MAX_KEY_FILE_BYTES } from "@/lib/backup/format";
+import { BackupConflictError, BackupFileError, MAX_KEY_FILE_BYTES } from "@/lib/backup/format";
 import { AutoConflictError } from "@/lib/backup/auto-service";
 import { MAX_UPLOAD_BYTES, NotEmptyError } from "@/lib/backup/service";
 
@@ -59,6 +59,7 @@ export async function readUpload(req: Request): Promise<{ bytes: Buffer; passphr
 
 /** A refusal the person can act on → 4xx with its sentence; anything else is rethrown. */
 export function refusal(e: unknown): NextResponse {
+  if (e instanceof BackupConflictError) return NextResponse.json({ error: e.message }, { status: 409 });
   if (e instanceof BackupFileError) return NextResponse.json({ error: e.message }, { status: 422 });
   if (e instanceof NotEmptyError) return NextResponse.json({ error: e.message }, { status: 409 });
   if (e instanceof AutoConflictError) return NextResponse.json({ error: e.message }, { status: 409 });

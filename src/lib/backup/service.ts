@@ -7,7 +7,9 @@ import { writeGate } from "@/lib/write-gate";
 import { inResolvedSchedule, resolveSchedule, type ScheduleRef } from "@/lib/schedule-context";
 import { decodeBackup, encodeBackup, BackupFileError, MAX_FILE_BYTES } from "./format";
 import { planSafetyPrune } from "./auto";
-import { listBackupFolder, removeFiles, writeAtomic } from "./files";
+import { cleanPartials, listBackupFolder, removeFiles, writeAtomic } from "./files";
+import { gateFor } from "@/lib/write-gate";
+import { readySchedules } from "@/lib/directory/schedules";
 import { validatePayload, type BackupPayload } from "./tables";
 import { rotateEpoch } from "@/lib/auth-epoch";
 import { linkedLogins, reconcileLogins } from "./logins-restore";
@@ -91,9 +93,9 @@ export class NotEmptyError extends Error {
 }
 
 /** Written whole and synced, folder included, before the restore replaces anything (r1). */
-async function writeSafetyFile(bytes: Buffer): Promise<string> {
+async function writeSafetyFile(bytes: Buffer, dir?: string): Promise<string> {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  return writeAtomic(await backupDir(), `pre-restore-${stamp}.yosched-backup`, bytes);
+  return writeAtomic(dir ?? await backupDir(), `pre-restore-${stamp}.yosched-backup`, bytes);
 }
 
 /** Replace everything with the file's contents. "initial" only on an empty install;
@@ -130,11 +132,11 @@ export async function restoreBackup(bytes: Buffer, passphrase: string, mode: "in
 }
 
 /** Card #315: keep only the newest N safety copies (N from the restored settings). Never fails a restore. */
-async function pruneSafetyFiles(made: string): Promise<void> {
+async function pruneSafetyFiles(made: string, folder?: { dir: string; keep: number }): Promise<void> {
   try {
-    const row = await prisma.backupSettings.findUnique({ where: { id: "default" }, select: { keepSafety: true } });
-    const dir = await backupDir();
-    await removeFiles(dir, planSafetyPrune(await listBackupFolder(dir), row?.keepSafety ?? 10, made));
+    const keep = folder ? folder.keep : (await prisma.backupSettings.findUnique({ where: { id: "default" }, select: { keepSafety: true } }))?.keepSafety ?? 10;
+    const dir = folder ? folder.dir : await backupDir();
+    await removeFiles(dir, planSafetyPrune(await listBackupFolder(dir), keep, made));
   } catch (e) {
     console.error(`[backup] old safety copies couldn't be removed: ${e instanceof Error ? e.message : String(e)}`);
   }
@@ -192,4 +194,49 @@ export async function restoreFirstRun(bytes: Buffer, passphrase: string, keyFile
     return restoreDirectoryFirstRun(db, payload, secrets);
   }, { timeout: 60_000, maxWait: 15_000 });
   return { kind: "directory", counts: { logins } };
+}
+
+/** Card #612 S2c: a signed-in server administrator replaces every login, and the links of the
+ *  schedules the file covers, from a logins backup (src/lib/backup/directory-restore.ts). Holds the
+ *  exclusive write gate of EVERY ready schedule (in id order), since it rewrites links in each
+ *  one's users table and sign-in itself runs under the gate. The current state is saved first, as
+ *  pre-restore-<time> in the logins folder; restoring that file undoes this. */
+export async function restoreDirectory(bytes: Buffer, passphrase: string, keyFile: Buffer | null, callerLoginId: string) {
+  const decoded = await decodeBackup(bytes, passphrase, { keyFile }); // CPU work, outside the gates
+  if (!decoded || typeof decoded !== "object" || (decoded as { kind?: unknown }).kind !== "directory") {
+    throw new BackupFileError("This is a schedule backup, not a logins backup. Restore it under the schedule's own backup.");
+  }
+  const { dirPrisma } = await import("@/lib/directory/client");
+  const { replaceDirectory } = await import("./directory-restore");
+  const { isServerAdminGuardViolation } = await import("@/lib/directory/logins");
+  const { BackupConflictError } = await import("./format");
+  const { NO_USABLE_ADMIN } = await import("./directory-restore");
+  const ids = (await readySchedules()).map((s) => s.id).sort();
+  const dir = directoryBackupDir();
+  const run = async () => {
+    try {
+      return await dirPrisma().$transaction(async (tx) => {
+        const db: Db = {
+          query: <T>(sql: string, ...params: unknown[]) => tx.$queryRawUnsafe<T[]>(sql, ...params),
+          exec: (sql: string, ...params: unknown[]) => tx.$executeRawUnsafe(sql, ...params),
+        };
+        return replaceDirectory(db, decoded as never, secrets, {
+          gatedIds: new Set(ids), callerLoginId, meta: meta(),
+          writeSafety: async (current) => path.basename(await writeSafetyFile(await encodeBackup(current, passphrase), dir)),
+        });
+      }, TX);
+    } catch (e) {
+      // The deferred checks run again at commit (the same rule): the same refusal.
+      if (!(e instanceof BackupFileError) && isServerAdminGuardViolation(e)) throw new BackupConflictError(NO_USABLE_ADMIN);
+      throw e;
+    }
+  };
+  const holdAll = (i: number): Promise<Awaited<ReturnType<typeof run>>> => (i === ids.length ? run() : gateFor(ids[i]).exclusive(() => holdAll(i + 1)));
+  const result = await holdAll(0);
+  // The logins folder keeps as many safety copies as the first schedule's settings say.
+  const keep = await dirPrisma().$queryRawUnsafe<{ k: number }[]>(`SELECT "keepSafety" AS k FROM public."backup_settings" WHERE "id" = 'default'`)
+    .then((r) => r[0]?.k ?? 10, () => 10);
+  await pruneSafetyFiles(result.safetyFile, { dir, keep });
+  await cleanPartials(dir).catch(() => {});
+  return result;
 }
