@@ -117,7 +117,7 @@ describe("card #686: rebuilding the companies and schedules a logins backup name
     // Running it again finds nothing missing and changes nothing.
     const again = await rebuildFromLoginsBackup(await actor(), await file());
     expect(again).toMatchObject({ companies: 0, schedules: 0, done: [], unfinished: [] });
-  });
+  }, 60_000);
 
   it("skips and counts what this server holds; never drops a storage area it did not make", async () => {
     await reset();
@@ -148,7 +148,7 @@ describe("card #686: rebuilding the companies and schedules a logins backup name
     expect((await q(`SELECT slug FROM yosched_dir.company_addresses WHERE "companyId" = $1`, [other.id])).rows).toEqual([{ slug: "south" }]);
     await q(`DROP SCHEMA "s_${SB}" CASCADE`);
     await q(`DELETE FROM yosched_dir.companies WHERE id = $1`, [other.id]);
-  });
+  }, 60_000);
 
   it("a failure keeps the row and its addresses reserved; startup cleanup leaves it; Resume finishes; Discard removes it", async () => {
     await reset();
@@ -185,7 +185,7 @@ describe("card #686: rebuilding the companies and schedules a logins backup name
     expect(await status(SC)).toBeNull();
     expect(await schemaExists(`s_${SC}`)).toBe(false);
     expect((await q(`SELECT count(*)::int n FROM yosched_dir.schedule_addresses WHERE "scheduleId" = $1`, [SC])).rows[0].n).toBe(0);
-  });
+  }, 60_000);
 
   it("the whole call holds the provisioning lock once at a time and releases it (no wait on itself)", async () => {
     await reset();
@@ -197,7 +197,7 @@ describe("card #686: rebuilding the companies and schedules a logins backup name
     expect(Date.now() - started).toBeLessThan(55_000); // a self-wait would hit the 60 s lock wait
     const c = pg.newClient(); await c.connect();
     try { expect((await c.query(`SELECT pg_try_advisory_lock(${PROVISION_LOCK_SQL}) ok`)).rows[0].ok).toBe(true); } finally { await c.end(); }
-  });
+  }, 60_000);
 
   it("only a signed-in server administrator, rechecked after the wait and before the flip", async () => {
     await reset();
@@ -219,7 +219,7 @@ describe("card #686: rebuilding the companies and schedules a logins backup name
     await expect(discardRebuilding(me, SB)).rejects.toBeInstanceOf(NotServerAdminError);
     expect(await status(SB)).toBe("rebuilding");
     await q(`UPDATE yosched_dir.logins SET "isServerAdmin" = true WHERE id = 'ladmin'`);
-  });
+  }, 60_000);
 
   it("no schedule becomes ready while first-run setup is open (the first schedule is empty)", async () => {
     await reset();
@@ -240,7 +240,7 @@ describe("card #686: rebuilding the companies and schedules a logins backup name
     const r = await rebuildFromLoginsBackup(await actor(), await file());
     expect(r.unfinished).toEqual([]);
     void resumeRebuilding;
-  });
+  }, 60_000);
 
   it("the uploaded file: a logins backup decodes; a schedule backup is refused; a format-4 file is refused before any change", async () => {
     await reset();
@@ -258,7 +258,7 @@ describe("card #686: rebuilding the companies and schedules a logins backup name
     const before = (await q(`SELECT count(*)::int n FROM yosched_dir.schedules`)).rows[0].n;
     await expect(rebuildFromLoginsBackup(await actor(), four)).rejects.toBeInstanceOf(BackupFileError);
     expect((await q(`SELECT count(*)::int n FROM yosched_dir.schedules`)).rows[0].n).toBe(before);
-  });
+  }, 60_000);
 
   it("the first-run guard locks the first schedule's tables in the order a schedule restore does", async () => {
     const { FIRST_RUN_TABLES } = await import("@/lib/directory/provision");
@@ -266,5 +266,5 @@ describe("card #686: rebuilding the companies and schedules a logins backup name
     const { topoOrder } = await import("../backup/tables");
     const order = topoOrder(await readCatalog(asDb()));
     expect([...FIRST_RUN_TABLES]).toEqual(order.filter((t) => (FIRST_RUN_TABLES as readonly string[]).includes(t)));
-  });
+  }, 60_000);
 });

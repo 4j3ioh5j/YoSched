@@ -148,7 +148,9 @@ describe("server administrators (owner decision #87)", () => {
     const L = await import("@/lib/directory/logins");
     for (let round = 0; round < 5; round++) {
       await q(`UPDATE yosched_dir.logins SET "isServerAdmin" = (id IN ('uadmin', 'ustaff'))`);
-      const results = await Promise.allSettled([L.setServerAdmin(await actorFor("uadmin"), "uadmin", false), L.setServerAdmin(await actorFor("ustaff"), "ustaff", false)]);
+      // Both actors first: an await between the two calls would leave the first one's rejection unhandled meanwhile.
+      const [a1, a2] = [await actorFor("uadmin"), await actorFor("ustaff")];
+      const results = await Promise.allSettled([L.setServerAdmin(a1, "uadmin", false), L.setServerAdmin(a2, "ustaff", false)]);
       expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
       expect((await q(`SELECT count(*)::int AS n FROM yosched_dir.logins WHERE "isServerAdmin"`)).rows[0].n).toBe(1);
     }
