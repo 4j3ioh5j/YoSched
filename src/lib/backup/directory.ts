@@ -7,7 +7,7 @@
 
 import type { Db, SecretCodec } from "./engine";
 import { BackupFileError } from "./format";
-import { SCHEDULE_PACKAGE_REFUSAL } from "./tables";
+import { COMPANY_PACKAGE_REFUSAL, SCHEDULE_PACKAGE_REFUSAL } from "./tables";
 import { SCHEMA_NAME_RE } from "../directory/db-url";
 
 /** Every column of yosched_dir.logins (prisma/dir/schema.prisma, model Login). */
@@ -102,6 +102,7 @@ export function validateDirectoryPayload(raw: unknown, applied: string[]): Direc
   const p = raw as DirectoryPayload;
   if (!p || typeof p !== "object") fail("The backup file's contents are not in the expected shape");
   if ((p as { kind?: unknown }).kind === "schedule-package") fail(SCHEDULE_PACKAGE_REFUSAL); // card #612 S5a
+  if ((p as { kind?: unknown }).kind === "company-package") fail(COMPANY_PACKAGE_REFUSAL); // card #612 S5b
   if (p.kind !== "directory") fail("This is a schedule backup, not a logins backup. Restore it as a schedule backup.");
   if ((p.format !== 2 && p.format !== 3 && p.format !== 4) || !Array.isArray(p.migrations) || !p.tables || !Array.isArray(p.tables.logins) || !p.counts) fail("The backup file's contents are not in the expected shape");
   const known = new Set(applied);

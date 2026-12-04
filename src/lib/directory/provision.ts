@@ -87,10 +87,24 @@ export async function cleanupAbandonedProvisioning(client: Client): Promise<numb
     const ids = (await client.query<{ id: string }>(`SELECT id FROM yosched_dir.schedules WHERE status = 'provisioning' ORDER BY id`)).rows;
     let n = 0;
     for (const { id } of ids) if (await dropFailedProvisioning(client, id)) n++;
+    // Card #612 S5b: a company import that died leaves its company 'importing'; once its schedules are gone,
+    // it goes too (never one that still has a schedule).
+    const companies = (await client.query<{ id: string }>(`SELECT id FROM yosched_dir.companies WHERE status = 'importing' ORDER BY id`)).rows;
+    let c = 0;
+    for (const { id } of companies) if (await dropFailedCompany(client, id)) c++;
+    if (c) console.log(`[schedules] removed ${c} company(ies) left half-imported by a stopped server`);
     return n;
   } finally {
     await unlockProvisioning(client);
   }
+}
+
+/** Card #612 S5b: remove the company row a failed or abandoned company import left, only while it is still
+ *  'importing' and has no schedule left. Returns true when it removed it. */
+export async function dropFailedCompany(client: Client, companyId: string): Promise<boolean> {
+  const r = await client.query(`DELETE FROM yosched_dir.companies c WHERE c.id = $1 AND c.status = 'importing'
+    AND NOT EXISTS (SELECT 1 FROM yosched_dir.schedules s WHERE s."companyId" = c.id)`, [companyId]);
+  return (r.rowCount ?? 0) > 0;
 }
 
 // --- Making a new schedule (card #612 S3b) ---
@@ -101,7 +115,7 @@ export class SlugTakenError extends Error {
 }
 
 /** A cuid-shaped id (lowercase letters and digits), so the schema name s_<id> passes SCHEMA_NAME_RE. */
-function newScheduleId(): string {
+export function newScheduleId(): string {
   const abc = "abcdefghijklmnopqrstuvwxyz0123456789";
   return "c" + [...randomBytes(24)].map((b) => abc[b % abc.length]).join("");
 }
@@ -110,7 +124,7 @@ function newScheduleId(): string {
 export const PROVISION_TIMEOUT_MS = 5 * 60_000;
 
 /** A connection of its own, outside every Prisma pool (the connection string without our search_path). */
-async function provisioningClient(): Promise<Client> {
+export async function provisioningClient(): Promise<Client> {
   const c = new pg.Client({ connectionString: poolConfigFor("yosched_dir").connectionString });
   await c.connect();
   return c;
@@ -143,20 +157,7 @@ export async function provisionSchedule(
   try {
     await lockProvisioning(client, "60s");
     await client.query(`SET lock_timeout = '15s'; SET statement_timeout = '120s'`);
-    try {
-      await client.query(`INSERT INTO yosched_dir.schedules ("id", "companyId", "slug", "name", "schemaName", "status", "updatedAt") VALUES ($1, $2, $3, $4, $5, 'provisioning', now())`,
-        [id, o.companyId, o.slug, o.name, schema]);
-    } catch (e) {
-      if ((e as { code?: string }).code === "23505") throw new SlugTakenError();
-      throw e;
-    }
-    rowMade = true;
-    await client.query(`CREATE SCHEMA "${schema}"`);
-    await applyScheduleMigrations(client, schema);
-    await grantManualView({
-      query: async <T,>(sql: string, ...p: unknown[]) => (await client.query(sql, p)).rows as T[],
-      exec: async (sql: string, ...p: unknown[]) => (await client.query(sql, p)).rowCount ?? 0,
-    });
+    await makeScheduleSchema(client, { id, companyId: o.companyId, slug: o.slug, name: o.name }, () => { rowMade = true; });
     if (hooks.beforeFlip) await hooks.beforeFlip(client, schema);
     await readyFlip(client, id, schema, { companyId: o.companyId, creator: o.creator, defaultGroups: !hooks.keepGroups, inFlip: hooks.inFlip });
     return { id, schemaName: schema };
@@ -177,47 +178,79 @@ export async function provisionSchedule(
   }
 }
 
+/** Card #612 S5b: a new schedule's directory row (provisioning) and its schema from this build's migrations,
+ *  on the provisioning connection (which holds the lock). `onRow` runs once the row exists, so the caller
+ *  knows to clean it up. A taken address → SlugTakenError. Leaves search_path at the new schema. */
+export async function makeScheduleSchema(client: Client, o: { id: string; companyId: string; slug: string; name: string }, onRow?: () => void): Promise<string> {
+  const schema = assertNewScheduleSchema(`s_${o.id}`);
+  try {
+    await client.query(`INSERT INTO yosched_dir.schedules ("id", "companyId", "slug", "name", "schemaName", "status", "updatedAt") VALUES ($1, $2, $3, $4, $5, 'provisioning', now())`,
+      [o.id, o.companyId, o.slug, o.name, schema]);
+  } catch (e) {
+    if ((e as { code?: string }).code === "23505") throw new SlugTakenError();
+    throw e;
+  }
+  onRow?.();
+  await client.query(`CREATE SCHEMA "${schema}"`);
+  await applyScheduleMigrations(client, schema);
+  await grantManualView({
+    query: async <T,>(sql: string, ...p: unknown[]) => (await client.query(sql, p)).rows as T[],
+    exec: async (sql: string, ...p: unknown[]) => (await client.query(sql, p)).rowCount ?? 0,
+  });
+  return schema;
+}
+
+export type FlipOptions = { companyId: string; creator: { loginId: string; name: string }; defaultGroups: boolean; inFlip?: ProvisionHooks["inFlip"] };
+
 /** The ready flip, one transaction. The schedules table lock comes FIRST (ROW EXCLUSIVE conflicts with
  *  the SHARE lock every directory write takes first), then the row, then the logins the new schedule's
  *  users name (KEY SHARE: none can be deleted until commit). Links to a login that no longer exists are
  *  cleared. Then the default groups, the creator's access and status = ready. */
-async function readyFlip(client: Client, id: string, schema: string, o: { companyId: string; creator: { loginId: string; name: string }; defaultGroups: boolean; inFlip?: ProvisionHooks["inFlip"] }): Promise<void> {
+async function readyFlip(client: Client, id: string, schema: string, o: FlipOptions): Promise<void> {
   await client.query("BEGIN");
   try {
     await client.query(`LOCK TABLE yosched_dir."schedules" IN ROW EXCLUSIVE MODE`);
     const row = (await client.query<{ status: string }>(`SELECT "status" FROM yosched_dir."schedules" WHERE "id" = $1 FOR UPDATE`, [id])).rows[0];
     if (row?.status !== "provisioning") throw new Error(`schedule ${id} is no longer being made`);
-    // Card #612 S4: the creator still holds the authority (server administrator, or an administrator
-    // of this company). A role change runs in dirWrite, whose first lock (SHARE on schedules) conflicts
-    // with ours: it committed before this read, or it waits until the flip has committed. The login row
-    // is held (KEY SHARE) so it is not deleted before the creator's access is written.
-    const may = await client.query(`${CAN_MANAGE_COMPANY_SQL} FOR KEY SHARE OF l`, [o.creator.loginId, o.companyId]);
-    if (!may.rowCount) throw new NotCompanyAdminError();
-    await client.query(`SET LOCAL search_path TO "${schema}"`);
-    if (o.defaultGroups) {
-      for (const g of defaultGroups()) {
-        await client.query(`INSERT INTO "groups" ("id", "name", "permissions", "level", "isSystem", "permissionsLocked", "updatedAt") VALUES ($1, $2, $3, $4, $5, $6, now())
-          ON CONFLICT ("name") DO UPDATE SET "permissions" = EXCLUDED."permissions", "level" = EXCLUDED."level", "isSystem" = EXCLUDED."isSystem",
-            "permissionsLocked" = EXCLUDED."permissionsLocked", "updatedAt" = now()`,
-          [newScheduleId(), g.name, g.permissions, g.level, g.isSystem, g.permissionsLocked]);
-      }
-    }
-    const admin = (await client.query<{ id: string }>(`SELECT "id" FROM "groups" WHERE "name" = 'Admin'`)).rows[0];
-    if (!admin) throw new Error("the new schedule has no Admin group");
-    const mine = await client.query(`UPDATE "users" SET "groupId" = $1, "isActive" = true, "updatedAt" = now() WHERE "loginId" = $2`, [admin.id, o.creator.loginId]);
-    if (!mine.rowCount) {
-      await client.query(`INSERT INTO "users" ("id", "name", "groupId", "loginId", "isActive", "updatedAt") VALUES ($1, $2, $3, $4, true, now())`,
-        [newScheduleId(), o.creator.name, admin.id, o.creator.loginId]);
-    }
-    const live = (await client.query<{ id: string }>(`SELECT "id" FROM yosched_dir."logins" WHERE "id" IN (SELECT "loginId" FROM "users" WHERE "loginId" IS NOT NULL) ORDER BY "id" FOR KEY SHARE`)).rows.map((r) => r.id);
-    await client.query(`UPDATE "users" SET "loginId" = NULL, "isActive" = false, "updatedAt" = now() WHERE "loginId" IS NOT NULL AND NOT ("loginId" = ANY($1::text[]))`, [live]);
-    if (o.inFlip) await o.inFlip(client, id);
+    await flipStepsFor(client, id, schema, o);
     await client.query(`UPDATE yosched_dir."schedules" SET "status" = 'ready', "updatedAt" = now() WHERE "id" = $1`, [id]);
     await client.query("COMMIT");
   } catch (e) {
     await client.query("ROLLBACK").catch(() => {});
     throw e;
   }
+}
+
+/** Card #612 S5b: the ready flip's steps for one schedule, INSIDE the caller's transaction (which already
+ *  holds the schedules table lock and the row): the creator's authority rechecked, the default groups, the
+ *  creator's access, links to deleted logins cleared, then inFlip. The company import runs these for every
+ *  schedule in its one final transaction. */
+export async function flipStepsFor(client: Client, id: string, schema: string, o: FlipOptions): Promise<void> {
+  // Card #612 S4: the creator still holds the authority (server administrator, or an administrator
+  // of this company). A role change runs in dirWrite, whose first lock (SHARE on schedules) conflicts
+  // with ours: it committed before this read, or it waits until the flip has committed. The login row
+  // is held (KEY SHARE) so it is not deleted before the creator's access is written.
+  const may = await client.query(`${CAN_MANAGE_COMPANY_SQL} FOR KEY SHARE OF l`, [o.creator.loginId, o.companyId]);
+  if (!may.rowCount) throw new NotCompanyAdminError();
+  await client.query(`SET LOCAL search_path TO "${schema}"`);
+  if (o.defaultGroups) {
+    for (const g of defaultGroups()) {
+      await client.query(`INSERT INTO "groups" ("id", "name", "permissions", "level", "isSystem", "permissionsLocked", "updatedAt") VALUES ($1, $2, $3, $4, $5, $6, now())
+        ON CONFLICT ("name") DO UPDATE SET "permissions" = EXCLUDED."permissions", "level" = EXCLUDED."level", "isSystem" = EXCLUDED."isSystem",
+          "permissionsLocked" = EXCLUDED."permissionsLocked", "updatedAt" = now()`,
+        [newScheduleId(), g.name, g.permissions, g.level, g.isSystem, g.permissionsLocked]);
+    }
+  }
+  const admin = (await client.query<{ id: string }>(`SELECT "id" FROM "groups" WHERE "name" = 'Admin'`)).rows[0];
+  if (!admin) throw new Error("the new schedule has no Admin group");
+  const mine = await client.query(`UPDATE "users" SET "groupId" = $1, "isActive" = true, "updatedAt" = now() WHERE "loginId" = $2`, [admin.id, o.creator.loginId]);
+  if (!mine.rowCount) {
+    await client.query(`INSERT INTO "users" ("id", "name", "groupId", "loginId", "isActive", "updatedAt") VALUES ($1, $2, $3, $4, true, now())`,
+      [newScheduleId(), o.creator.name, admin.id, o.creator.loginId]);
+  }
+  const live = (await client.query<{ id: string }>(`SELECT "id" FROM yosched_dir."logins" WHERE "id" IN (SELECT "loginId" FROM "users" WHERE "loginId" IS NOT NULL) ORDER BY "id" FOR KEY SHARE`)).rows.map((r) => r.id);
+  await client.query(`UPDATE "users" SET "loginId" = NULL, "isActive" = false, "updatedAt" = now() WHERE "loginId" IS NOT NULL AND NOT ("loginId" = ANY($1::text[]))`, [live]);
+  if (o.inFlip) await o.inFlip(client, id);
 }
 
 /** At server start (instrumentation): remove the runs a dead process left. Never throws: a failure is

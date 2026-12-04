@@ -1,3 +1,4 @@
+import type { Client } from "pg";
 import { dirPrisma } from "./client";
 import { dirWrite, type ActorClaims, type DirTx } from "./dir-write";
 import { RESERVED_SEGMENTS, SLUG_RE } from "@/lib/address";
@@ -25,11 +26,12 @@ export class NotCompanyAdminError extends Error {
 
 type Db = Pick<DirTx, "$queryRawUnsafe">;
 
-/** The SQL that says whether login $1 may manage company $2: a server administrator, or an
- *  administrator of that company while it is active. */
-export const CAN_MANAGE_COMPANY_SQL = `SELECT 1 FROM yosched_dir."logins" l WHERE l."id" = $1 AND (l."isServerAdmin" OR EXISTS (
-  SELECT 1 FROM yosched_dir."company_admins" ca JOIN yosched_dir."companies" c ON c."id" = ca."companyId"
-   WHERE ca."companyId" = $2 AND ca."loginId" = l."id" AND c."status" = 'active'))`;
+/** The SQL that says whether login $1 may manage company $2 while it is active: a server administrator, or
+ *  an administrator of that company. Card #612 S5b: a company that isn't active (one being imported) is
+ *  managed by nobody, server administrators included, so nothing can be made in it from outside the import. */
+export const CAN_MANAGE_COMPANY_SQL = `SELECT 1 FROM yosched_dir."logins" l JOIN yosched_dir."companies" c ON c."id" = $2 AND c."status" = 'active'
+  WHERE l."id" = $1 AND (l."isServerAdmin" OR EXISTS (
+  SELECT 1 FROM yosched_dir."company_admins" ca WHERE ca."companyId" = c."id" AND ca."loginId" = l."id"))`;
 
 /** May this login manage this company (make schedules, give access)? */
 export async function canManageCompany(loginId: string, companyId: string, db: Db = dirPrisma()): Promise<boolean> {
@@ -115,4 +117,17 @@ export async function addCompanyAdmin(actor: ActorClaims, companyId: string, ema
 export async function removeCompanyAdmin(actor: ActorClaims, companyId: string, loginId: string): Promise<boolean> {
   return dirWrite({ actor, requireServerAdmin: true, logins: [loginId] }, async (tx) =>
     (await tx.companyAdmin.deleteMany({ where: { companyId, loginId } })).count > 0);
+}
+
+/** Card #612 S5b: inside a company import's final transaction (on its client), make each of these logins an
+ *  administrator of the new company. Each login is held (KEY SHARE) so it can't be deleted before commit; one
+ *  deleted since the matching is skipped. Returns the ids that were made administrators. */
+export async function insertCompanyAdminsInFlip(client: Client, companyId: string, loginIds: string[], createdBy: string): Promise<string[]> {
+  if (!loginIds.length) return [];
+  const present = (await client.query<{ id: string }>(
+    `SELECT "id" FROM yosched_dir."logins" WHERE "id" = ANY($1::text[]) ORDER BY "id" FOR KEY SHARE`, [loginIds])).rows.map((r) => r.id);
+  for (const id of present) {
+    await client.query(`INSERT INTO yosched_dir."company_admins" ("companyId", "loginId", "createdBy") VALUES ($1, $2, $3)`, [companyId, id, createdBy]);
+  }
+  return present;
 }

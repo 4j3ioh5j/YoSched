@@ -60,18 +60,19 @@ export function ManageAccess({ isServerAdmin, overview }: { isServerAdmin: boole
     }
   }
 
-  async function exportSchedule(scheduleId: string, f: FormData) {
+  /** Download a package (a schedule's, or card #612 S5b a whole company's) after the passphrase was typed twice. */
+  async function download(path: string, body: Record<string, unknown>, f: FormData, fallbackName: string) {
     const passphrase = String(f.get("passphrase") ?? "");
     if (passphrase !== String(f.get("again") ?? "")) { setError("The two passphrases are not the same."); return; }
     if (busy) return;
     setBusy(true); setError(null);
     try {
-      const res = await fetch(`${BASE_PATH}/api/dir/schedules/export`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ scheduleId, passphrase }) });
+      const res = await fetch(`${BASE_PATH}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, passphrase }) });
       if (!mounted.current) return;
       if (!res.ok) { const j = await res.json().catch(() => ({})) as { error?: unknown }; if (mounted.current) setError(typeof j.error === "string" ? j.error : "That didn't work. Try again."); return; }
       const blob = await res.blob();
       if (!mounted.current) return;
-      const name = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? "YoSched schedule.yosched-backup";
+      const name = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? fallbackName;
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob); a.download = name; a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
@@ -80,6 +81,33 @@ export function ManageAccess({ isServerAdmin, overview }: { isServerAdmin: boole
     } finally {
       if (mounted.current) setBusy(false);
     }
+  }
+  const exportSchedule = (scheduleId: string, f: FormData) => download("/api/dir/schedules/export", { scheduleId }, f, "YoSched schedule.yosched-backup");
+  const exportCompany = (companyId: string, f: FormData) => download("/api/dir/companies/export", { companyId }, f, "YoSched company.yosched-backup");
+
+  // Card #612 S5b: company packages (server administrators import them).
+  type Person = { email: string | null; name: string; reason: string };
+  const [companyChecked, setCompanyChecked] = useState<{ company: { slug: string; name: string }; schedules: { slug: string; name: string }[]; logins: number; matchedHere: number;
+    companyAdmins: number; companyAdminsMatchedHere: number } | null>(null);
+  const [companyImported, setCompanyImported] = useState<{ slug: string; schedules: { slug: string; address: string }[]; notLinked: Person[]; adminsNotLinked: Person[] } | null>(null);
+  const companyImportForm = useRef<HTMLFormElement>(null);
+
+  /** Check the chosen company file; fill in the name and address from it, unless the file was changed meanwhile. */
+  async function checkCompanyImport() {
+    const el = companyImportForm.current;
+    if (!el) return;
+    const f = new FormData(el);
+    const file = f.get("file");
+    const r = await upload("/api/dir/companies/import/check", f);
+    if (!r || !companyImportForm.current) return;
+    const now = (companyImportForm.current.elements.namedItem("file") as HTMLInputElement | null)?.files?.[0];
+    if (now !== file) return;
+    const c = r as unknown as NonNullable<typeof companyChecked>;
+    setCompanyChecked(c);
+    const name = companyImportForm.current.elements.namedItem("name") as HTMLInputElement | null;
+    const slug = companyImportForm.current.elements.namedItem("slug") as HTMLInputElement | null;
+    if (name && !name.value) name.value = c.company.name;
+    if (slug && !slug.value) slug.value = c.company.slug;
   }
 
   /** Check the chosen file; fill in the name and address from it, unless the file was changed meanwhile. */
@@ -131,6 +159,18 @@ export function ManageAccess({ isServerAdmin, overview }: { isServerAdmin: boole
                 <button type="submit" disabled={busy} className={button}>Add administrator</button>
               </form>
             )}
+            <details className="text-sm text-slate-300" data-export-company={c.id}>
+              <summary className="cursor-pointer text-slate-400">Export the whole company for another server</summary>
+              <form className="mt-2 flex flex-wrap gap-2" onSubmit={(e) => { const f = form(e); void exportCompany(c.id, f); }}>
+                <input name="passphrase" type="password" required minLength={12} autoComplete="new-password" placeholder="Passphrase (12 or more characters)" className={field} />
+                <input name="again" type="password" required minLength={12} autoComplete="new-password" placeholder="The passphrase again" className={field} />
+                <button type="submit" disabled={busy} className={button}>Download company package</button>
+              </form>
+              <p className="mt-1 text-xs text-slate-500">
+                One file with every schedule of the company and its company administrators. You need to be able to back up every one of its schedules.
+                Each schedule is read in turn, not all at one moment. The file holds no passwords, two-factor secrets or mail password.
+              </p>
+            </details>
           </div>
         ))}
         {isServerAdmin && (
@@ -235,6 +275,74 @@ export function ManageAccess({ isServerAdmin, overview }: { isServerAdmin: boole
           </form>
         )}
       </section>
+
+      {isServerAdmin && (
+        <section className="space-y-3" data-import-company>
+          <h2 className="text-lg font-semibold text-slate-100">Import a company</h2>
+          <p className="text-sm text-slate-400">
+            A company package exported on another server becomes a new company here, with all its schedules, or nothing at all if any part fails.
+            Nothing that exists is changed. While it runs, no other schedule can be made on this server.
+          </p>
+          {companyImported ? (
+            <div role="status" className="rounded border border-emerald-700 p-3 text-sm text-slate-200 space-y-2" data-company-imported>
+              <p>Imported as the company /{companyImported.slug}, with these schedules:</p>
+              <ul className="list-disc pl-5">
+                {companyImported.schedules.map((x) => <li key={x.address}><a className="underline" href={`${BASE_PATH}/${x.address}`}>/{x.address}</a></li>)}
+              </ul>
+              {companyImported.adminsNotLinked.length > 0 && (
+                <>
+                  <p>These company administrators were not made administrators here:</p>
+                  <ul className="list-disc pl-5">
+                    {companyImported.adminsNotLinked.map((n, i) => <li key={i}>{n.name} {n.email && <span className="text-slate-500">{n.email}</span>} · {n.reason}</li>)}
+                  </ul>
+                </>
+              )}
+              {companyImported.notLinked.length > 0 && (
+                <>
+                  <p>These people were not given access:</p>
+                  <ul className="list-disc pl-5">
+                    {companyImported.notLinked.map((n, i) => <li key={i}>{n.name} {n.email && <span className="text-slate-500">{n.email}</span>} · {n.reason}</li>)}
+                  </ul>
+                  <p className="text-slate-400">
+                    To give one of them access, open that schedule&apos;s Users page (its address, then /users) and enter their email on their imported row: that links
+                    their login and keeps their staff record and history. (Granting access on this page instead would give them a second, empty row.) A person with no
+                    login here needs one from a server administrator first.
+                  </p>
+                </>
+              )}
+              <button type="button" className="underline" onClick={() => window.location.reload()}>Done</button>
+            </div>
+          ) : (
+            <form ref={companyImportForm} className="space-y-2" onSubmit={async (e) => {
+              const f = form(e);
+              const r = await upload("/api/dir/companies/import", f);
+              if (r) setCompanyImported(r as unknown as NonNullable<typeof companyImported>);
+            }} data-import-company-form>
+              <div className="flex flex-wrap gap-2">
+                <input name="file" type="file" required accept=".yosched-backup" className="text-sm text-slate-300" onChange={() => setCompanyChecked(null)} />
+                <input name="passphrase" type="password" required autoComplete="off" placeholder="The package's passphrase" className={field} />
+                <button type="button" disabled={busy} className={button} onClick={() => void checkCompanyImport()}>Check file</button>
+              </div>
+              {companyChecked && (
+                <div className="text-sm text-slate-300" data-import-company-checked>
+                  <p>{companyChecked.company.name}: {companyChecked.schedules.length} schedules, {companyChecked.logins} people ({companyChecked.matchedHere} with a login here),
+                    {" "}{companyChecked.companyAdmins} company administrators ({companyChecked.companyAdminsMatchedHere} with a login here).</p>
+                  <ul className="list-disc pl-5">{companyChecked.schedules.map((x) => <li key={x.slug}>{x.name} <span className="text-slate-500">/{x.slug}</span></li>)}</ul>
+                </div>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <input name="name" required maxLength={100} placeholder="Company name" className={field} />
+                <input name="slug" required maxLength={63} pattern="[a-z0-9][a-z0-9-]*" placeholder="address" className={field} />
+              </div>
+              <label className="flex items-center gap-2 text-sm text-slate-300">
+                <input name="withAccess" type="checkbox" value="true" />
+                Give access, and the company administrator role, to the people who already have a login here (the same email exactly)
+              </label>
+              <button type="submit" disabled={busy} className={button}>Import company</button>
+            </form>
+          )}
+        </section>
+      )}
     </div>
   );
 }

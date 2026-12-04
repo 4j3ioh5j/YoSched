@@ -50,6 +50,8 @@ export function topoOrder(catalog: Catalog): string[] {
 const REQUIRED_ADMIN = [ADMIN_PERMISSION];
 /** Card #612 S5a: a schedule package is never restored over a schedule; it becomes a new one. */
 export const SCHEDULE_PACKAGE_REFUSAL = "This is a schedule package, not a backup. Import it as a new schedule on the Companies and access page.";
+/** Card #612 S5b: a company package is never restored either; it becomes a new company. */
+export const COMPANY_PACKAGE_REFUSAL = "This is a company package, not a backup. Import it as a new company on the Companies and access page.";
 const fail = (m: string): never => { throw new BackupFileError(m); };
 const tupleKey = (row: Record<string, unknown>, cols: string[]) => {
   const vals = cols.map((c) => row[c]);
@@ -64,6 +66,7 @@ export function validatePayload(raw: unknown, catalog: Catalog, appliedMigration
     const kind = (p as { kind?: unknown }).kind;
     fail(kind === "directory" ? "This is a logins backup, not a schedule backup. Restore it as the logins backup."
       : kind === "schedule-package" ? SCHEDULE_PACKAGE_REFUSAL // card #612 S5a
+      : kind === "company-package" ? COMPANY_PACKAGE_REFUSAL // card #612 S5b
       : "The backup file's contents are not in the expected shape");
   }
   if (!p || typeof p !== "object" || (p.format !== 1 && p.format !== 2) || typeof p.tables !== "object" || !p.tables || !Array.isArray(p.migrations) || typeof p.counts !== "object" || !p.counts) {

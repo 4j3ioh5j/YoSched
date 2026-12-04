@@ -7,6 +7,7 @@
 // restore path refuses an object with a kind, so an older YoSched can't restore it over a schedule.
 
 import { randomUUID } from "node:crypto";
+import type { Client } from "pg";
 import { encrypt, decrypt } from "@/lib/crypto";
 import { appliedMigrations, readCatalog, replaceAll, type Db, type SecretCodec } from "@/lib/backup/engine";
 import { BackupConflictError, BackupFileError, decodeBackup, encodeBackup } from "@/lib/backup/format";
@@ -99,6 +100,7 @@ export function validatePackage(raw: unknown): SchedulePackage {
   const p = raw as Record<string, unknown>;
   if (p.kind === "directory") fail("This is a logins backup, not a schedule package.");
   if (!("kind" in p)) fail("This is a schedule backup, not a schedule package. Restore it on that schedule's backup page instead.");
+  if (p.kind === "company-package") fail("This is a company package, not a schedule package. Import it as a new company on the Companies and access page."); // card #612 S5b
   if (p.kind !== PACKAGE_KIND) fail(SHAPE);
   if (typeof p.packageFormat === "number" && p.packageFormat > 1) throw new BackupConflictError("This schedule package was made by a newer YoSched. Update this server first, then import it.");
   if (!exactKeys(p, ["kind", "packageFormat", "appVersion", "createdAt", "source", "logins", "backup"]) || p.packageFormat !== 1) fail(SHAPE);
@@ -106,56 +108,8 @@ export function validatePackage(raw: unknown): SchedulePackage {
   const src = p.source;
   if (!isObj(src) || !exactKeys(src, ["companySlug", "companyName", "scheduleSlug", "scheduleName"]) || Object.values(src).some((v) => typeof v !== "string" || v.length > 200)) fail(SHAPE);
 
-  if (!Array.isArray(p.logins)) fail(SHAPE);
-  const ids = new Set<string>();
-  const emails = new Set<string>();
-  for (const l of p.logins as unknown[]) {
-    if (!isObj(l) || !exactKeys(l, ["id", "email", "name"])) fail("The schedule package's people are damaged");
-    const e = l as Record<string, unknown>;
-    if (typeof e.id !== "string" || !e.id || e.id.length > 64 || typeof e.name !== "string" || e.name.length > 200) fail("The schedule package's people are damaged");
-    if (e.email !== null && (typeof e.email !== "string" || !e.email || e.email.length > 320)) fail("The schedule package's people are damaged");
-    if (ids.has(e.id as string)) fail("The schedule package lists a person twice");
-    ids.add(e.id as string);
-    if (typeof e.email === "string") {
-      if (emails.has(e.email)) fail("The schedule package lists one email for two people");
-      emails.add(e.email);
-    }
-  }
-
-  const b = p.backup;
-  if (!isObj(b) || b.format !== 2 || !isObj(b.tables) || !Array.isArray(b.migrations) || b.migrations.some((m) => typeof m !== "string")) fail(SHAPE);
-  const backup = b as unknown as BackupPayload;
-  // Card #672: the table-level checks validatePayload makes, so Check refuses what Import refuses.
-  if (!isObj(backup.counts as unknown)) fail(SHAPE);
-  for (const [name, rows] of Object.entries(backup.tables)) {
-    if (!Array.isArray(rows)) fail(`The schedule package's ${name} table is damaged`);
-    if (backup.counts[name] !== rows.length) fail(`The schedule package's ${name} table is incomplete`);
-  }
-  if (Object.keys(backup.counts).some((n) => !(n in backup.tables) && !(EXCLUDED_TABLES as readonly string[]).includes(n))) {
-    fail("The schedule package is incomplete: a table listed in it is missing");
-  }
-  // Exactly this build's migrations: an older schedule's data migrations would not run on rows imported here.
-  const want = SCHEDULE_MIGRATIONS.map((m) => m.name);
-  const known = new Set(want);
-  if (backup.migrations.some((m) => !known.has(m))) {
-    throw new BackupConflictError("This schedule package was made by a newer YoSched. Update this server first, then import it.");
-  }
-  if (backup.migrations.length !== want.length || backup.migrations.some((m, i) => m !== want[i])) {
-    throw new BackupConflictError("This schedule package was made by an older YoSched. Update the other server first, then export the schedule again.");
-  }
-
-  const users = backup.tables.users;
-  if (!Array.isArray(users)) fail(SHAPE);
-  const named = new Set<string>();
-  for (const u of users) {
-    if (!isObj(u)) fail("The schedule package's users are damaged");
-    for (const c of CREDENTIAL_COLUMNS) if (u[c] !== undefined && u[c] !== null && u[c] !== "") fail("The schedule package holds sign-in details, which a package never carries");
-    if (u.loginId !== null && u.loginId !== undefined) {
-      if (typeof u.loginId !== "string") fail("The schedule package's users are damaged");
-      if (!ids.has(u.loginId as string)) fail("A user in the schedule package names a person it doesn't list");
-      named.add(u.loginId as string);
-    }
-  }
+  const ids = checkPackageLogins(p.logins, SCHEDULE_WORDS);
+  const named = checkPackageBackup(p.backup, ids, SCHEDULE_WORDS);
   if ([...ids].some((id) => !named.has(id))) fail("The schedule package lists a person no user in it names");
   return p as unknown as SchedulePackage;
 }
@@ -166,6 +120,138 @@ export async function checkPackage(bytes: Buffer, passphrase: string): Promise<{
   let matchedHere = 0;
   for (const l of pkg.logins) if (l.email !== null && (await findLoginByEmail(l.email))) matchedHere++;
   return { source: pkg.source, createdAt: pkg.createdAt, appVersion: pkg.appVersion, counts: pkg.backup.counts, logins: pkg.logins.length, matchedHere };
+}
+
+/** Card #612 S5b: the words a package's messages use, so the schedule package's stay exactly as they were
+ *  and a company package's name the schedule. */
+export type PackageWords = { owner: string; it: string; the: string; kind: string; again: string };
+export const SCHEDULE_WORDS: PackageWords = { owner: "The schedule package's", it: "The schedule package", the: "the schedule package", kind: "schedule package", again: "the schedule" };
+
+/** The package's people: each {id, email, name}, no id or email twice. Returns the ids. */
+export function checkPackageLogins(raw: unknown, w: PackageWords): Set<string> {
+  if (!Array.isArray(raw)) fail(`${w.owner} contents are not in the expected shape`);
+  const ids = new Set<string>();
+  const emails = new Set<string>();
+  for (const l of raw as unknown[]) {
+    if (!isObj(l) || !exactKeys(l, ["id", "email", "name"])) fail(`${w.owner} people are damaged`);
+    const e = l as Record<string, unknown>;
+    if (typeof e.id !== "string" || !e.id || e.id.length > 64 || typeof e.name !== "string" || e.name.length > 200) fail(`${w.owner} people are damaged`);
+    if (e.email !== null && (typeof e.email !== "string" || !e.email || e.email.length > 320)) fail(`${w.owner} people are damaged`);
+    if (ids.has(e.id as string)) fail(`${w.it} lists a person twice`);
+    ids.add(e.id as string);
+    if (typeof e.email === "string") {
+      if (emails.has(e.email)) fail(`${w.it} lists one email for two people`);
+      emails.add(e.email);
+    }
+  }
+  return ids;
+}
+
+/** One schedule's data in a package, checked as validatePayload will check it during the import (card #672),
+ *  plus: exactly this build's migrations, no sign-in details, and every linked login listed in `ids`.
+ *  Returns the login ids its users rows name. */
+export function checkPackageBackup(b: unknown, ids: Set<string>, w: PackageWords): Set<string> {
+  const shape = `${w.owner} contents are not in the expected shape`;
+  if (!isObj(b) || b.format !== 2 || !isObj(b.tables) || !Array.isArray(b.migrations) || b.migrations.some((m) => typeof m !== "string")) fail(shape);
+  const backup = b as unknown as BackupPayload;
+  if (!isObj(backup.counts as unknown)) fail(shape);
+  for (const [name, rows] of Object.entries(backup.tables)) {
+    if (!Array.isArray(rows)) fail(`${w.owner} ${name} table is damaged`);
+    if (backup.counts[name] !== rows.length) fail(`${w.owner} ${name} table is incomplete`);
+  }
+  if (Object.keys(backup.counts).some((n) => !(n in backup.tables) && !(EXCLUDED_TABLES as readonly string[]).includes(n))) {
+    fail(`${w.it} is incomplete: a table listed in it is missing`);
+  }
+  // Exactly this build's migrations: an older schedule's data migrations would not run on rows imported here.
+  const want = SCHEDULE_MIGRATIONS.map((m) => m.name);
+  const known = new Set(want);
+  if (backup.migrations.some((m) => !known.has(m))) {
+    throw new BackupConflictError(`This ${w.kind} was made by a newer YoSched. Update this server first, then import it.`);
+  }
+  if (backup.migrations.length !== want.length || backup.migrations.some((m, i) => m !== want[i])) {
+    throw new BackupConflictError(`This ${w.kind} was made by an older YoSched. Update the other server first, then export ${w.again} again.`);
+  }
+  const users = backup.tables.users;
+  if (!Array.isArray(users)) fail(shape);
+  const named = new Set<string>();
+  for (const u of users) {
+    if (!isObj(u)) fail(`${w.owner} users are damaged`);
+    for (const c of CREDENTIAL_COLUMNS) if (u[c] !== undefined && u[c] !== null && u[c] !== "") fail(`${w.it} holds sign-in details, which a package never carries`);
+    if (u.loginId !== null && u.loginId !== undefined) {
+      if (typeof u.loginId !== "string") fail(`${w.owner} users are damaged`);
+      if (!ids.has(u.loginId as string)) fail(`A user in ${w.the} names a person it doesn't list`);
+      named.add(u.loginId as string);
+    }
+  }
+  return named;
+}
+
+/** Card #612 S5b: the people of a package matched to logins here, the one rule for a schedule and a company
+ *  import. With access, each person is matched to the login here whose email is EXACTLY theirs (as sign-in
+ *  finds it), if that login may be given access; without, only the importer's own email matches. */
+export async function mapPackageLogins(logins: PackageLogin[], withAccess: boolean, importerLoginId: string): Promise<{ target: Map<string, string>; notLinked: Map<string, NotLinked> }> {
+  const importerEmail = (await dirPrisma().login.findUnique({ where: { id: importerLoginId }, select: { email: true } }))?.email ?? null;
+  const target = new Map<string, string>(); // the package's login id → the login here
+  const notLinked = new Map<string, NotLinked>(); // the package's login id → why it isn't linked
+  for (const l of logins) {
+    if (withAccess) {
+      const here = l.email === null ? null : await findLoginByEmail(l.email);
+      if (!here) notLinked.set(l.id, { email: l.email, name: l.name, reason: "no login here" });
+      else if (!loginMayBeGranted(here)) notLinked.set(l.id, { email: l.email, name: l.name, reason: "not allowed here" });
+      else target.set(l.id, here.id);
+    } else if (l.email !== null && l.email === importerEmail) {
+      target.set(l.id, importerLoginId); // the importer keeps their own row (and its staff link)
+    } else {
+      notLinked.set(l.id, { email: l.email, name: l.name, reason: "not chosen" });
+    }
+  }
+  return { target, notLinked };
+}
+
+/** Card #612 S5b: fill a new schedule's schema (search_path = it, on the provisioning client) from a package's
+ *  data, in its own transaction: every table, the backup key cleared, every link rewritten to the login here
+ *  (`target`), and every row left unlinked made inactive. S5a's fill, shared with the company import. */
+export async function fillFromPackage(client: Client, backup: BackupPayload, target: Map<string, string>, hooks: { afterReplace?: () => Promise<void> } = {}): Promise<void> {
+  const db: Db = {
+    query: async <T,>(sql: string, ...p: unknown[]) => (await client.query(sql, p)).rows as T[],
+    exec: async (sql: string, ...p: unknown[]) => (await client.query(sql, p)).rowCount ?? 0,
+  };
+  await client.query("BEGIN");
+  try {
+    const catalog = await readCatalog(db);
+    validatePayload(backup, catalog, await appliedMigrations(db));
+    await replaceAll(db, catalog, backup, secrets, async () => {});
+    await hooks.afterReplace?.();
+    // The new schedule never backs up with the other server's key: its administrator sets its own.
+    await db.exec(`UPDATE "backup_settings" SET "autoEnabled" = false, "publicKey" = NULL, "keyId" = NULL, "keyCreatedAt" = NULL, "verifiedAt" = NULL,
+      "pendingPublicKey" = NULL, "pendingKeyId" = NULL, "pendingKeyCreatedAt" = NULL, "updatedAt" = now()`);
+    // The package's login ids are the other server's: every link is rewritten. In two steps, because
+    // users.loginId is unique and a new id may be another row's old one.
+    const linked = await db.query<{ id: string; loginId: string }>(`SELECT "id", "loginId" FROM "users" WHERE "loginId" IS NOT NULL`);
+    await db.exec(`UPDATE "users" SET "loginId" = NULL, "updatedAt" = now() WHERE "loginId" IS NOT NULL`);
+    for (const r of linked) {
+      const to = target.get(r.loginId);
+      if (to) await db.exec(`UPDATE "users" SET "loginId" = $1, "updatedAt" = now() WHERE "id" = $2`, to, r.id);
+    }
+    await db.exec(`UPDATE "users" SET "isActive" = false, "updatedAt" = now() WHERE "loginId" IS NULL AND "isActive"`);
+    await client.query("COMMIT");
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw e;
+  }
+}
+
+/** Card #612 S5b: inside the ready flip (search_path = the new schema), one access entry (a grant) per link
+ *  that stands, other than the importer's own. Links to logins deleted since the matching were already
+ *  cleared by the flip. */
+export async function recordGrants(client: Client, scheduleId: string, importerLoginId: string): Promise<void> {
+  const rows = (await client.query<{ loginId: string; groupName: string }>(
+    `SELECT u."loginId", g."name" AS "groupName" FROM "users" u JOIN "groups" g ON g."id" = u."groupId"
+      WHERE u."loginId" IS NOT NULL AND u."loginId" <> $1 ORDER BY u."loginId"`, [importerLoginId])).rows;
+  for (const r of rows) {
+    await client.query(`INSERT INTO yosched_dir."access_log" ("id", "actorLoginId", "scheduleId", "targetLoginId", "action", "groupName") VALUES ($1, $2, $3, $4, 'grant', $5)`,
+      [randomUUID(), importerLoginId, scheduleId, r.loginId, r.groupName]);
+  }
 }
 
 // --- Import ---
@@ -190,65 +276,16 @@ export async function importPackage(
 ): Promise<{ id: string; schemaName: string; notLinked: NotLinked[] }> {
   const pkg = validatePackage(await decodeBackup(o.bytes, o.passphrase));
 
-  const creatorEmail = (await dirPrisma().login.findUnique({ where: { id: o.creator.loginId }, select: { email: true } }))?.email ?? null;
-  const target = new Map<string, string>(); // the package's login id → the login here
-  const notLinked: NotLinked[] = [];
-  for (const l of pkg.logins) {
-    if (o.withAccess) {
-      const here = l.email === null ? null : await findLoginByEmail(l.email);
-      if (!here) notLinked.push({ email: l.email, name: l.name, reason: "no login here" });
-      else if (!loginMayBeGranted(here)) notLinked.push({ email: l.email, name: l.name, reason: "not allowed here" });
-      else target.set(l.id, here.id);
-    } else if (l.email !== null && l.email === creatorEmail) {
-      target.set(l.id, o.creator.loginId); // the creator keeps their own row (and its staff link)
-    } else {
-      notLinked.push({ email: l.email, name: l.name, reason: "not chosen" });
-    }
-  }
+  const { target, notLinked } = await mapPackageLogins(pkg.logins, o.withAccess, o.creator.loginId);
   await hooks.afterMapping?.();
 
   const made = await provisionSchedule({ companyId: o.companyId, name: o.name, slug: o.slug, creator: o.creator }, {
     keepGroups: true,
-    beforeFlip: async (client) => {
-      const db: Db = {
-        query: async <T,>(sql: string, ...p: unknown[]) => (await client.query(sql, p)).rows as T[],
-        exec: async (sql: string, ...p: unknown[]) => (await client.query(sql, p)).rowCount ?? 0,
-      };
-      await client.query("BEGIN");
-      try {
-        const catalog = await readCatalog(db);
-        validatePayload(pkg.backup, catalog, await appliedMigrations(db));
-        await replaceAll(db, catalog, pkg.backup, secrets, async () => {});
-        await hooks.afterReplace?.();
-        // The new schedule never backs up with the other server's key: its administrator sets its own.
-        await db.exec(`UPDATE "backup_settings" SET "autoEnabled" = false, "publicKey" = NULL, "keyId" = NULL, "keyCreatedAt" = NULL, "verifiedAt" = NULL,
-          "pendingPublicKey" = NULL, "pendingKeyId" = NULL, "pendingKeyCreatedAt" = NULL, "updatedAt" = now()`);
-        // The package's login ids are the other server's: every link is rewritten. In two steps, because
-        // users.loginId is unique and a new id may be another row's old one.
-        const linked = await db.query<{ id: string; loginId: string }>(`SELECT "id", "loginId" FROM "users" WHERE "loginId" IS NOT NULL`);
-        await db.exec(`UPDATE "users" SET "loginId" = NULL, "updatedAt" = now() WHERE "loginId" IS NOT NULL`);
-        for (const r of linked) {
-          const to = target.get(r.loginId);
-          if (to) await db.exec(`UPDATE "users" SET "loginId" = $1, "updatedAt" = now() WHERE "id" = $2`, to, r.id);
-        }
-        await db.exec(`UPDATE "users" SET "isActive" = false, "updatedAt" = now() WHERE "loginId" IS NULL AND "isActive"`);
-        await client.query("COMMIT");
-      } catch (e) {
-        await client.query("ROLLBACK").catch(() => {});
-        throw e;
-      }
-    },
+    beforeFlip: async (client) => fillFromPackage(client, pkg.backup, target, { afterReplace: hooks.afterReplace }),
     inFlip: async (client, scheduleId) => {
       await hooks.inFlip?.();
-      // Links to logins deleted since the matching were already cleared: only links that stand are recorded.
-      const rows = (await client.query<{ loginId: string; groupName: string }>(
-        `SELECT u."loginId", g."name" AS "groupName" FROM "users" u JOIN "groups" g ON g."id" = u."groupId"
-          WHERE u."loginId" IS NOT NULL AND u."loginId" <> $1 ORDER BY u."loginId"`, [o.creator.loginId])).rows;
-      for (const r of rows) {
-        await client.query(`INSERT INTO yosched_dir."access_log" ("id", "actorLoginId", "scheduleId", "targetLoginId", "action", "groupName") VALUES ($1, $2, $3, $4, 'grant', $5)`,
-          [randomUUID(), o.creator.loginId, scheduleId, r.loginId, r.groupName]);
-      }
+      await recordGrants(client, scheduleId, o.creator.loginId);
     },
   });
-  return { ...made, notLinked };
+  return { ...made, notLinked: [...notLinked.values()] };
 }
