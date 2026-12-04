@@ -60,6 +60,38 @@ describe("card #674: ensure-service-host.sh", () => {
     expect(readFileSync(file, "utf8")).toBe("HOSTNAME=localhost\nNODE_OPTIONS=\"--dns-result-order=ipv4first\"\n");
   });
 
+  // Card #676 (review warning on #674): read NODE_OPTIONS the way systemd does.
+  it("a single-quoted NODE_OPTIONS keeps its options (systemd strips either quote)", () => {
+    writeFileSync(file, "HOSTNAME=localhost\nNODE_OPTIONS='--max-old-space-size=2048'\n");
+    expect(run().status).toBe(0);
+    expect(readFileSync(file, "utf8")).toBe("HOSTNAME=localhost\nNODE_OPTIONS=\"--max-old-space-size=2048 --dns-result-order=ipv4first\"\n");
+  });
+
+  it("an unquoted NODE_OPTIONS with several options keeps them all", () => {
+    writeFileSync(file, "HOSTNAME=localhost\nNODE_OPTIONS=--a=1 --b\n");
+    expect(run().status).toBe(0);
+    expect(readFileSync(file, "utf8")).toBe("HOSTNAME=localhost\nNODE_OPTIONS=\"--a=1 --b --dns-result-order=ipv4first\"\n");
+  });
+
+  it("duplicate NODE_OPTIONS lines: the last one wins (as in systemd), kept once at its place", () => {
+    writeFileSync(file, "NODE_OPTIONS=\"--stale\"\nPORT=3000\nNODE_OPTIONS=\"--max-old-space-size=4096\"\nHOSTNAME=127.0.0.1\n");
+    expect(run().status).toBe(0);
+    expect(readFileSync(file, "utf8")).toBe("PORT=3000\nNODE_OPTIONS=\"--max-old-space-size=4096 --dns-result-order=ipv4first\"\nHOSTNAME=localhost\n");
+  });
+
+  it.each([
+    ["a double quote inside", "NODE_OPTIONS='--title=\"x\"'\n"],
+    ["a backslash", "NODE_OPTIONS=\"--require=a\\\\b\"\n"],
+    ["an unmatched quote", "NODE_OPTIONS=\"--max-old-space-size=2048\n"],
+  ])("a NODE_OPTIONS value with %s stops the deploy and leaves the file alone", (_, body) => {
+    writeFileSync(file, body);
+    const r = run();
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toContain("NODE_OPTIONS");
+    expect(readFileSync(file, "utf8")).toBe(body);
+    expect(readdirSync(dir)).toEqual([".env"]);
+  });
+
   it("a missing file stops the deploy instead of creating one", () => {
     const r = run(join(dir, "missing.env"));
     expect(r.status).not.toBe(0);

@@ -21,23 +21,28 @@ TMP="$(mktemp "${FILE}.XXXXXX")"
 trap 'rm -f -- "$TMP"' EXIT
 chmod --reference="$FILE" "$TMP"
 
+# NODE_OPTIONS is read as systemd reads it (card #676): the LAST assignment wins, and one pair of
+# single or double quotes around the value is stripped. The file is read twice: the first pass finds
+# that last line, the second writes it once, in its place, with IPv4-first added. A value this step
+# cannot rewrite safely (a quote or backslash inside, an unmatched quote) stops the deploy.
 awk -v ipv4="$IPV4" '
-  /^HOSTNAME=/ { if (!host) print "HOSTNAME=localhost"; host = 1; next }
-  /^NODE_OPTIONS=/ {
-    if (opts) next
-    opts = 1
-    v = substr($0, 14)
-    gsub(/^"|"$/, "", v)
+  NR == FNR { if ($0 ~ /^NODE_OPTIONS=/) { last = FNR; raw = substr($0, 14) } next }
+  FNR == 1 && last {
+    v = raw
+    q = substr(v, 1, 1)
+    if ((q == "\"" || q == "\047") && length(v) >= 2 && substr(v, length(v), 1) == q) v = substr(v, 2, length(v) - 2)
+    if (v ~ /["\047\\]/) { print "ABORT: NODE_OPTIONS in the service env file has a quote or backslash this step cannot rewrite; fix it by hand" > "/dev/stderr"; bad = 1; exit 3 }
     if (index(" " v " ", " " ipv4 " ") == 0) v = (v == "" ? ipv4 : v " " ipv4)
-    print "NODE_OPTIONS=\"" v "\""
-    next
   }
+  /^HOSTNAME=/ { if (!host) print "HOSTNAME=localhost"; host = 1; next }
+  /^NODE_OPTIONS=/ { if (FNR == last) print "NODE_OPTIONS=\"" v "\""; next }
   { print }
   END {
+    if (bad) exit 3
     if (!host) print "HOSTNAME=localhost"
-    if (!opts) print "NODE_OPTIONS=\"" ipv4 "\""
+    if (!last) print "NODE_OPTIONS=\"" ipv4 "\""
   }
-' "$FILE" > "$TMP"
+' "$FILE" "$FILE" > "$TMP"
 
 if cmp -s "$FILE" "$TMP"; then
   echo "    service host already set"
