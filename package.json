@@ -1,6 +1,6 @@
 {
   "name": "yosched",
-  "version": "0.672.0",
+  "version": "0.673.0",
   "private": true,
   "author": {
     "name": "YoLogiq.com",
@@ -8,15 +8,16 @@
   },
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "node scripts/gen-schedule-migrations.mjs && next build",
     "start": "next start",
     "lint": "eslint",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:fast": "tsc --noEmit && vitest run",
+    "test:fast": "node scripts/gen-schedule-migrations.mjs && tsc --noEmit && vitest run",
     "backfill:staff-logins": "tsx prisma/backfill-staff-logins.ts",
     "backfill:manual-permission": "tsx prisma/backfill-manual-permission.ts",
-    "deploy:schedules": "tsx prisma/deploy-schedules.ts"
+    "deploy:schedules": "tsx prisma/deploy-schedules.ts",
+    "gen:migrations": "node scripts/gen-schedule-migrations.mjs"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

@@ -7,9 +7,10 @@ import path from "node:path";
 // any schedule finishes first), writes the safety copy in the logins folder, and prunes old
 // safety copies there, never the one just made.
 const st = vi.hoisted(() => ({ held: [] as string[], replaced: 0, kind: "directory" }));
-vi.mock("@/lib/directory/schedules", () => ({
-  readySchedules: async () => [{ id: "sb", schemaName: "s_b", status: "ready" }, { id: "sa", schemaName: "public", status: "ready" }],
-}));
+vi.mock("@/lib/directory/schedules", () => {
+  const ready = async () => [{ id: "sb", schemaName: "s_b", status: "ready" }, { id: "sa", schemaName: "public", status: "ready" }];
+  return { readySchedules: ready, freshReadySchedules: ready };
+});
 vi.mock("@/lib/backup/format", async (orig) => ({ ...(await orig<object>()), decodeBackup: async () => ({ kind: st.kind }), encodeBackup: async () => Buffer.from("safety") }));
 vi.mock("@/lib/directory/client", () => ({
   dirPrisma: () => ({

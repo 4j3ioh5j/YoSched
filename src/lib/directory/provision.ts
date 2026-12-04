@@ -1,0 +1,226 @@
+// Card #612 S3b: building a new schedule's schema. The schema is made from THIS build's own migrations
+// (schedule-migrations.generated.ts), applied the way `prisma migrate deploy` applies them, so the deploy's
+// later `prisma migrate deploy ?schema=` runs find the history they expect.
+
+import { randomBytes, randomUUID } from "node:crypto";
+import pg, { type Client } from "pg";
+import { defaultGroups } from "@/lib/default-groups";
+import { assertSchemaName, poolConfigFor } from "./db-url";
+import { listSchedules } from "./schedules";
+import { SCHEDULE_MIGRATIONS, type ScheduleMigration } from "./schedule-migrations.generated";
+import { grantManualView, lockProvisioning, tryLockProvisioning, unlockProvisioning } from "./provision-lock";
+
+// The deploy tool runs before the build writes the generated migrations, so what it shares with
+// provisioning lives in provision-lock.ts, which never imports them.
+export { grantManualView, lockProvisioning, tryLockProvisioning, unlockProvisioning, PROVISION_LOCK_SQL } from "./provision-lock";
+
+/** Prisma's own migrations table, exactly as `prisma migrate deploy` creates it. */
+const PRISMA_MIGRATIONS_DDL = `CREATE TABLE IF NOT EXISTS "_prisma_migrations" (
+  "id" VARCHAR(36) PRIMARY KEY NOT NULL,
+  "checksum" VARCHAR(64) NOT NULL,
+  "finished_at" TIMESTAMPTZ,
+  "migration_name" VARCHAR(255) NOT NULL,
+  "logs" TEXT,
+  "rolled_back_at" TIMESTAMPTZ,
+  "started_at" TIMESTAMPTZ NOT NULL DEFAULT now(),
+  "applied_steps_count" INTEGER NOT NULL DEFAULT 0
+)`;
+
+/** This migration refuses shift factors whose code names no shift type. An empty schedule has no shift
+ *  types, so the three default shift factors an earlier migration seeded are removed just before it,
+ *  under the same condition it checks. Only here: the first schedule's history is untouched. */
+const SHIFT_FACTOR_CHECK = "20261106050000_equity_factors_shift_type_id";
+const DROP_ORPHAN_SHIFT_FACTORS = `DELETE FROM "equity_factors" ef WHERE ef."factorType" = 'shift'
+  AND NOT EXISTS (SELECT 1 FROM "shift_types" st WHERE st.code = ef."shiftCode")`;
+
+/** A new schedule's schema name: s_<id>, never the first schedule's or the directory's. */
+export function assertNewScheduleSchema(schema: string): string {
+  if (schema === "public" || schema === "yosched_dir" || !schema.startsWith("s_")) {
+    throw new Error(`Not a new schedule's schema: ${JSON.stringify(schema)}`);
+  }
+  return assertSchemaName(schema);
+}
+
+/** Apply every migration to `schema` (which must exist and be empty) on a client of its own. Each file is
+ *  sent as ONE simple query, as Prisma does: an implicit transaction, unless the file holds its own
+ *  BEGIN/COMMIT. The search_path names only the new schema, so unqualified names reach nothing else. */
+export async function applyScheduleMigrations(client: Client, schema: string, migrations: readonly ScheduleMigration[] = SCHEDULE_MIGRATIONS): Promise<void> {
+  assertNewScheduleSchema(schema);
+  await client.query(`SET search_path TO "${schema}"`);
+  await client.query(PRISMA_MIGRATIONS_DDL);
+  for (const m of migrations) {
+    if (m.name === SHIFT_FACTOR_CHECK) await client.query(DROP_ORPHAN_SHIFT_FACTORS);
+    const id = randomUUID();
+    await client.query(`INSERT INTO "_prisma_migrations" ("id", "checksum", "migration_name", "started_at", "applied_steps_count") VALUES ($1, $2, $3, now(), 0)`, [id, m.checksum, m.name]);
+    await client.query(m.sql);
+    await client.query(`UPDATE "_prisma_migrations" SET "finished_at" = now(), "applied_steps_count" = 1 WHERE "id" = $1`, [id]);
+  }
+}
+
+/** Remove what a failed or abandoned run left: its schema and its directory row. Never touches a schedule
+ *  that isn't still provisioning, nor a schema whose name isn't exactly s_<its id> (so never the first
+ *  schedule's, the directory's or another schedule's). Runs in its own transaction on `client`. Returns
+ *  true when it removed the run. */
+export async function dropFailedProvisioning(client: Client, scheduleId: string): Promise<boolean> {
+  await client.query("BEGIN");
+  try {
+    const row = (await client.query<{ schemaName: string; status: string }>(
+      `SELECT "schemaName", status FROM yosched_dir.schedules WHERE id = $1 FOR UPDATE`, [scheduleId])).rows[0];
+    if (!row || row.status !== "provisioning" || row.schemaName !== `s_${scheduleId}`) { await client.query("ROLLBACK"); return false; }
+    const schema = assertNewScheduleSchema(row.schemaName);
+    await client.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    await client.query(`DELETE FROM yosched_dir.schedules WHERE id = $1`, [scheduleId]);
+    await client.query("COMMIT");
+    return true;
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw e;
+  }
+}
+
+/** At startup: when no run holds the provisioning lock, every provisioning row is abandoned (its process
+ *  died); remove each one. When a run is alive, do nothing. Returns the number removed. */
+export async function cleanupAbandonedProvisioning(client: Client): Promise<number> {
+  if (!(await tryLockProvisioning(client))) return 0;
+  try {
+    const ids = (await client.query<{ id: string }>(`SELECT id FROM yosched_dir.schedules WHERE status = 'provisioning' ORDER BY id`)).rows;
+    let n = 0;
+    for (const { id } of ids) if (await dropFailedProvisioning(client, id)) n++;
+    return n;
+  } finally {
+    await unlockProvisioning(client);
+  }
+}
+
+// --- Making a new schedule (card #612 S3b) ---
+
+/** The company already has a schedule at this address. */
+export class SlugTakenError extends Error {
+  constructor() { super("This company already has a schedule at that address."); this.name = "SlugTakenError"; }
+}
+
+/** A cuid-shaped id (lowercase letters and digits), so the schema name s_<id> passes SCHEMA_NAME_RE. */
+function newScheduleId(): string {
+  const abc = "abcdefghijklmnopqrstuvwxyz0123456789";
+  return "c" + [...randomBytes(24)].map((b) => abc[b % abc.length]).join("");
+}
+
+/** The whole run may take at most this long; then its connection is ended and the run cleaned up. */
+export const PROVISION_TIMEOUT_MS = 5 * 60_000;
+
+/** A connection of its own, outside every Prisma pool (the connection string without our search_path). */
+async function provisioningClient(): Promise<Client> {
+  const c = new pg.Client({ connectionString: poolConfigFor("yosched_dir").connectionString });
+  await c.connect();
+  return c;
+}
+
+export type ProvisionHooks = {
+  /** Runs on the provisioning connection (search_path = the new schema) after the migrations, before the
+   *  flip: Copy fills the schema here. Tests inject failures and pauses here too. */
+  beforeFlip?: (client: Client, schema: string) => Promise<void>;
+  /** Copy keeps the source's groups as copied; a new, empty schedule gets today's defaults. */
+  keepGroups?: boolean;
+};
+
+/** Make a schedule: its directory row (provisioning), its schema from this build's migrations, then the
+ *  ready flip. One run at a time (the provisioning lock, held for the whole run). Any failure removes
+ *  the row and the schema (guarded) and is logged, then thrown to the caller. */
+export async function provisionSchedule(
+  o: { companyId: string; name: string; slug: string; creator: { loginId: string; name: string } },
+  hooks: ProvisionHooks = {},
+): Promise<{ id: string; schemaName: string }> {
+  const client = await provisioningClient();
+  const timer = setTimeout(() => { void client.end().catch(() => {}); }, PROVISION_TIMEOUT_MS);
+  const id = newScheduleId();
+  const schema = assertNewScheduleSchema(`s_${id}`);
+  let rowMade = false;
+  try {
+    await lockProvisioning(client, "60s");
+    await client.query(`SET lock_timeout = '15s'; SET statement_timeout = '120s'`);
+    try {
+      await client.query(`INSERT INTO yosched_dir.schedules ("id", "companyId", "slug", "name", "schemaName", "status", "updatedAt") VALUES ($1, $2, $3, $4, $5, 'provisioning', now())`,
+        [id, o.companyId, o.slug, o.name, schema]);
+    } catch (e) {
+      if ((e as { code?: string }).code === "23505") throw new SlugTakenError();
+      throw e;
+    }
+    rowMade = true;
+    await client.query(`CREATE SCHEMA "${schema}"`);
+    await applyScheduleMigrations(client, schema);
+    await grantManualView({
+      query: async <T,>(sql: string, ...p: unknown[]) => (await client.query(sql, p)).rows as T[],
+      exec: async (sql: string, ...p: unknown[]) => (await client.query(sql, p)).rowCount ?? 0,
+    });
+    if (hooks.beforeFlip) await hooks.beforeFlip(client, schema);
+    await readyFlip(client, id, schema, { creator: o.creator, defaultGroups: !hooks.keepGroups });
+    return { id, schemaName: schema };
+  } catch (e) {
+    console.error(`[schedules] making schedule ${id} ("${o.slug}") failed: ${e instanceof Error ? e.message : String(e)}`);
+    if (rowMade) {
+      const fresh = await provisioningClient();
+      try { await dropFailedProvisioning(fresh, id); } catch (c) {
+        console.error(`[schedules] cleanup of ${id} failed (the startup cleanup retries): ${c instanceof Error ? c.message : String(c)}`);
+      } finally { await fresh.end().catch(() => {}); }
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    await unlockProvisioning(client).catch(() => {});
+    await client.end().catch(() => {});
+    await listSchedules({ fresh: true }).catch(() => {}); // this process's cache learns the new status now
+  }
+}
+
+/** The ready flip, one transaction. The schedules table lock comes FIRST (ROW EXCLUSIVE conflicts with
+ *  the SHARE lock every directory write takes first), then the row, then the logins the new schedule's
+ *  users name (KEY SHARE: none can be deleted until commit). Links to a login that no longer exists are
+ *  cleared. Then the default groups, the creator's access and status = ready. */
+async function readyFlip(client: Client, id: string, schema: string, o: { creator: { loginId: string; name: string }; defaultGroups: boolean }): Promise<void> {
+  await client.query("BEGIN");
+  try {
+    await client.query(`LOCK TABLE yosched_dir."schedules" IN ROW EXCLUSIVE MODE`);
+    const row = (await client.query<{ status: string }>(`SELECT "status" FROM yosched_dir."schedules" WHERE "id" = $1 FOR UPDATE`, [id])).rows[0];
+    if (row?.status !== "provisioning") throw new Error(`schedule ${id} is no longer being made`);
+    await client.query(`SET LOCAL search_path TO "${schema}"`);
+    if (o.defaultGroups) {
+      for (const g of defaultGroups()) {
+        await client.query(`INSERT INTO "groups" ("id", "name", "permissions", "level", "isSystem", "permissionsLocked", "updatedAt") VALUES ($1, $2, $3, $4, $5, $6, now())
+          ON CONFLICT ("name") DO UPDATE SET "permissions" = EXCLUDED."permissions", "level" = EXCLUDED."level", "isSystem" = EXCLUDED."isSystem",
+            "permissionsLocked" = EXCLUDED."permissionsLocked", "updatedAt" = now()`,
+          [newScheduleId(), g.name, g.permissions, g.level, g.isSystem, g.permissionsLocked]);
+      }
+    }
+    const admin = (await client.query<{ id: string }>(`SELECT "id" FROM "groups" WHERE "name" = 'Admin'`)).rows[0];
+    if (!admin) throw new Error("the new schedule has no Admin group");
+    const mine = await client.query(`UPDATE "users" SET "groupId" = $1, "isActive" = true, "updatedAt" = now() WHERE "loginId" = $2`, [admin.id, o.creator.loginId]);
+    if (!mine.rowCount) {
+      await client.query(`INSERT INTO "users" ("id", "name", "groupId", "loginId", "isActive", "updatedAt") VALUES ($1, $2, $3, $4, true, now())`,
+        [newScheduleId(), o.creator.name, admin.id, o.creator.loginId]);
+    }
+    const live = (await client.query<{ id: string }>(`SELECT "id" FROM yosched_dir."logins" WHERE "id" IN (SELECT "loginId" FROM "users" WHERE "loginId" IS NOT NULL) ORDER BY "id" FOR KEY SHARE`)).rows.map((r) => r.id);
+    await client.query(`UPDATE "users" SET "loginId" = NULL, "isActive" = false, "updatedAt" = now() WHERE "loginId" IS NOT NULL AND NOT ("loginId" = ANY($1::text[]))`, [live]);
+    await client.query(`UPDATE yosched_dir."schedules" SET "status" = 'ready', "updatedAt" = now() WHERE "id" = $1`, [id]);
+    await client.query("COMMIT");
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw e;
+  }
+}
+
+/** At server start (instrumentation): remove the runs a dead process left. Never throws: a failure is
+ *  logged and the next start tries again. */
+export async function cleanupAbandonedOnStartup(): Promise<number> {
+  let client: Client | null = null;
+  try {
+    client = await provisioningClient();
+    const n = await cleanupAbandonedProvisioning(client);
+    if (n) console.log(`[schedules] removed ${n} schedule(s) left half-made by a stopped server`);
+    return n;
+  } catch (e) {
+    console.error(`[schedules] startup cleanup failed (retried at the next start): ${e instanceof Error ? e.message : String(e)}`);
+    return 0;
+  } finally {
+    await client?.end().catch(() => {});
+  }
+}

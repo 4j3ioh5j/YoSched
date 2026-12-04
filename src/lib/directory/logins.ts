@@ -159,8 +159,17 @@ export async function adminUpdateLogin(
   await dirWrite({ actor, requireServerAdmin: true, logins: [loginId] }, change);
 }
 
-export async function deleteLogin(actor: ActorClaims, loginId: string): Promise<void> {
-  await guardedServerAdminChange(actor, loginId, async (tx) => { await tx.login.delete({ where: { id: loginId } }); });
+/** Delete a login that reaches no schedule. Card #612 S3b: "no access" is decided INSIDE the directory
+ *  write, after its SHARE lock on the schedules table, from a fresh read; so a copy made ready after the
+ *  caller's own check keeps the login (and the copied access). Returns whether it was deleted. */
+export async function deleteLogin(actor: ActorClaims, loginId: string): Promise<boolean> {
+  let deleted = false;
+  await guardedServerAdminChange(actor, loginId, async (tx) => {
+    if ((await reachIn(tx, loginId)).length > 0) return;
+    await tx.login.delete({ where: { id: loginId } });
+    deleted = true;
+  });
+  return deleted;
 }
 
 /** Grant or revoke server administration. The last one can't be revoked: checked and changed in
@@ -260,16 +269,21 @@ export async function countActiveLoginsWithoutTotp(): Promise<number> {
 
 /** Card #612 S3a: the ready schedules this login may open (an ACTIVE users row in each), as the
  *  directory lists them (a fresh read). Sorted by company, then schedule name. */
-export async function schedulesForLogin(loginId: string): Promise<ScheduleRow[]> {
+/** Card #612 S3b: each schedule this login may open, and whether its group there may back it up (what
+ *  Copy schedule asks of a server administrator). */
+export async function schedulesForLogin(loginId: string): Promise<(ScheduleRow & { canBackUp: boolean })[]> {
   const ready = (await listSchedules({ fresh: true })).filter((r) => r.status === "ready");
   const exist = new Set((await dirPrisma().$queryRawUnsafe<{ schemaName: string }[]>(
     `SELECT "schemaName" FROM yosched_dir."schedules" WHERE "status" = 'ready' AND to_regclass(format('%I."users"', "schemaName")) IS NOT NULL`)).map((r) => r.schemaName));
   const candidates = ready.filter((r) => exist.has(r.schemaName) && r.schemaName !== "yosched_dir");
   if (!candidates.length) return [];
-  const parts = candidates.map((r, i) => `SELECT ${i}::int AS i FROM "${assertSchemaName(r.schemaName)}"."users" WHERE "loginId" = $1 AND "isActive"`);
-  const rows = await dirPrisma().$queryRawUnsafe<{ i: number }[]>(parts.join(" UNION ALL "), loginId);
-  const hit = new Set(rows.map((r) => r.i));
-  return candidates.filter((_, i) => hit.has(i))
+  const parts = candidates.map((r, i) => {
+    const s = assertSchemaName(r.schemaName);
+    return `SELECT ${i}::int AS i, ('data:backup' = ANY(g."permissions")) AS b FROM "${s}"."users" u JOIN "${s}"."groups" g ON g."id" = u."groupId" WHERE u."loginId" = $1 AND u."isActive"`;
+  });
+  const rows = await dirPrisma().$queryRawUnsafe<{ i: number; b: boolean }[]>(parts.join(" UNION ALL "), loginId);
+  const hit = new Map(rows.map((r) => [r.i, r.b === true]));
+  return candidates.map((r, i) => ({ ...r, canBackUp: hit.get(i) ?? false })).filter((_, i) => hit.has(i))
     .sort((a, b) => a.companySlug.localeCompare(b.companySlug) || a.name.localeCompare(b.name) || a.slug.localeCompare(b.slug));
 }
 
@@ -293,13 +307,18 @@ async function activeUsersUnion(where: string): Promise<string | null> {
  *  this login. One UNION ALL over those schedules' users tables, read through the directory
  *  connection by schema-qualified name (names checked against the schedule schema pattern). */
 export async function loginReach(loginId: string): Promise<string[]> {
-  const schedules = await dirPrisma().schedule.findMany({ where: { status: { in: ["ready", "archived"] } }, select: { id: true, schemaName: true } });
+  return reachIn(dirPrisma(), loginId);
+}
+
+/** loginReach on a given client: the directory itself, or a directory write's transaction. */
+async function reachIn(db: Pick<DirTx, "schedule" | "$queryRawUnsafe">, loginId: string): Promise<string[]> {
+  const schedules = await db.schedule.findMany({ where: { status: { in: ["ready", "archived"] } }, select: { id: true, schemaName: true } });
   const parts = schedules.map((s) => {
     const schema = assertSchemaName(s.schemaName);
     if (schema === "yosched_dir") throw new Error("the directory is not a schedule");
     return `SELECT '${s.id.replace(/[^a-z0-9]/gi, "")}'::text AS id FROM "${schema}"."users" WHERE "loginId" = $1`;
   });
   if (!parts.length) return [];
-  const rows = await dirPrisma().$queryRawUnsafe<{ id: string }[]>(parts.join(" UNION ALL "), loginId);
+  const rows = await db.$queryRawUnsafe<{ id: string }[]>(parts.join(" UNION ALL "), loginId);
   return [...new Set(rows.map((r) => r.id))];
 }

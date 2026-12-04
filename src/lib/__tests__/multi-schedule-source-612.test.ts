@@ -23,6 +23,9 @@ describe("card #612 source rules", () => {
       .filter((f) => !f.endsWith(path.join("lib", "advisory-lock.ts")))
       // Card #612 S3a: the server-admins lock spans every schedule (the key assert_usable_server_admin takes).
       .filter((f) => !f.endsWith(path.join("lib", "directory", "dir-write.ts")))
+      // Card #612 S3b: the provisioning lock is server-wide too (one schedule made at a time, and the
+      // deploy's pass waits for it); its lock and unlock live only in this file.
+      .filter((f) => !f.endsWith(path.join("lib", "directory", "provision-lock.ts")))
       .filter((f) => /pg_(try_)?advisory/.test(readFileSync(f, "utf8")))
       .map((f) => path.relative(SRC, f));
     expect(offenders).toEqual([]);

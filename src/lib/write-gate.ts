@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { NoScheduleError, ScheduleUnavailableError, currentScheduleRef, resolveSchedule, runInSchedule } from "@/lib/schedule-context";
-import { readySchedules } from "@/lib/directory/schedules";
+import { freshReadySchedules } from "@/lib/directory/schedules";
 import { SessionEndedError, NotServerAdminError } from "@/lib/directory/dir-write";
 
 // Card #314: the write fence. YoSched runs as ONE Node process, so a readers–writer gate in
@@ -153,7 +153,7 @@ const directoryGate = (): Gate => gateFor(DIRECTORY_GATE);
 export async function withRestoreFence<T>(fn: () => Promise<T>): Promise<T> {
   return directoryGate().exclusive(async () => {
     // Read under the directory gate: the list a restore fences is the list when it starts.
-    const ids = (await readySchedules()).map((s) => s.id).sort();
+    const ids = (await freshReadySchedules()).map((s) => s.id).sort();
     const holdAll = (i: number): Promise<T> => (i === ids.length ? fn() : gateFor(ids[i]).exclusive(() => holdAll(i + 1)));
     return holdAll(0);
   });

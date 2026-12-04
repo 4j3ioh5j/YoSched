@@ -11,7 +11,8 @@ function files(dir: string, out: string[] = []): string[] {
   for (const name of readdirSync(dir)) {
     const p = join(dir, name);
     if (statSync(p).isDirectory()) { if (name !== "__tests__" && name !== "generated") files(p, out); }
-    else if (/\.(ts|tsx)$/.test(name) && !/\.test\.tsx?$/.test(name)) out.push(p);
+    // Card #612 S3b: *.generated.ts holds copies of past migrations, byte for byte (their checksums must match).
+    else if (/\.(ts|tsx)$/.test(name) && !/\.test\.tsx?$/.test(name) && !name.endsWith(".generated.ts")) out.push(p);
   }
   return out;
 }

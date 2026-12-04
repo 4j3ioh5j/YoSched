@@ -25,6 +25,10 @@ function freePort(): Promise<number> {
 
 export type TestPg = {
   admin: Client;
+  /** The private server's connection string (no schema parameter). */
+  url: string;
+  /** A new, unconnected client on the private server. */
+  newClient(): Client;
   /** Run SQL with search_path set to one schema. */
   inSchema(schema: string, sql: string, params?: unknown[]): Promise<import("pg").QueryResult>;
   stop(): Promise<void>;
@@ -64,8 +68,11 @@ export async function startTestPg(schemas: string[], migrated: string[] = schema
   }
   await admin.query(`SET search_path = public`);
 
+  const url = `postgresql://t612:t612@127.0.0.1:${port}/ys`;
   return {
     admin,
+    url,
+    newClient: () => pg.getPgClient("ys"),
     async inSchema(schema, sql, params = []) {
       await admin.query(`SET search_path = ${schema}`);
       try { return await admin.query(sql, params); } finally { await admin.query(`SET search_path = public`); }

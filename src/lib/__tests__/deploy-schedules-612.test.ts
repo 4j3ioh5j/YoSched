@@ -26,12 +26,20 @@ describe("card #612 S3a: deploy checks the schedules", () => {
     expect(otherSchemas(["public"])).toEqual([]);
     expect(otherSchemas(["public", "s_b"])).toEqual(["s_b"]);
   });
-  it("a second ready schedule refuses the deploy; a provisioning one doesn't count", async () => {
+  it("card #612 S3b: several ready schedules deploy, the first schedule first; a provisioning one doesn't count", async () => {
     await q(`INSERT INTO yosched_dir.schedules (id, "companyId", slug, name, "schemaName", status, "updatedAt") VALUES ($1, 'cmain0000000000000000000', 'b', 'B', 's_b', 'provisioning', now())`, [SB]);
     expect(await readySchemasForDeploy(db())).toEqual(["public"]);
     await q(`UPDATE yosched_dir.schedules SET status = 'ready' WHERE id = $1`, [SB]);
+    expect(await readySchemasForDeploy(db())).toEqual(["public", "s_b"]);
+    expect(otherSchemas(await readySchemasForDeploy(db()))).toEqual(["s_b"]);
+    await q(`DELETE FROM yosched_dir.schedules WHERE id = $1`, [SB]);
+  });
+  it("card #612 S3b: a deploy without the first schedule ready refuses", async () => {
+    await q(`UPDATE yosched_dir.schedules SET status = 'archived' WHERE "schemaName" = 'public'`);
+    await q(`INSERT INTO yosched_dir.schedules (id, "companyId", slug, name, "schemaName", status, "updatedAt") VALUES ($1, 'cmain0000000000000000000', 'b', 'B', 's_b', 'ready', now())`, [SB]);
     await expect(readySchemasForDeploy(db())).rejects.toBeInstanceOf(DeployRefusedError);
     await q(`DELETE FROM yosched_dir.schedules WHERE id = $1`, [SB]);
+    await q(`UPDATE yosched_dir.schedules SET status = 'ready' WHERE "schemaName" = 'public'`);
   });
   it("no ready schedule refuses the deploy", async () => {
     await q(`UPDATE yosched_dir.schedules SET status = 'archived'`);
@@ -86,5 +94,44 @@ describe("card #612 S3a: deploy.sh order", () => {
   });
   it("the package script exists", () => {
     expect(JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8")).scripts["deploy:schedules"]).toBe("tsx prisma/deploy-schedules.ts");
+  });
+});
+
+describe("card #612 S3b: the deploy's pass over the other schedules", () => {
+  it("waits for a schedule being made (the provisioning lock), then migrates and grants the manual to each other ready schedule", async () => {
+    const { migrateOthersForDeploy } = await import("@/lib/deploy/schedules-deploy");
+    const { PROVISION_LOCK_SQL } = await import("@/lib/directory/provision");
+    await q(`INSERT INTO yosched_dir.schedules (id, "companyId", slug, name, "schemaName", status, "updatedAt") VALUES ($1, 'cmain0000000000000000000', 'b', 'B', 's_b', 'ready', now())`, [SB]);
+    await q(`INSERT INTO s_b.groups (id, name, permissions, "updatedAt") VALUES ('g1', 'Admin', '{}', now()), ('g2', 'Staff', '{}', now())`);
+    const holder = pg.newClient();
+    await holder.connect();
+    const c = pg.newClient();
+    await c.connect();
+    const migrated: string[] = [];
+    try {
+      await holder.query(`SELECT pg_advisory_lock(${PROVISION_LOCK_SQL})`);
+      await expect(migrateOthersForDeploy(c, (s) => { migrated.push(s); }, "300ms")).rejects.toThrow(/lock timeout/i);
+      expect(migrated).toEqual([]);
+      await holder.query(`SELECT pg_advisory_unlock(${PROVISION_LOCK_SQL})`);
+      await migrateOthersForDeploy(c, (s) => { migrated.push(s); }, "300ms");
+      expect(migrated).toEqual(["s_b"]);
+      expect((await q(`SELECT name, permissions FROM s_b.groups ORDER BY name`)).rows).toEqual([
+        { name: "Admin", permissions: ["manual:view"] }, { name: "Staff", permissions: [] }]);
+      expect((await holder.query(`SELECT pg_try_advisory_lock(${PROVISION_LOCK_SQL}) ok`)).rows[0].ok).toBe(true); // released
+    } finally {
+      await holder.end(); await c.end();
+      await q(`DELETE FROM yosched_dir.schedules WHERE id = $1`, [SB]);
+      await q(`DELETE FROM s_b.groups`);
+    }
+  });
+});
+
+describe("card #612 S3b: deploy.sh runs the pass again after the restart, and fails without it", () => {
+  it("has a second migrate-others after the restart that aborts the deploy when it fails", () => {
+    const sh = readFileSync(path.join(ROOT, "deploy.sh"), "utf8");
+    const restart = sh.search(/systemctl[^\n]*restart/);
+    expect(restart).toBeGreaterThan(0);
+    const after = sh.slice(restart);
+    expect(after).toMatch(/pnpm run deploy:schedules migrate-others \|\| \{[^}]*deploy incomplete[^}]*exit 1; \}/);
   });
 });

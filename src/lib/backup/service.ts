@@ -8,7 +8,7 @@ import { inResolvedSchedule, resolveSchedule, runInScheduleId, type ScheduleRef 
 import { decodeBackup, encodeBackup, BackupFileError, MAX_FILE_BYTES } from "./format";
 import { planSafetyPrune } from "./auto";
 import { cleanPartials, listBackupFolder, removeFiles, writeAtomic } from "./files";
-import { readySchedules } from "@/lib/directory/schedules";
+import { freshReadySchedules } from "@/lib/directory/schedules";
 import { validatePayload, type BackupPayload } from "./tables";
 import { rotateEpoch } from "@/lib/auth-epoch";
 import { linkedLogins, reconcileLogins } from "./logins-restore";
@@ -257,7 +257,7 @@ export async function restoreDirectory(bytes: Buffer, passphrase: string, keyFil
     }
   };
   // Card #612 S3a: the restore fence holds the directory gate and every ready schedule's gate.
-  const result = await withRestoreFence(async () => run((await readySchedules()).map((s) => s.id).sort()));
+  const result = await withRestoreFence(async () => run((await freshReadySchedules()).map((s) => s.id).sort()));
   // The logins folder keeps as many safety copies as the first schedule's settings say.
   const keep = await dirPrisma().$queryRawUnsafe<{ k: number }[]>(`SELECT "keepSafety" AS k FROM public."backup_settings" WHERE "id" = 'default'`)
     .then((r) => r[0]?.k ?? 10, () => 10);

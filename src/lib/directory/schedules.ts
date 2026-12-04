@@ -32,7 +32,7 @@ async function loadFromDirectory(): Promise<ScheduleRow[]> {
 export async function listSchedules(opts: { fresh?: boolean } = {}): Promise<ScheduleRow[]> {
   const st = state();
   if (!opts.fresh && st.rows && Date.now() - st.at < SCHEDULE_LIST_TTL_MS) return st.rows;
-  if (st.inflight) return st.inflight;
+  if (!opts.fresh && st.inflight) return st.inflight; // a fresh read never joins a load that began before it
   const load = st.loader ?? loadFromDirectory;
   const p = load().then(
     (rows) => { st.rows = rows; st.at = Date.now(); return rows; },
@@ -43,6 +43,12 @@ export async function listSchedules(opts: { fresh?: boolean } = {}): Promise<Sch
 
 export async function readySchedules(): Promise<ScheduleRow[]> {
   return (await listSchedules()).filter((s) => s.status === "ready");
+}
+
+/** Card #612 S3b: the ready schedules read from the directory NOW (no cache, no earlier load joined),
+ *  for every caller that decides what a restore or a write reaches. */
+export async function freshReadySchedules(): Promise<ScheduleRow[]> {
+  return (await listSchedules({ fresh: true })).filter((s) => s.status === "ready");
 }
 
 /** One schedule by id; a miss rereads the directory once (a schedule made a moment ago). */

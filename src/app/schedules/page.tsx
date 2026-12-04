@@ -4,6 +4,8 @@ import { schedulesForLogin } from "@/lib/directory/logins";
 import { safeGoTarget } from "@/lib/address";
 import { BASE_PATH } from "@/lib/base-path";
 import { NavHeader } from "../nav-header";
+import { dirPrisma } from "@/lib/directory/client";
+import { ScheduleAdmin } from "./schedule-admin";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +19,8 @@ export default async function Schedules({ searchParams }: { searchParams: Promis
   const mine = await schedulesForLogin(r.loginId);
   if (!mine.length) redirect("/go");
   const several = new Set(mine.map((s) => s.companySlug)).size > 1;
+  // Card #612 S3b: server administrators make and copy schedules here (Copy: those they can back up).
+  const companies = r.isServerAdmin ? await dirPrisma().company.findMany({ where: { status: "active" }, select: { id: true, name: true }, orderBy: { name: "asc" } }) : [];
   return (
     <>
       <NavHeader />
@@ -32,6 +36,7 @@ export default async function Schedules({ searchParams }: { searchParams: Promis
             </li>
           ))}
         </ul>
+        {r.isServerAdmin && <ScheduleAdmin companies={companies} copyable={mine.filter((s) => s.canBackUp).map((s) => ({ id: s.id, name: s.name }))} />}
       </main>
     </>
   );

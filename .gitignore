@@ -45,4 +45,5 @@ next-env.d.ts
 
 # Scratch/temp working files (per project convention)
 _scratch/
-
+# Card #612 S3b: generated from prisma/migrations at build and test time (scripts/gen-schedule-migrations.mjs)
+/src/lib/directory/schedule-migrations.generated.ts

@@ -1,6 +1,5 @@
 import { dirPrisma } from "./client";
-import { assertSchemaName } from "./db-url";
-import { readySchedules } from "./schedules";
+import { assertSchemaName, SCHEMA_NAME_RE } from "./db-url";
 
 // Card #612 S3a (PLAN r5, R1″): every write to yosched_dir.logins and server_settings runs in
 // dirWrite, which takes its locks in ONE order, the order every other writer already uses:
@@ -86,11 +85,20 @@ export type DirTx = Parameters<Parameters<ReturnType<typeof dirPrisma>["$transac
 type LockedLogin = { id: string; sessionVersion: number; isServerAdmin: boolean };
 export type DirWriteContext = { logins: Map<string, LockedLogin>; epoch: string | null };
 
-/** The ready schedules and which DIR_TOUCHED tables each one has (a table not migrated yet is skipped). */
+/** Card #612 S3b: the FIRST statement of every directory write. It conflicts with the ROW EXCLUSIVE lock
+ *  the ready flip takes first, so a write and a flip never interleave: the write either sees the new
+ *  schedule ready or commits before the flip starts. */
+export const SCHEDULES_SHARE_LOCK_SQL = `LOCK TABLE yosched_dir."schedules" IN SHARE MODE`;
+
+/** The ready schedules, read FRESH under the SHARE lock (never the cache), and which DIR_TOUCHED tables
+ *  each one has (a table not migrated yet is skipped). */
 async function planSchedules(tx: DirTx): Promise<PlanSchedule[]> {
-  const ready = await readySchedules();
+  await tx.$executeRawUnsafe(SCHEDULES_SHARE_LOCK_SQL);
+  const ready = await tx.$queryRawUnsafe<{ id: string; schemaName: string }[]>(
+    `SELECT "id", "schemaName" FROM yosched_dir."schedules" WHERE "status" = 'ready' ORDER BY "id"`);
   const out: PlanSchedule[] = [];
   for (const s of ready) {
+    if (!SCHEMA_NAME_RE.test(s.schemaName) || s.schemaName === "yosched_dir") continue; // never reaches SQL
     const schema = assertSchemaName(s.schemaName);
     const rows = await tx.$queryRawUnsafe<{ t: string }[]>(
       `SELECT t FROM unnest($1::text[]) AS t WHERE to_regclass(format('%I.%I', $2::text, t)) IS NOT NULL`, [...DIR_TOUCHED_TABLES], schema);

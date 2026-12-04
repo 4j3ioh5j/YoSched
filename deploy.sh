@@ -49,8 +49,8 @@ npx prisma generate --config prisma.dir.config.ts
 echo "--- prisma migrate (directory)"
 npx prisma migrate deploy --config prisma.dir.config.ts
 
-# Card #612 S3a: this release serves exactly one ready schedule (creating more comes later).
-# Anything else stops here, before the build and long before the restart.
+# Card #612 S3b: any number of ready schedules; the first one must be among them, and every
+# schema name must be valid. Anything else stops here, before the build and long before the restart.
 echo "--- check schedules"
 pnpm run deploy:schedules check
 
@@ -89,6 +89,13 @@ pnpm run deploy:schedules reconcile-security
 echo "--- restart service"
 sudo -n systemctl restart yosched-app
 sleep 3
+
+# Card #612 S3b: the old build may have made a schedule from its own (older) migrations after the pass
+# above. The old process is gone now; this pass waits for any schedule still being made (the
+# provisioning lock), then brings every other ready schedule to this build. Until it ends, such a
+# schedule answers "being updated" (the schema-version guard), never a wrong-shape query.
+echo "--- migrate schedules made during the deploy"
+pnpm run deploy:schedules migrate-others || { echo "==> ABORT: deploy incomplete: a schedule made during the deploy is not migrated yet; run the deploy again"; exit 1; }
 
 echo "--- verify"
 # App is served under the /yosched basePath now, so the origin login page lives at

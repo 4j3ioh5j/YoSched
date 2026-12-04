@@ -1,13 +1,13 @@
 // Card #612 S3a (B11): deploy steps over the directory. Usage (deploy.sh):
-//   tsx prisma/deploy-schedules.ts check              refuse unless exactly one ready schedule
-//   tsx prisma/deploy-schedules.ts migrate-others     prisma migrate deploy for each ready schedule
-//                                                     other than public (none in this release)
+//   tsx prisma/deploy-schedules.ts check              refuse unless the first schedule is ready (S3b: any number)
+//   tsx prisma/deploy-schedules.ts migrate-others     under the provisioning lock: prisma migrate deploy and
+//                                                     the manual grant for each ready schedule other than public
 //   tsx prisma/deploy-schedules.ts reconcile-security server security settings (see the module)
 // The database address comes from .env and is never printed.
 import "dotenv/config";
 import { execFileSync } from "node:child_process";
 import pg from "pg";
-import { readySchemasForDeploy, otherSchemas, reconcileSecurityForDeploy, DeployRefusedError } from "../src/lib/deploy/schedules-deploy";
+import { readySchemasForDeploy, migrateOthersForDeploy, reconcileSecurityForDeploy, DeployRefusedError } from "../src/lib/deploy/schedules-deploy";
 import type { Db } from "../src/lib/backup/engine";
 
 async function main() {
@@ -25,12 +25,13 @@ async function main() {
       const s = await readySchemasForDeploy(db);
       console.log(`    ready schedules: ${s.length} (${s.join(", ")})`);
     } else if (cmd === "migrate-others") {
-      for (const schema of otherSchemas(await readySchemasForDeploy(db))) {
+      const done = await migrateOthersForDeploy(client, (schema) => {
         const u = new URL(url);
         u.searchParams.set("schema", schema);
         console.log(`--- prisma migrate (schedule schema ${schema})`);
         execFileSync("npx", ["prisma", "migrate", "deploy"], { stdio: "inherit", env: { ...process.env, DATABASE_URL: u.toString() } });
-      }
+      });
+      console.log(`    other ready schedules migrated: ${done.length}`);
     } else if (cmd === "reconcile-security") {
       await client.query("BEGIN");
       await reconcileSecurityForDeploy(db);
