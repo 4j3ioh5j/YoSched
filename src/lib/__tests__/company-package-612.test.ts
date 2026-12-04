@@ -380,6 +380,16 @@ describe("card #612 S5b: importing a company package", () => {
     try { expect(await tryLockProvisioning(c)).toBe(true); await unlockProvisioning(c); } finally { await c.end(); }
   }, 120_000);
 
+  it("the company row is saved but its reply is lost: the cleanup still removes it, and a retry can use the address (card #673)", async () => {
+    const bytes = await companyBytes();
+    const before = await footprint();
+    await expect(impC(bytes, { slug: "lost-reply" }, { afterCompanyInsert: async () => { throw new Error("injected: reply lost"); } })).rejects.toThrow("injected: reply lost");
+    expect((await q(`SELECT 1 FROM yosched_dir.companies WHERE slug = 'lost-reply'`)).rowCount).toBe(0);
+    expect(await footprint()).toEqual(before);
+    const made = await impC(bytes, { slug: "lost-reply" });
+    expect(made.slug).toBe("lost-reply");
+  }, 120_000);
+
   it("a failure inside the final flip, after schedule 1's flip steps, rolls everything back (PLAN test 17)", async () => {
     const bytes = await companyBytes();
     const before = await footprint();

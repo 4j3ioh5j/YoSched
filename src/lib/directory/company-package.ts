@@ -229,6 +229,8 @@ export async function checkCompanyPackage(bytes: Buffer, passphrase: string): Pr
 export type CompanyImportHooks = {
   /** Tests: after the people were matched, before anything is made. */
   afterMapping?: () => Promise<void>;
+  /** Tests: right after the company row was saved; a throw here stands for a reply lost after the commit. */
+  afterCompanyInsert?: () => Promise<void>;
   /** Tests: inside schedule i's fill transaction, after its rows were written. */
   afterReplace?: (i: number) => Promise<void>;
   /** Tests: after schedule i was made and filled (still provisioning). */
@@ -279,13 +281,16 @@ export async function importCompanyPackage(
     // One run at a time, held to the end: every schedule stays provisioning, so no cleanup can fire.
     await lockProvisioning(client, "60s");
     await client.query(`SET lock_timeout = '15s'; SET statement_timeout = '120s'`);
+    // Set before the insert: a row saved whose reply is lost must still be cleaned up. Safe when nothing was
+    // saved, because the guarded delete matches only this run's fresh id, still importing and empty.
+    companyMade = true;
     try {
       await client.query(`INSERT INTO yosched_dir.companies ("id", "slug", "name", "status", "updatedAt") VALUES ($1, $2, $3, 'importing', now())`, [companyId, o.slug, o.name]);
     } catch (e) {
       if ((e as { code?: string }).code === "23505") throw new CompanySlugTakenError();
       throw e;
     }
-    companyMade = true;
+    await hooks.afterCompanyInsert?.();
 
     for (const [i, s] of pkg.schedules.entries()) {
       const id = newScheduleId();
