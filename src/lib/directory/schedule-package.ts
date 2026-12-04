@@ -10,7 +10,7 @@ import { randomUUID } from "node:crypto";
 import { encrypt, decrypt } from "@/lib/crypto";
 import { appliedMigrations, readCatalog, replaceAll, type Db, type SecretCodec } from "@/lib/backup/engine";
 import { BackupConflictError, BackupFileError, decodeBackup, encodeBackup } from "@/lib/backup/format";
-import { validatePayload, type BackupPayload } from "@/lib/backup/tables";
+import { EXCLUDED_TABLES, validatePayload, type BackupPayload } from "@/lib/backup/tables";
 import { backupFileName } from "@/lib/backup/reminder";
 import { dirPrisma } from "./client";
 import { findLoginByEmail } from "./logins";
@@ -125,6 +125,15 @@ export function validatePackage(raw: unknown): SchedulePackage {
   const b = p.backup;
   if (!isObj(b) || b.format !== 2 || !isObj(b.tables) || !Array.isArray(b.migrations) || b.migrations.some((m) => typeof m !== "string")) fail(SHAPE);
   const backup = b as unknown as BackupPayload;
+  // Card #672: the table-level checks validatePayload makes, so Check refuses what Import refuses.
+  if (!isObj(backup.counts as unknown)) fail(SHAPE);
+  for (const [name, rows] of Object.entries(backup.tables)) {
+    if (!Array.isArray(rows)) fail(`The schedule package's ${name} table is damaged`);
+    if (backup.counts[name] !== rows.length) fail(`The schedule package's ${name} table is incomplete`);
+  }
+  if (Object.keys(backup.counts).some((n) => !(n in backup.tables) && !(EXCLUDED_TABLES as readonly string[]).includes(n))) {
+    fail("The schedule package is incomplete: a table listed in it is missing");
+  }
   // Exactly this build's migrations: an older schedule's data migrations would not run on rows imported here.
   const want = SCHEDULE_MIGRATIONS.map((m) => m.name);
   const known = new Set(want);

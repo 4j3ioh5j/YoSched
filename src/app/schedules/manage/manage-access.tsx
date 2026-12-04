@@ -195,7 +195,11 @@ export function ManageAccess({ isServerAdmin, overview }: { isServerAdmin: boole
                 <ul className="list-disc pl-5">
                   {imported.notLinked.map((n, i) => <li key={i}>{n.name} {n.email && <span className="text-slate-500">{n.email}</span>} · {n.reason}</li>)}
                 </ul>
-                <p className="text-slate-400">To give one of them access, grant it above; then link their imported row to the login on that schedule&apos;s Users page.</p>
+                <p className="text-slate-400">
+                  To give one of them access, open the new schedule&apos;s <a className="underline" href={`${BASE_PATH}/${imported.address}/users`}>Users page</a> and
+                  enter their email on their imported row: that links their login and keeps their staff record and history. (Granting access on this page
+                  instead would give them a second, empty row.) A person with no login here needs one from a server administrator first.
+                </p>
               </>
             )}
             <button type="button" className="underline" onClick={() => window.location.reload()}>Done</button>

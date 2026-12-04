@@ -305,3 +305,24 @@ describe("card #612 S5a: one grant rule for manage access and import", () => {
     expect(src("src/lib/directory/schedule-package.ts")).toMatch(/loginMayBeGranted\(/);
   });
 });
+
+describe("card #672: Check refuses what Import refuses; the recovery hint works", () => {
+  it.each([
+    ["no table counts", (p: Record<string, unknown>) => { delete (p.backup as Record<string, unknown>).counts; }],
+    ["a count that doesn't match its table", (p: Record<string, unknown>) => { (p.backup as { counts: Record<string, number> }).counts.users += 1; }],
+    ["a table that isn't a list", (p: Record<string, unknown>) => { (p.backup as { tables: Record<string, unknown> }).tables.staff = "nobody"; }],
+    ["a count for a missing table", (p: Record<string, unknown>) => { (p.backup as { counts: Record<string, number> }).counts.not_a_table = 0; }],
+  ])("Check refuses a package with %s (as Import does)", async (_label, edit) => {
+    const { checkPackage } = await lib();
+    const { BackupFileError } = await import("@/lib/backup/format");
+    const bytes = await packageBytes(edit);
+    await expect(checkPackage(bytes, PASS)).rejects.toBeInstanceOf(BackupFileError);
+    await expect(imp(bytes, { slug: "uncounted" })).rejects.toBeInstanceOf(BackupFileError);
+  }, 60_000);
+
+  it("after an import, the page sends people to the new schedule's Users page to link their own row (granting first would make a second row)", () => {
+    const ui = readFileSync(path.join(process.cwd(), "src/app/schedules/manage/manage-access.tsx"), "utf8");
+    expect(ui).toMatch(/\/\$\{imported\.address\}\/users/);
+    expect(ui).not.toMatch(/grant it above; then link/);
+  });
+});
