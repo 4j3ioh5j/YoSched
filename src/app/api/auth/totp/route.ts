@@ -1,16 +1,16 @@
 import { enrollOwnTotp, disableOwnTotp } from "@/lib/directory/logins";
-import { getSession, isTotpRequired } from "@/lib/auth-guard";
+import { getDirectorySession, isTotpRequired } from "@/lib/auth-guard";
 import { encrypt } from "@/lib/crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { generateSecret, generateURI, verifySync } from "otplib";
 import * as QRCode from "qrcode";
-import { gated } from "@/lib/write-gate";
+import { dirRoute } from "@/lib/write-gate";
 
 // Card #319: setting up two-factor is what a setup-only session is for.
 const SETUP = { allowPendingPasswordChange: true, allowPendingTotpSetup: true };
 
 async function handleGET() {
-  const { error, session } = await getSession(undefined, SETUP); // /account 2FA
+  const { error, session } = await getDirectorySession(SETUP); // /account 2FA
   if (error) return error;
 
   const secret = generateSecret();
@@ -21,7 +21,7 @@ async function handleGET() {
 }
 
 async function handlePOST(req: NextRequest) {
-  const { error, loginId } = await getSession(undefined, SETUP); // /account 2FA
+  const { error, loginId, actor } = await getDirectorySession(SETUP); // /account 2FA
   if (error) return error;
 
   const { secret, code } = await req.json();
@@ -36,7 +36,7 @@ async function handlePOST(req: NextRequest) {
 
   // Card #319: only a login that isn't enrolled yet (a second browser can't replace the key),
   // and every session of it ends, this one included: sign in again with the code.
-  if (!(await enrollOwnTotp(loginId!, encrypt(secret)))) {
+  if (!(await enrollOwnTotp(actor!, encrypt(secret)))) {
     return NextResponse.json({ error: "Two-factor sign-in is already set up for this login. Reload the page." }, { status: 409 });
   }
 
@@ -44,7 +44,7 @@ async function handlePOST(req: NextRequest) {
 }
 
 async function handleDELETE() {
-  const { error, loginId } = await getSession(undefined, { allowPendingPasswordChange: true }); // /account 2FA
+  const { error, loginId, actor } = await getDirectorySession({ allowPendingPasswordChange: true }); // /account 2FA
   if (error) return error;
 
   if (await isTotpRequired()) {
@@ -52,11 +52,11 @@ async function handleDELETE() {
   }
 
   // Card #319: every session of the login ends (trusted devices included).
-  await disableOwnTotp(loginId!);
+  await disableOwnTotp(actor!);
 
   return NextResponse.json({ disabled: true, signInAgain: true });
 }
 
-export const GET = gated(handleGET);
-export const POST = gated(handlePOST);
-export const DELETE = gated(handleDELETE);
+export const GET = dirRoute(handleGET);
+export const POST = dirRoute(handlePOST);
+export const DELETE = dirRoute(handleDELETE);

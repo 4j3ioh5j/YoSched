@@ -14,7 +14,7 @@ vi.mock("@/lib/user-lifecycle", () => ({ assertUsersAdminSurvives: async () => {
 vi.mock("@/lib/directory/logins", () => ({
   findLoginByEmail: async () => null, getLogin: async () => null, getLogins: async () => new Map(), loginReach: async () => [],
   createLogin: async () => undefined, deleteLogin: async () => undefined, adminSetEmail: async () => undefined,
-  adminSetPassword: async () => undefined, setServerAdmin: async () => undefined, ServerAdminGuardError: class extends Error {},
+  adminSetPassword: async () => undefined, setServerAdmin: async () => undefined, adminUpdateLogin: async () => undefined, ServerAdminGuardError: class extends Error {},
   isServerAdminGuardViolation: (e: unknown) => (e as { code?: string })?.code === "P0612",
   SERVER_ADMIN_GUARD: "This change would leave no server administrator who can sign in.",
 }));

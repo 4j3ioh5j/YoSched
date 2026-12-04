@@ -6,7 +6,7 @@ import { DEFAULT_DATE_FORMAT, isValidDateFormat } from "@/lib/date-format";
 import type { AskData } from "@/lib/ask/engine";
 import { NavHeader } from "../nav-header";
 import { AskPage } from "./ask-page";
-import { redirect } from "next/navigation";
+import { schedRedirect } from "@/lib/sched-redirect";
 
 export const dynamic = "force-dynamic";
 
@@ -21,7 +21,7 @@ function zoneDate(at: Date, zone: string): string {
 // Requests are shipped only to people who may see them (requests:view).
 export default async function Ask() {
   const session = await getPageSession(["statistics:view", "schedule:view"]);
-  if (session.error) redirect("/");
+  if (session.error) return schedRedirect("/");
   const canSeeRequests = session.permissions.includes("requests:view");
   const [{ raw, schedPrefs, shiftTypes, holidays }, holidayTypes, requests, saved] = await Promise.all([
     loadRawStatsData(),

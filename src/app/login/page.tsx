@@ -2,11 +2,12 @@
 
 import { signIn } from "next-auth/react";
 import { FirstRunRestoreLink } from "./first-run-link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
+import { BASE_PATH } from "@/lib/base-path";
+import { safeAppPath } from "@/lib/address";
 import { useState, Suspense, useRef } from "react";
 
 function LoginForm() {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const callbackUrl = searchParams.get("callbackUrl") || "/";
   const notice = searchParams.get("changed") === "1"
@@ -68,8 +69,8 @@ function LoginForm() {
       setError("Authentication failed");
       setLoading(false);
     } else {
-      router.push(callbackUrl);
-      router.refresh();
+      // Card #612 S3a (W1): signing in is a full page load, into the page asked for (checked).
+      window.location.assign(`${BASE_PATH}${safeAppPath(callbackUrl)}`);
     }
   }
 
@@ -93,8 +94,8 @@ function LoginForm() {
       if (rememberDevice) {
         await fetch("/api/auth/trust-device", { method: "POST" });
       }
-      router.push(callbackUrl);
-      router.refresh();
+      // Card #612 S3a (W1): signing in is a full page load, into the page asked for (checked).
+      window.location.assign(`${BASE_PATH}${safeAppPath(callbackUrl)}`);
     }
   }
 

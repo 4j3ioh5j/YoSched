@@ -10,7 +10,7 @@ describe("Ask page permissions", () => {
   const page = src("src/app/ask/page.tsx");
   it("needs statistics:view AND schedule:view, because it ships the schedule", () => {
     expect(page).toContain('getPageSession(["statistics:view", "schedule:view"])');
-    expect(page).toContain('if (session.error) redirect("/")');
+    expect(page).toContain('if (session.error) return schedRedirect("/")'); // card #612 S3a: the schedule's home
   });
   it("ships requests only to people with requests:view", () => {
     expect(page).toContain('session.permissions.includes("requests:view")');

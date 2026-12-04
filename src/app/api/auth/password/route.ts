@@ -1,13 +1,13 @@
 import { getLogin, setOwnPassword } from "@/lib/directory/logins";
-import { getSession } from "@/lib/auth-guard";
+import { getDirectorySession } from "@/lib/auth-guard";
 import { validatePassword } from "@/lib/password";
 import { NextRequest, NextResponse } from "next/server";
 import { compare, hash } from "bcryptjs";
-import { gated } from "@/lib/write-gate";
+import { dirRoute } from "@/lib/write-gate";
 
 async function handlePUT(req: NextRequest) {
   // Exempt from the forced-change gate: this IS the change.
-  const { error, loginId } = await getSession(undefined, { allowPendingPasswordChange: true, allowPendingTotpSetup: true }); // card #319: a setup-only session may still change its password
+  const { error, loginId, actor } = await getDirectorySession({ allowPendingPasswordChange: true, allowPendingTotpSetup: true }); // card #319: a setup-only session may still change its password
   if (error) return error;
 
   const { currentPassword, newPassword } = await req.json();
@@ -39,9 +39,9 @@ async function handlePUT(req: NextRequest) {
   const passwordHash = await hash(newPassword, 12);
   // Setting your own password clears a pending forced change. The client then signs out,
   // so no session token keeps the old flag.
-  await setOwnPassword(user.id, passwordHash); // card #319: ends every other session
+  await setOwnPassword(actor!, passwordHash); // card #319: ends every other session
 
   return NextResponse.json({ ok: true });
 }
 
-export const PUT = gated(handlePUT);
+export const PUT = dirRoute(handlePUT);

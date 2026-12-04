@@ -8,9 +8,11 @@
 // (Codex PLAN r1–r3). A schedule the file doesn't cover (made after it, or a 0.670.0 file) only
 // loses links to logins that are gone.
 
+import { DIR_TOUCHED_TABLES } from "@/lib/directory/dir-write";
+import { assertSchemaName } from "@/lib/directory/db-url";
 import type { Db, SecretCodec } from "./engine";
 import { BackupConflictError } from "./format";
-import { buildDirectoryPayload, dirMigrations, readyScheduleSchemas, validateDirectoryPayload, type DirectoryPayload } from "./directory";
+import { buildDirectoryPayload, dirMigrations, readyScheduleSchemas, restoreServerSecurity, validateDirectoryPayload, type DirectoryPayload } from "./directory";
 import { MIRROR_OFF, MIRROR_ON, rebuildCredentialMirror } from "./logins-restore";
 import { ROTATE_DIR_EPOCH_SQL, isServerAdminGuardViolation, newEpochValue } from "../directory/logins";
 
@@ -18,6 +20,22 @@ export type DirectoryRestoreResult = { logins: number; linksSet: number; unlinke
 
 export const NO_USABLE_ADMIN = "Restoring this logins backup would leave no server administrator who can sign in. Nothing was changed.";
 export const CALLER_LOCKED_OUT = "After this restore you could not manage sign-ins yourself, so it wasn't done. Nothing was changed.";
+
+/** Card #612 S3a (PLAN r5): the global lock order. First every ready schedule's tables a
+ *  directory transaction touches (id order; DIR_TOUCHED_TABLES in topological order) in EXCLUSIVE
+ *  mode: it stops row locks (FOR UPDATE) before any is taken, while plain reads still run. Then
+ *  the logins table, ACCESS EXCLUSIVE. The server-admins lock comes last, from the final assert. */
+export async function lockForDirectoryReplace(db: Db, schedules: { id: string; schemaName: string }[]): Promise<void> {
+  for (const s of [...schedules].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
+    const schema = assertSchemaName(s.schemaName);
+    const present = new Set((await db.query<{ t: string }>(
+      `SELECT t FROM unnest($1::text[]) AS t WHERE to_regclass(format('%I.%I', $2::text, t)) IS NOT NULL`, [...DIR_TOUCHED_TABLES], schema)).map((r) => r.t));
+    for (const t of DIR_TOUCHED_TABLES) {
+      if (present.has(t)) await db.exec(`LOCK TABLE "${schema}"."${t}" IN EXCLUSIVE MODE`);
+    }
+  }
+  await db.exec(`LOCK TABLE yosched_dir."logins" IN ACCESS EXCLUSIVE MODE`);
+}
 
 export async function replaceDirectory(db: Db, payload: DirectoryPayload, secrets: SecretCodec, opts: {
   /** The schedules whose exclusive write gate the caller holds. */
@@ -28,12 +46,11 @@ export async function replaceDirectory(db: Db, payload: DirectoryPayload, secret
   writeSafety: (current: DirectoryPayload) => Promise<string>;
   meta: { appVersion: string; createdAt: string };
 }): Promise<DirectoryRestoreResult> {
-  await db.exec(`LOCK TABLE yosched_dir."logins" IN ACCESS EXCLUSIVE MODE`);
   const schedules = await readyScheduleSchemas(db);
   if (schedules.some((s) => !opts.gatedIds.has(s.id))) {
     throw new BackupConflictError("A schedule was added while this restore was starting. Nothing was changed; try again.");
   }
-  for (const s of schedules) await db.exec(`LOCK TABLE "${s.schemaName}"."users" IN SHARE ROW EXCLUSIVE MODE`);
+  await lockForDirectoryReplace(db, schedules);
 
   const migrations = await dirMigrations(db);
   validateDirectoryPayload(payload, migrations);
@@ -82,11 +99,13 @@ export async function replaceDirectory(db: Db, payload: DirectoryPayload, secret
     await rebuildCredentialMirror(db, users, s.schemaName === "public");
   }
   await db.query(MIRROR_OFF);
+  // Card #612 S3a: a format-3 file also sets the server's security settings.
+  await restoreServerSecurity(db, payload);
   // Every session and trusted device on the server ends, the caller's included.
   await db.exec(ROTATE_DIR_EPOCH_SQL, newEpochValue());
 
   try {
-    await db.query(`SELECT yosched_dir.assert_usable_server_admin()`);
+    await db.exec(`SELECT yosched_dir.assert_usable_server_admin()`); // exec: it returns void, which Prisma cannot read back
   } catch (e) {
     if (isServerAdminGuardViolation(e)) throw new BackupConflictError(NO_USABLE_ADMIN);
     throw e;

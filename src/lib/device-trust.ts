@@ -1,8 +1,8 @@
 import { createHash, createHmac, timingSafeEqual } from "crypto";
 import { cookies } from "next/headers";
-import { prisma } from "./prisma";
 import { BASE_PATH } from "./base-path";
 import { getEpoch } from "./auth-epoch";
+import { getServerSettings } from "./directory/server-settings";
 
 // This is a bearer-like 2FA trust token, so it must be isolated to the app's
 // sub-path (Path=/yosched) — not root-scoped — now that YoSched shares the apex
@@ -25,8 +25,8 @@ export function deviceTrustCookieOptions(maxAge: number) {
 }
 
 async function getTrustDays(): Promise<number> {
-  const prefs = await prisma.schedulingPreferences.findFirst();
-  return prefs?.deviceTrustDays ?? DEFAULT_DAYS;
+  // Card #612 S3a: a server security setting, in the directory.
+  return (await getServerSettings()).deviceTrustDays ?? DEFAULT_DAYS;
 }
 
 function getSecret(): string {

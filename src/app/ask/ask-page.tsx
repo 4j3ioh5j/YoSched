@@ -11,6 +11,8 @@ import { answer, type AskData, type AskResult, type AskCell } from "@/lib/ask/en
 import { validateAskSpec, missingRefs, REQUEST_KINDS, type AskSpec, type AskKind, type Sel } from "@/lib/ask/spec";
 import { toCsvText } from "@/lib/graph/export-csv";
 import { formatDate, type DateFormatKey } from "@/lib/date-format";
+import { schedSet } from "@/lib/sched-storage";
+import { useSchedHref } from "../schedule-providers";
 
 export type Saved = { id: string; name: string; spec: unknown; ownerId: string | null; isShared: boolean };
 
@@ -143,6 +145,7 @@ function compareCells(a: AskCell, b: AskCell): number {
 
 export function AskPage({ data, today, dateFormat, canManage, initialSaved }: { data: AskData; today: string; dateFormat: DateFormatKey; canManage: boolean; initialSaved: Saved[] }) {
   const router = useRouter();
+  const schedHref = useSchedHref();
   const year = today.slice(0, 4);
   const blank: Draft = useMemo(() => ({
     kind: "find", which: "first", by: "staff", mode: "work", onType: "holidays", reqKinds: { all: true }, reqBy: "staff",
@@ -232,8 +235,8 @@ export function AskPage({ data, today, dateFormat, canManage, initialSaved }: { 
   const showDate = (iso: string) => formatDate(new Date(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)), dateFormat);
   const openMonth = (iso: string) => {
     // The schedule reopens the month saved for this browser tab (schedule-grid.tsx).
-    try { sessionStorage.setItem("yosched:viewMonth", JSON.stringify({ year: +iso.slice(0, 4), month: +iso.slice(5, 7) - 1 })); } catch { /* storage off: opens on today */ }
-    router.push("/");
+    try { schedSet(sessionStorage, "yosched:viewMonth", JSON.stringify({ year: +iso.slice(0, 4), month: +iso.slice(5, 7) - 1 })); } catch { /* storage off: opens on today */ }
+    router.push(schedHref("/"));
   };
 
   const downloadCsv = () => {

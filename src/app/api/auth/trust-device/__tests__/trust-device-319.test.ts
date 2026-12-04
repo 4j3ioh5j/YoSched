@@ -9,7 +9,7 @@ const st = vi.hoisted(() => ({
   trusted: [] as unknown[],
   opts: [] as unknown[],
 }));
-vi.mock("@/lib/auth-guard", () => ({ getSession: async (_p: unknown, o: unknown) => { st.opts.push(o); return st.result; } }));
+vi.mock("@/lib/auth-guard", () => ({ getDirectorySession: async (o: unknown) => { st.opts.push(o); return st.result; } })); // card #612 S3a: a directory route
 vi.mock("@/lib/device-trust", () => ({ setDeviceTrust: async (u: unknown) => { st.trusted.push(u); } }));
 
 import { POST } from "../route";

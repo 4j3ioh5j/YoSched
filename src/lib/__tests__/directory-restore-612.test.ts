@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { startTestPg, type TestPg } from "./pg-harness";
 import type { Db } from "../backup/engine";
-import { buildDirectoryPayload, validateDirectoryPayload, dirMigrations, type DirectoryPayload } from "../backup/directory";
+import { buildDirectoryPayload, validateDirectoryPayload, dirMigrations, restoreDirectoryFirstRun, type DirectoryPayload } from "../backup/directory";
 import { replaceDirectory } from "../backup/directory-restore";
 import { BackupConflictError, BackupFileError } from "../backup/format";
 
@@ -89,6 +89,27 @@ beforeAll(async () => {
     ('sb1', 'R One here', 'gb', true, 'ur1', now()), ('sb2', 'Shell here', 'gb', true, NULL, now())`);
 }, 180_000);
 afterAll(async () => { await db?.stop(); }, 60_000);
+
+describe("card #612 S3a: the schedules a login may open (runs first: the seeded links)", () => {
+  it("every ready schedule with an ACTIVE row for the login, sorted; inactive rows and other schedules excluded", async () => {
+    const { schedulesForLogin } = await import("../directory/logins");
+    const sched = await import("../directory/schedules");
+    sched.setScheduleLoaderForTests(null); // the real directory: both ready schedules
+    try {
+    expect((await schedulesForLogin("ur1")).map((s) => s.id).sort()).toEqual([MAIN, SB].sort());
+    expect((await schedulesForLogin("uadmin")).map((s) => s.id)).toEqual([MAIN]);
+    expect(await schedulesForLogin("nobody")).toEqual([]);
+    await q(`UPDATE s_b.users SET "isActive" = false WHERE id = 'sb1'`);
+    try {
+      expect((await schedulesForLogin("ur1")).map((s) => s.id)).toEqual([MAIN]);
+    } finally {
+      await q(`UPDATE s_b.users SET "isActive" = true WHERE id = 'sb1'`);
+    }
+    } finally {
+      sched.setScheduleLoaderForTests(async () => [{ id: MAIN, companyId: "cmain0000000000000000000", companySlug: "main", slug: "main", name: "Main", schemaName: "public", status: "ready" }]);
+    }
+  });
+});
 
 describe("the logins backup carries the links of every schedule", () => {
   it("lists each ready schedule and every linked row", async () => {
@@ -291,5 +312,83 @@ describe("replacing the logins directory (a signed-in server administrator)", ()
     const { r } = await replace(f);
     expect(r.skippedLinks).toBe(3);
     expect((await state()).links).toEqual(before.links);
+  });
+});
+
+describe("card #612 S3a: the logins backup carries the server's security settings (format 3)", () => {
+  const settings = async () => (await q(`SELECT "requireTotp", "deviceTrustDays" FROM yosched_dir.server_settings`)).rows[0];
+  const copy = async () => (await q(`SELECT "requireTotp", "deviceTrustDays" FROM public.scheduling_preferences WHERE id = 'default'`)).rows[0];
+  const setServer = (r: boolean, d: number) => q(`UPDATE yosched_dir.server_settings SET "requireTotp" = $1, "deviceTrustDays" = $2`, [r, d]);
+
+  it("a new backup is format 3 with the settings; the old build (0.671.1, verbatim) refuses it", async () => {
+    await q(`INSERT INTO public.scheduling_preferences (id) VALUES ('default') ON CONFLICT (id) DO NOTHING`);
+    await setServer(false, 21);
+    const p = await file();
+    expect(p.format).toBe(3);
+    expect(p.serverSettings).toEqual({ requireTotp: false, deviceTrustDays: 21 });
+    const old = await import("./fixtures/directory-validator-fe346e6");
+    const applied = await dirMigrations(asDb());
+    expect(() => old.validateDirectoryPayload(structuredClone(p), applied)).toThrow(BackupFileError);
+    // …and only for the format: the same file as format 2, without the settings, it accepts.
+    const asOld = structuredClone(p) as DirectoryPayload; asOld.format = 2; delete asOld.serverSettings;
+    expect(() => old.validateDirectoryPayload(asOld, applied)).not.toThrow();
+  });
+
+  it("format 3 without the settings, with extra keys, or with bad values is refused; format 2 with them is refused", async () => {
+    const applied = await dirMigrations(asDb());
+    const p = await file();
+    const bad = (f: (x: DirectoryPayload & Record<string, unknown>) => void) => () => { const x = structuredClone(p) as DirectoryPayload & Record<string, unknown>; f(x); validateDirectoryPayload(x, applied); };
+    expect(bad((x) => { delete x.serverSettings; })).toThrow(BackupFileError);
+    expect(bad((x) => { x.serverSettings = { requireTotp: true, deviceTrustDays: 0 }; })).toThrow(BackupFileError);
+    expect(bad((x) => { x.serverSettings = { requireTotp: true, deviceTrustDays: 366 }; })).toThrow(BackupFileError);
+    expect(bad((x) => { x.serverSettings = { requireTotp: "yes" as unknown as boolean, deviceTrustDays: 5 }; })).toThrow(BackupFileError);
+    expect(bad((x) => { x.serverSettings = { requireTotp: true, deviceTrustDays: 5, extra: 1 } as never; })).toThrow(BackupFileError);
+    expect(bad((x) => { x.format = 2; })).toThrow(BackupFileError);
+    expect(bad((x) => { x.format = 4 as never; })).toThrow(BackupFileError);
+  });
+
+  it("replacing from a format-3 file sets the settings and the first schedule's copy; the safety copy puts them back", async () => {
+    await setServer(false, 30);
+    const p = await file();
+    p.serverSettings = { requireTotp: true, deviceTrustDays: 4 };
+    const { safety } = await replace(p);
+    expect(await settings()).toEqual({ requireTotp: true, deviceTrustDays: 4 });
+    expect(await copy()).toEqual({ requireTotp: true, deviceTrustDays: 4 });
+    expect(safety.format).toBe(3);
+    expect(safety.serverSettings).toEqual({ requireTotp: false, deviceTrustDays: 30 });
+    await replace(safety);
+    expect(await settings()).toEqual({ requireTotp: false, deviceTrustDays: 30 });
+    expect(await copy()).toEqual({ requireTotp: false, deviceTrustDays: 30 });
+  });
+
+  it("first run: a format-3 file restored on an empty directory sets the settings too (format 2 leaves them)", async () => {
+    const p3 = await file();
+    p3.serverSettings = { requireTotp: true, deviceTrustDays: 6 };
+    const p2 = structuredClone(p3); p2.format = 2; delete p2.serverSettings;
+    for (const [p, want] of [[p3, { requireTotp: true, deviceTrustDays: 6 }], [p2, { requireTotp: false, deviceTrustDays: 30 }]] as const) {
+      await setServer(false, 30);
+      await q("BEGIN");
+      try {
+        // An empty directory, in this transaction only (rolled back below).
+        await q(`SET LOCAL session_replication_role = replica`);
+        await q(`UPDATE public.users SET "loginId" = NULL; UPDATE s_b.users SET "loginId" = NULL; DELETE FROM yosched_dir.logins`);
+        await q(`SET LOCAL session_replication_role = origin`);
+        await restoreDirectoryFirstRun(asDb(), p, codec);
+        expect(await settings()).toEqual(want);
+        expect(await copy()).toEqual(want);
+      } finally {
+        await q("ROLLBACK");
+      }
+    }
+  });
+
+  it("a format-2 file (before 0.672.0) leaves the settings alone", async () => {
+    await setServer(true, 9);
+    const p = await file();
+    p.format = 2;
+    delete p.serverSettings;
+    await replace(p);
+    expect(await settings()).toEqual({ requireTotp: true, deviceTrustDays: 9 });
+    await setServer(false, 30);
   });
 });

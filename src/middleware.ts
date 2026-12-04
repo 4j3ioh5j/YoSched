@@ -4,6 +4,7 @@ import { BASE_PATH } from "@/lib/base-path";
 import { CSP_RESPONSE_HEADER, buildCsp, generateNonce } from "@/lib/csp";
 import { NextResponse } from "next/server";
 import { shouldRedirectToPasswordChange, ACCOUNT_PATH, MUST_CHANGE_QUERY } from "@/lib/must-change-password";
+import { classifyAddress, SCHEDULE_HEADER, LAST_SCHEDULE_COOKIE } from "@/lib/address";
 
 const { auth } = NextAuth(authConfig);
 
@@ -39,19 +40,26 @@ function cspForRequest(): { nonce: string; policy: string } | null {
   }
 }
 
+// Card #612 S3a: is this path reachable while signed out? Directory sign-in addresses only:
+// Auth.js and the sign-in checks under /api/auth (each route checks its own session).
+function isPublicPath(path: string): boolean {
+  return PUBLIC_PATHS.has(path) || path.startsWith("/api/auth/");
+}
+
 export default auth((req) => {
   const csp = cspForRequest();
+  const withCsp = (res: NextResponse): NextResponse => { if (csp) res.headers.set(CSP_RESPONSE_HEADER, csp.policy); return res; };
 
   const path = stripBasePath(req.nextUrl.pathname);
-  if (!req.auth && !PUBLIC_PATHS.has(path)) {
+  const address = classifyAddress(path);
+  if (!req.auth && !isPublicPath(path)) {
     // Build an absolute login URL that explicitly includes the basePath, so the
     // redirect target is correct no matter how Next surfaces the incoming path.
     const loginUrl = new URL(`${BASE_PATH}/login`, req.nextUrl.origin);
-    // callbackUrl is basePath-relative; the client router re-adds basePath on push.
+    // callbackUrl is basePath-relative and keeps the schedule prefix (S3a); the login page
+    // enters it with a full page load.
     loginUrl.searchParams.set("callbackUrl", path);
-    const redirect = NextResponse.redirect(loginUrl);
-    if (csp) redirect.headers.set(CSP_RESPONSE_HEADER, csp.policy);
-    return redirect;
+    return withCsp(NextResponse.redirect(loginUrl));
   }
 
   // Forced password change: pages only; APIs get a JSON 403 from getSession. Required two-factor
@@ -59,27 +67,48 @@ export default auth((req) => {
   // requirement off, so the page guard (getPageSession, which reads the database) sends a
   // setup-only session to /account instead.
   const flags = req.auth?.user as { mustChangePassword?: boolean } | undefined;
-  if (req.auth && flags?.mustChangePassword === true && shouldRedirectToPasswordChange(path, true, PUBLIC_PATHS)) {
+  const pagePath = address.kind === "schedule" ? address.rest : path;
+  if (req.auth && flags?.mustChangePassword === true && shouldRedirectToPasswordChange(pagePath, true, PUBLIC_PATHS)) {
     const accountUrl = new URL(`${BASE_PATH}${ACCOUNT_PATH}`, req.nextUrl.origin);
     accountUrl.searchParams.set(MUST_CHANGE_QUERY, "1");
-    const redirect = NextResponse.redirect(accountUrl);
-    if (csp) redirect.headers.set(CSP_RESPONSE_HEADER, csp.policy);
-    return redirect;
+    return withCsp(NextResponse.redirect(accountUrl));
   }
 
-  if (!csp) return NextResponse.next();
+  // Card #612 S3a: an old, unprefixed schedule address. A page (GET/HEAD) goes through /go,
+  // which picks the last or only schedule the person can use; an API is not found (a stale
+  // browser bundle must not write to a guessed schedule).
+  const isRead = req.method === "GET" || req.method === "HEAD";
+  if (address.kind === "unprefixed-api" || (address.kind === "unprefixed-page" && !isRead)) {
+    return withCsp(NextResponse.json({ error: "Not found. Reload the page to continue." }, { status: 404 }));
+  }
+  if (req.auth && (address.kind === "unprefixed-page" || (address.kind === "directory" && path === "/"))) {
+    const go = new URL(`${BASE_PATH}/go`, req.nextUrl.origin);
+    if (path !== "/") go.searchParams.set("to", path + req.nextUrl.search);
+    return withCsp(NextResponse.redirect(go));
+  }
 
-  // Next reads the nonce back off the *request's* CSP header when it renders, and stamps it
-  // onto its own <script> tags. Forwarding the header on the request is what makes that work —
-  // setting it only on the response would leave every script un-nonced. See src/lib/csp.ts.
+  // The request headers forwarded to the app: never a schedule header the client sent; ours
+  // only for a schedule address. Next reads the CSP nonce back off the *request's* CSP header
+  // when it renders, and stamps it onto its own <script> tags. See src/lib/csp.ts.
   const requestHeaders = new Headers(req.headers);
-  requestHeaders.set(CSP_RESPONSE_HEADER, csp.policy);
+  requestHeaders.delete(SCHEDULE_HEADER);
+  if (csp) requestHeaders.set(CSP_RESPONSE_HEADER, csp.policy);
 
-  const res = NextResponse.next({ request: { headers: requestHeaders } });
-  res.headers.set(CSP_RESPONSE_HEADER, csp.policy);
-  return res;
+  if (address.kind === "schedule") {
+    requestHeaders.set(SCHEDULE_HEADER, `${address.company}/${address.schedule}`);
+    const target = req.nextUrl.clone();
+    target.pathname = address.rest;
+    const res = withCsp(NextResponse.rewrite(target, { request: { headers: requestHeaders } }));
+    res.cookies.set(LAST_SCHEDULE_COOKIE, `${address.company}/${address.schedule}`, {
+      path: BASE_PATH, httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", maxAge: 400 * 24 * 60 * 60,
+    });
+    return res;
+  }
+
+  return withCsp(NextResponse.next({ request: { headers: requestHeaders } }));
 });
 
 export const config = {
-  matcher: ["/((?!api/auth|_next/static|_next/image|favicon.ico).*)"],
+  // Card #612 S3a: every path, Auth.js included, so a client's schedule header is always stripped.
+  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
 };

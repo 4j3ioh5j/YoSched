@@ -30,8 +30,8 @@ describe("dialog (card #655)", () => {
 
   it("reads the remembered format in an effect, never in a useState initializer, inside try/catch", () => {
     expect(dialog).not.toMatch(/useState\(\s*\(\)\s*=>[^)]*localStorage/);
-    expect(dialog).toMatch(/useEffect\(\(\) => \{\s*try \{\s*(?:\/\/[^\n]*\n\s*)?setFormat\(parseExportFormat\(localStorage\.getItem\(FORMAT_KEY\)\)\);\s*\} catch \{/);
-    expect(dialog).toMatch(/try \{\s*localStorage\.setItem\(FORMAT_KEY, f\);\s*\} catch \{/);
+    expect(dialog).toMatch(/useEffect\(\(\) => \{\s*try \{\s*(?:\/\/[^\n]*\n\s*)?setFormat\(parseExportFormat\(schedGet\(localStorage, FORMAT_KEY\)\)\);\s*\} catch \{/);
+    expect(dialog).toMatch(/try \{\s*schedSet\(localStorage, FORMAT_KEY, f\);\s*\} catch \{/);
     expect(dialog).toContain('const FORMAT_KEY = "yosched.exportFormat";');
   });
 

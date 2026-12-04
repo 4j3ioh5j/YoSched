@@ -2,15 +2,15 @@ import { prisma } from "@/lib/prisma";
 import { StaffPage } from "./staff-page";
 import { NavHeader } from "../nav-header";
 import { getPageSession } from "@/lib/auth-guard";
-import { redirect } from "next/navigation";
 import { USER_SELECT, toClientUsers } from "@/lib/user-view";
 import { STAFF_PAGE_INCLUDE, toClientStaff, staffLogins } from "@/lib/staff-client-row";
+import { schedRedirect } from "@/lib/sched-redirect";
 
 export const dynamic = "force-dynamic";
 
 export default async function Staff() {
   const { error, permissions } = await getPageSession("staff:view");
-  if (error) redirect("/");
+  if (error) return schedRedirect("/");
   // Linking logins to staff is a users:edit action (Admin / Super User). Only they get the
   // login list (names + emails) and the link controls; everyone else sees the badge.
   const canEditUsers = permissions!.includes("users:edit");

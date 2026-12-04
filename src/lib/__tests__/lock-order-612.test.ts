@@ -1,0 +1,314 @@
+// Card #612 S3a: the lock-order harness (Codex #4010, #4023; owner decision #91). Every writer
+// that can touch the directory or a schedule's users, groups or scheduling_preferences is modeled
+// as the list of SQL statements it runs, in order, on a private throwaway Postgres
+// (src/lib/__tests__/pg-harness.ts; never the live database) with the real triggers. For every
+// ordered pair (A, B) and every pause point k of A, A runs its first k statements, B then runs
+// to its end (or until it waits on a lock), and A finishes. Any deadlock (40P01), lock timeout
+// (55P03) or other error is a finding.
+//
+// Three lock orders are swept:
+//   r3: dirWrite locks the first schedule's users only; guarded changes take the advisory lock first.
+//   r4: dirWrite locks the touched schedule tables, then logins, then the advisory lock, always.
+//   r5: the touched tables, then the schedule rows the mirrors write, then logins, then the
+//       advisory lock only in guarded changes (setServerAdmin, deleteLogin).
+// r3 must reproduce #4010 (restore vs saveServerSecurity), r4 must reproduce #4023 (a users edit
+// vs recordFailedAttempt), and r5 must have no finding at all.
+
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { Client } from "pg";
+import { startTestPg, type TestPg } from "./pg-harness";
+import { readCatalog, type Db } from "@/lib/backup/engine";
+import { topoOrder } from "@/lib/backup/tables";
+import { dirWritePlan, DIR_TOUCHED_TABLES } from "@/lib/directory/dir-write";
+import { lockForDirectoryReplace } from "@/lib/backup/directory-restore";
+
+type Variant = "r3" | "r4" | "r5";
+type Step = { label: string; sql: string; params?: unknown[] };
+/** restore: a restore path (the fence runs one at a time). scheduleWriter: a gated schedule write
+ *  (holds "@directory" shared and its schedule gate, so the fence keeps every restore out). */
+type Actor = { name: string; restore?: boolean; scheduleWriter?: boolean; steps: Step[] };
+type Finding = { a: string; k: number; at: string; b: string; code: string; who: "A" | "B"; message: string };
+
+// The schedules, in id order (the order every multi-schedule lock walks them in).
+const SCHEDULES = [
+  { id: "sb0000000000000000000000", schema: "s_b" },
+  { id: "smain0000000000000000000", schema: "public" },
+];
+/** The schedule tables a directory transaction can touch: the users mirror, the
+ *  scheduling_preferences mirror, and the reads of assert_usable_server_admin. */
+const DIR_TOUCHED = new Set(["groups", "scheduling_preferences", "users"]);
+const ADVISORY = `SELECT pg_advisory_xact_lock(hashtextextended('yosched_dir:server-admins:', 0))`;
+const MIRROR_ON = `SELECT set_config('yosched.mirror', '1', true)`;
+const MIRROR_OFF = `SELECT set_config('yosched.mirror', '', true)`;
+const ASSERT = `SELECT yosched_dir.assert_usable_server_admin()`;
+
+// The planned S3a server_settings table and its two mirrors (r2 item 4). Used only while the
+// real migration is not in the tree yet; the harness then runs on the real one.
+// Logins: lA and lC are server administrators, lD is not. lC always stays usable (no actor
+// touches it or its group), so no pair can legitimately end with nobody to sign in.
+const LOGINS = [
+  { id: "lA", email: "user-1@example.com", admin: true },
+  { id: "lC", email: "user-2@example.com", admin: true },
+  { id: "lD", email: "user-3@example.com", admin: false },
+];
+const ROWS: Record<string, { id: string; login: string; group: string }[]> = {
+  public: [{ id: "puA", login: "lA", group: "pGa" }, { id: "puC", login: "lC", group: "pGc" }, { id: "puD", login: "lD", group: "pGb" }],
+  s_b: [{ id: "buA", login: "lA", group: "bGa" }, { id: "buC", login: "lC", group: "bGc" }],
+};
+
+function resetSql(): string {
+  const out = [`SET session_replication_role = replica`];
+  for (const s of SCHEDULES.map((x) => x.schema)) {
+    out.push(`DELETE FROM ${s}."users"`, `DELETE FROM ${s}."groups"`, `DELETE FROM ${s}."scheduling_preferences"`);
+    const p = s === "public" ? "p" : "b";
+    out.push(`INSERT INTO ${s}."groups" ("id","name","permissions","updatedAt") VALUES
+      ('${p}Ga','Ga',ARRAY['users:edit','schedule:edit'],now()), ('${p}Gb','Gb',ARRAY['users:edit'],now()), ('${p}Gc','Gc',ARRAY['users:edit'],now())`);
+    out.push(`INSERT INTO ${s}."scheduling_preferences" ("id") VALUES ('default')`);
+    for (const r of ROWS[s]) {
+      const l = LOGINS.find((x) => x.id === r.login)!;
+      const cred = s === "public" ? `'${l.email}', 'h1'` : `NULL, NULL`; // only the first schedule mirrors credentials
+      out.push(`INSERT INTO ${s}."users" ("id","name","groupId","loginId","email","passwordHash","updatedAt") VALUES ('${r.id}','${r.id}','${r.group}','${r.login}',${cred},now())`);
+    }
+  }
+  out.push(`DELETE FROM public."backup_settings"`, `INSERT INTO public."backup_settings" ("id","updatedAt") VALUES ('default', now())`);
+  out.push(`DELETE FROM yosched_dir."logins"`);
+  for (const l of LOGINS) out.push(`INSERT INTO yosched_dir."logins" ("id","email","name","passwordHash","isServerAdmin") VALUES ('${l.id}','${l.email}','${l.id}','h1',${l.admin})`);
+  out.push(`DELETE FROM yosched_dir."server_settings"`, `INSERT INTO yosched_dir."server_settings" ("id") VALUES ('default')`);
+  out.push(`SET session_replication_role = origin`);
+  return out.join(";\n");
+}
+
+let pg: TestPg;
+/** r5: the locks the REAL replaceDirectory takes (lockForDirectoryReplace), recorded once. */
+let realReplaceLocks: Step[] = [];
+const topo: Record<string, string[]> = {};
+const conns: Client[] = [];
+let bPid = 0;
+
+const s = (label: string, sql: string): Step => ({ label, sql });
+const lockTouched = (mode: string): Step[] =>
+  SCHEDULES.flatMap((sc) => topo[sc.schema].filter((t) => DIR_TOUCHED.has(t)).map((t) => s(`${mode} ${sc.schema}.${t}`, `LOCK TABLE "${sc.schema}"."${t}" IN ${mode} MODE`)));
+const lockLogins = (ids: string[]): Step => s(`logins ${ids.join(",")} FOR UPDATE`, `SELECT 1 FROM yosched_dir."logins" WHERE "id" = ANY(ARRAY[${[...ids].sort().map((i) => `'${i}'`).join(",")}]) ORDER BY "id" FOR UPDATE`);
+
+/** A directory writer (dirWrite) in the given lock order. */
+function dirWriter(v: Variant, name: string, o: { guarded?: boolean; logins: string[]; prefs?: boolean; write: Step[] }): Actor {
+  const steps: Step[] = [];
+  if (v === "r3") {
+    if (o.guarded) steps.push(s("advisory", ADVISORY));
+    steps.push(s("ROW EXCLUSIVE public.users", `LOCK TABLE public."users" IN ROW EXCLUSIVE MODE`), lockLogins(o.logins));
+  } else if (v === "r4") {
+    steps.push(...lockTouched("ROW EXCLUSIVE"), lockLogins(o.logins), s("advisory", ADVISORY));
+  } else {
+    // r5: the statements the REAL dirWrite runs (src/lib/directory/dir-write.ts), not a copy.
+    steps.push(...dirWritePlan({ logins: o.logins, prefs: o.prefs, guarded: o.guarded },
+      SCHEDULES.map((sc) => ({ id: sc.id, schemaName: sc.schema, tables: [...DIR_TOUCHED_TABLES] }))));
+  }
+  steps.push(...o.write);
+  return { name, steps };
+}
+
+function scheduleRestore(schema: string): Actor {
+  const steps = topo[schema].map((t) => s(`ACCESS EXCLUSIVE ${schema}.${t}`, `LOCK TABLE "${schema}"."${t}" IN ACCESS EXCLUSIVE MODE`));
+  steps.push(s("reconcile: logins sessionVersion + 1", `${MIRROR_ON}; UPDATE yosched_dir."logins" SET "sessionVersion" = "sessionVersion" + 1 WHERE "id" IN (SELECT "loginId" FROM "${schema}"."users" WHERE "loginId" IS NOT NULL)`));
+  if (schema === "public") {
+    steps.push(s("rebuild the credential mirror", `UPDATE public."users" u SET "sessionVersion" = l."sessionVersion" FROM yosched_dir."logins" l WHERE l."id" = u."loginId"`));
+  }
+  steps.push(s("assert (advisory)", `${MIRROR_OFF}; ${ASSERT}`));
+  if (schema === "public") {
+    steps.push(s("server_settings := stricter of file and current", `${MIRROR_ON}; UPDATE yosched_dir."server_settings" SET "deviceTrustDays" = least("deviceTrustDays", 30); UPDATE public."scheduling_preferences" SET "deviceTrustDays" = (SELECT "deviceTrustDays" FROM yosched_dir."server_settings"); ${MIRROR_OFF}`));
+  }
+  return { name: `restore ${schema}`, restore: true, steps };
+}
+
+function replaceDirectory(v: Variant): Actor {
+  const steps: Step[] = v === "r3"
+    ? SCHEDULES.map((sc) => s(`SHARE ROW EXCLUSIVE ${sc.schema}.users`, `LOCK TABLE "${sc.schema}"."users" IN SHARE ROW EXCLUSIVE MODE`))
+    : v === "r4" ? lockTouched("SHARE ROW EXCLUSIVE") : [...realReplaceLocks];
+  if (v !== "r5") steps.push(s("ACCESS EXCLUSIVE logins", `LOCK TABLE yosched_dir."logins" IN ACCESS EXCLUSIVE MODE`));
+  steps.push(s("replace logins", `${MIRROR_ON}; CREATE TEMP TABLE snap ON COMMIT DROP AS SELECT * FROM yosched_dir."logins"; DELETE FROM yosched_dir."logins";
+    INSERT INTO yosched_dir."logins" SELECT * FROM snap; UPDATE yosched_dir."logins" SET "sessionVersion" = "sessionVersion" + 1`));
+  for (const sc of SCHEDULES) {
+    steps.push(s(`relink ${sc.schema}.users`, `CREATE TEMP TABLE links_${sc.schema} ON COMMIT DROP AS SELECT "id", "loginId" FROM "${sc.schema}"."users" WHERE "loginId" IS NOT NULL;
+      UPDATE "${sc.schema}"."users" SET "loginId" = NULL WHERE "loginId" IS NOT NULL;
+      UPDATE "${sc.schema}"."users" u SET "loginId" = k."loginId" FROM links_${sc.schema} k WHERE u."id" = k."id"`));
+    if (sc.schema === "public") steps.push(s("rebuild the credential mirror", `UPDATE public."users" u SET "sessionVersion" = l."sessionVersion" FROM yosched_dir."logins" l WHERE l."id" = u."loginId"`));
+  }
+  steps.push(s("server_settings from the file", `UPDATE yosched_dir."server_settings" SET "deviceTrustDays" = 30; UPDATE public."scheduling_preferences" SET "deviceTrustDays" = 30`));
+  steps.push(s("rotate the epoch", `INSERT INTO yosched_dir."auth_state" ("id","epoch","updatedAt") VALUES ('default', md5(random()::text), now()) ON CONFLICT ("id") DO UPDATE SET "epoch" = EXCLUDED."epoch"`));
+  steps.push(s("assert (advisory)", `${MIRROR_OFF}; ${ASSERT}`));
+  return { name: "replaceDirectory", restore: true, steps };
+}
+
+function actors(v: Variant): Actor[] {
+  return [
+    scheduleRestore("public"),
+    scheduleRestore("s_b"),
+    replaceDirectory(v),
+    dirWriter(v, "saveServerSecurity", { logins: ["lC"], prefs: true,
+      write: [s("UPDATE server_settings (mirror → scheduling_preferences)", `UPDATE yosched_dir."server_settings" SET "requireTotp" = NOT "requireTotp", "updatedAt" = now()`)] }),
+    dirWriter(v, "setOwnPassword", { logins: ["lA"],
+      write: [s("UPDATE login (mirror → users)", `UPDATE yosched_dir."logins" SET "passwordHash" = 'h2', "mustChangePassword" = false, "sessionVersion" = "sessionVersion" + 1 WHERE "id" = 'lA'`)] }),
+    dirWriter(v, "adminSetEmail", { logins: ["lA", "lC"],
+      write: [s("UPDATE login (mirror → users)", `UPDATE yosched_dir."logins" SET "email" = 'user-9@example.com', "sessionVersion" = "sessionVersion" + 1 WHERE "id" = 'lA'`)] }),
+    dirWriter(v, "setServerAdmin(false)", { guarded: true, logins: ["lA", "lC"],
+      write: [s("count others", `SELECT count(*) FROM yosched_dir."logins" WHERE "isServerAdmin" AND "id" <> 'lA'`),
+        s("UPDATE login (deferred revoke check)", `UPDATE yosched_dir."logins" SET "isServerAdmin" = false WHERE "id" = 'lA'`)] }),
+    dirWriter(v, "deleteLogin", { guarded: true, logins: ["lA", "lC"],
+      write: [s("count others", `SELECT count(*) FROM yosched_dir."logins" WHERE "isServerAdmin" AND "id" <> 'lA'`),
+        s("DELETE login (mirror → users; deferred delete check)", `DELETE FROM yosched_dir."logins" WHERE "id" = 'lA'`)] }),
+    // enrollOwnTotp, disableOwnTotp, adminSetPassword, adminResetTotp and clearFailedAttempts have
+    // setOwnPassword's shape (one login's mirrored columns); these two have their own.
+    dirWriter(v, "setServerAdmin(true)", { logins: ["lC", "lD"],
+      write: [s("UPDATE login (no mirrored column)", `UPDATE yosched_dir."logins" SET "isServerAdmin" = true WHERE "id" = 'lD'`)] }),
+    dirWriter(v, "createLogin", { logins: ["lC"],
+      write: [s("INSERT login (mirror finds no row)", `INSERT INTO yosched_dir."logins" ("id","email","name","passwordHash","mustChangePassword") VALUES ('lN','user-8@example.com','lN','h1',true) ON CONFLICT ("id") DO NOTHING`)] }),
+    dirWriter(v, "recordFailedAttempt", { logins: ["lA"],
+      write: [s("UPDATE login (mirror → users)", `UPDATE yosched_dir."logins" SET "failedAttempts" = "failedAttempts" + 1 WHERE "id" = 'lA'`)] }),
+    { name: "users edit: a server admin's group (public)", scheduleWriter: true, steps: [s("UPDATE users row (deferred row check)", `UPDATE public."users" SET "groupId" = 'pGb', "updatedAt" = now() WHERE "id" = 'puA'`)] },
+    { name: "users edit: deactivate a server admin (s_b)", scheduleWriter: true, steps: [s("UPDATE users row (deferred row check)", `UPDATE s_b."users" SET "isActive" = false, "updatedAt" = now() WHERE "id" = 'buA'`)] },
+    { name: "groups edit: drop users:edit (public)", scheduleWriter: true, steps: [s("UPDATE groups row (deferred group check)", `UPDATE public."groups" SET "permissions" = array_remove("permissions", 'users:edit'), "updatedAt" = now() WHERE "id" = 'pGa'`)] },
+    { name: "auto-backup time (public)", scheduleWriter: true, steps: [
+      s("backup_settings FOR UPDATE", `SELECT 1 FROM public."backup_settings" WHERE "id" = 'default' FOR UPDATE`),
+      s("scheduling_preferences FOR UPDATE", `SELECT 1 FROM public."scheduling_preferences" ORDER BY "id" LIMIT 1 FOR UPDATE`),
+      s("UPDATE timeZone", `UPDATE public."scheduling_preferences" SET "timeZone" = 'UTC'`)] },
+    { name: "old build: security columns (public)", scheduleWriter: true, steps: [s("UPDATE scheduling_preferences (mirror → server_settings)", `UPDATE public."scheduling_preferences" SET "requireTotp" = NOT "requireTotp"`)] },
+  ];
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function runTx(c: Client, steps: Step[], from: number, to: number, begin: boolean, commit: boolean): Promise<{ code: string; at: string; message: string } | null> {
+  let i = from;
+  try {
+    if (begin) await c.query("BEGIN");
+    for (; i < to; i++) await c.query(steps[i].sql, steps[i].params ?? []);
+    if (commit) { i = steps.length; await c.query("COMMIT"); }
+    return null;
+  } catch (e) {
+    await c.query("ROLLBACK").catch(() => {});
+    const err = e as { code?: string; message?: string };
+    return { code: err.code ?? "?", at: i < steps.length ? steps[i].label : "COMMIT (deferred checks)", message: err.message ?? String(e) };
+  }
+}
+
+/** A to k, then B, then the rest of A. */
+async function runPair(A: Actor, B: Actor, k: number): Promise<Finding[]> {
+  await pg.admin.query(resetSql());
+  const [ca, cb] = conns;
+  const out: Finding[] = [];
+  const first = await runTx(ca, A.steps, 0, k, true, false);
+  if (first) return [{ a: A.name, k, at: first.at, b: B.name, code: first.code, who: "A", message: first.message }];
+  let bDone = false;
+  const bRun = runTx(cb, B.steps, 0, B.steps.length, true, true).then((r) => { bDone = true; return r; });
+  for (let t = 0; t < 400 && !bDone; t++) {
+    const { rows } = await pg.admin.query(`SELECT wait_event_type FROM pg_stat_activity WHERE pid = $1`, [bPid]);
+    if (rows[0]?.wait_event_type === "Lock") break;
+    await sleep(2);
+  }
+  const rest = await runTx(ca, A.steps, k, A.steps.length, false, true);
+  const bRes = await bRun;
+  if (rest) out.push({ a: A.name, k, at: rest.at, b: B.name, code: rest.code, who: "A", message: rest.message });
+  if (bRes) out.push({ a: A.name, k, at: bRes.at, b: B.name, code: bRes.code, who: "B", message: bRes.message });
+  return out;
+}
+
+/** Pairs the database order alone can't make safe, which the restore fence (layer 1) keeps apart:
+ *  two restores, and a restore against a gated schedule write. A schedule write's deferred check
+ *  reads EVERY schedule's users and groups at commit, after its own row locks, so it meets a
+ *  restore of any schedule in the opposite order; only the gates order them. */
+const fenced = (a: Actor, b: Actor) => (a.restore && b.restore) || (a.restore && !!b.scheduleWriter) || (b.restore && !!a.scheduleWriter);
+
+async function sweep(v: Variant, only?: (a: Actor, b: Actor) => boolean): Promise<{ runs: number; findings: Finding[]; fencedRuns: number; fencedFindings: Finding[] }> {
+  const list = actors(v);
+  const findings: Finding[] = [], fencedFindings: Finding[] = [];
+  let runs = 0, fencedRuns = 0;
+  for (const A of list) {
+    for (const B of list) {
+      if (A.restore && B.restore) continue; // never run: the fence runs one restore at a time, server-wide
+      if (only && !only(A, B)) continue;
+      const f = fenced(A, B);
+      for (let k = 0; k <= A.steps.length; k++) {
+        const r = await runPair(A, B, k);
+        if (f) { fencedRuns++; fencedFindings.push(...r); } else { runs++; findings.push(...r); }
+      }
+    }
+  }
+  return { runs, findings, fencedRuns, fencedFindings };
+}
+
+const describeFinding = (f: Finding) => `${f.code} ${f.a} paused after step ${f.k} × ${f.b}: ${f.who} failed at "${f.at}"`;
+const pairIs = (f: Finding, x: string, y: string) => (f.a.startsWith(x) && f.b.startsWith(y)) || (f.a.startsWith(y) && f.b.startsWith(x));
+
+beforeAll(async () => {
+  pg = await startTestPg(["public", "s_b"]);
+  await pg.admin.query(`INSERT INTO yosched_dir."schedules" ("id","companyId","slug","name","schemaName","status","updatedAt") VALUES ($1,'cmain0000000000000000000','b','B','s_b','ready',now())`, [SCHEDULES[0].id]);
+  // The real migrations: the directory's server_settings and its mirror, and the first schedule's
+  // reverse mirror (prisma/migrations/20261226000000_server_settings_612, via pg-harness).
+  const { rows } = await pg.admin.query(`SELECT to_regclass('yosched_dir.server_settings') AS t,
+    (SELECT count(DISTINCT tgname)::int FROM pg_trigger WHERE tgname IN ('server_settings_mirror', 'prefs_mirror_to_server_settings')) AS n`);
+  if (!rows[0].t || rows[0].n !== 2) throw new Error("the server_settings migrations are missing");
+  for (const sc of SCHEDULES) {
+    await pg.admin.query(`SET search_path = ${sc.schema}`);
+    const db: Db = {
+      query: async <T,>(sql: string, ...p: unknown[]) => (await pg.admin.query(sql, p)).rows as T[],
+      exec: async (sql: string, ...p: unknown[]) => (await pg.admin.query(sql, p)).rowCount ?? 0,
+    };
+    topo[sc.schema] = topoOrder(await readCatalog(db));
+  }
+  await pg.admin.query(`SET search_path = public`);
+  const recorded: Step[] = [];
+  await lockForDirectoryReplace({
+    query: async <T,>(sql: string, ...p: unknown[]) => (await pg.admin.query(sql, p)).rows as T[],
+    exec: async (sql: string) => { recorded.push(s(sql.replace(/^LOCK TABLE /, "").replace(/ MODE$/, ""), sql)); return 0; },
+  }, SCHEDULES.map((sc) => ({ id: sc.id, schemaName: sc.schema })));
+  realReplaceLocks = recorded;
+  for (let i = 0; i < 2; i++) {
+    const c = new Client({ connectionString: process.env.DATABASE_URL });
+    await c.connect();
+    await c.query(`SET deadlock_timeout = '20ms'; SET lock_timeout = '4s'; SET statement_timeout = '10s'`);
+    conns.push(c);
+  }
+  bPid = (await conns[1].query(`SELECT pg_backend_pid() AS p`)).rows[0].p;
+}, 180_000);
+
+afterAll(async () => {
+  for (const c of conns) await c.end().catch(() => {});
+  await pg?.stop();
+}, 60_000);
+
+describe("card #612 S3a: lock order, every pair at every pause point", () => {
+  it("the model is sound: every actor runs alone without an error", async () => {
+    for (const v of ["r3", "r4", "r5"] as const) {
+      for (const A of actors(v)) {
+        await pg.admin.query(resetSql());
+        const r = await runTx(conns[0], A.steps, 0, A.steps.length, true, true);
+        expect(r, `${v} ${A.name}: ${r?.message}`).toBeNull();
+      }
+    }
+    // The first schedule's restore takes its tables one at a time, scheduling_preferences before users.
+    expect(topo.public.indexOf("scheduling_preferences")).toBeLessThan(topo.public.indexOf("users"));
+  }, 60_000);
+
+  it("r3's order reproduces #4010: a schedule restore against saveServerSecurity deadlocks", async () => {
+    const { findings } = await sweep("r3", (a, b) => [a.name, b.name].includes("restore public") && [a.name, b.name].includes("saveServerSecurity"));
+    console.log(`r3 (restore × saveServerSecurity):\n${findings.map(describeFinding).join("\n")}`);
+    expect(findings.some((f) => f.code === "40P01" && pairIs(f, "restore public", "saveServerSecurity"))).toBe(true);
+  }, 120_000);
+
+  it("r4's order reproduces #4023: a users edit against recordFailedAttempt deadlocks", async () => {
+    const { findings } = await sweep("r4", (a, b) => [a.name, b.name].some((n) => n.startsWith("users edit: a server admin's group")) && [a.name, b.name].includes("recordFailedAttempt"));
+    console.log(`r4 (users edit × recordFailedAttempt):\n${findings.map(describeFinding).join("\n")}`);
+    expect(findings.some((f) => f.code === "40P01" && pairIs(f, "users edit: a server admin's group", "recordFailedAttempt"))).toBe(true);
+  }, 120_000);
+
+  it("r5's order: no deadlock, timeout or error for any ordered pair at any pause point", async () => {
+    const started = Date.now();
+    const { runs, findings, fencedRuns, fencedFindings } = await sweep("r5");
+    const classes = [...new Set(fencedFindings.map((f) => `${f.code} ${f.a} × ${f.b}`))];
+    console.log(`r5: ${runs} runs in ${Math.round((Date.now() - started) / 1000)} s, ${findings.length} findings\n${findings.map(describeFinding).join("\n")}`
+      + `\nfenced only (restore × gated schedule write; layer 1 keeps them apart): ${fencedRuns} runs, ${fencedFindings.length} findings in ${classes.length} pairs\n${classes.join("\n")}`);
+    // Every finding the database order leaves is one the fence covers: a restore and a schedule write.
+    expect(fencedFindings.every((f) => fenced(actors("r5").find((x) => x.name === f.a)!, actors("r5").find((x) => x.name === f.b)!))).toBe(true);
+    expect(findings.map(describeFinding)).toEqual([]);
+  }, 600_000);
+});

@@ -3,17 +3,17 @@ import path from "node:path";
 import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { encrypt, decrypt } from "@/lib/crypto";
-import { writeGate } from "@/lib/write-gate";
-import { inResolvedSchedule, resolveSchedule, type ScheduleRef } from "@/lib/schedule-context";
+import { writeGate, withRestoreFence } from "@/lib/write-gate";
+import { inResolvedSchedule, resolveSchedule, runInScheduleId, type ScheduleRef } from "@/lib/schedule-context";
 import { decodeBackup, encodeBackup, BackupFileError, MAX_FILE_BYTES } from "./format";
 import { planSafetyPrune } from "./auto";
 import { cleanPartials, listBackupFolder, removeFiles, writeAtomic } from "./files";
-import { gateFor } from "@/lib/write-gate";
 import { readySchedules } from "@/lib/directory/schedules";
 import { validatePayload, type BackupPayload } from "./tables";
 import { rotateEpoch } from "@/lib/auth-epoch";
 import { linkedLogins, reconcileLogins } from "./logins-restore";
 import { appliedMigrations, buildPayload, readCatalog, replaceAll, type Db, type SecretCodec } from "./engine";
+import { reconcileServerSettingsAfterScheduleRestore } from "./server-settings-restore";
 
 // Card #314: backup and restore, wired to the database. Both hold the write gate EXCLUSIVELY:
 // every in-flight request has finished before the first read, and no request runs until the
@@ -104,7 +104,9 @@ export async function restoreBackup(bytes: Buffer, passphrase: string, mode: "in
   const payload = (decoded ?? (await decodeBackup(bytes, passphrase, { keyFile }))) as BackupPayload; // CPU work, outside the gate
   // Card #612: one schedule for the whole restore, the safety-copy prune after the gate included.
   return inResolvedSchedule(async () => {
-  const result = await writeGate.exclusive(() => prisma.$transaction(async (tx) => {
+  // Card #612 S3a: the restore fence (every schedule and the directory), not just this schedule's
+  // gate: reconcileLogins and the server-admins check reach the directory and every schedule.
+  const result = await withRestoreFence(() => prisma.$transaction(async (tx) => {
     const db = asDb(tx);
     const catalog = await readCatalog(db);
     const counts = validatePayload(payload, catalog, await appliedMigrations(db));
@@ -119,6 +121,8 @@ export async function restoreBackup(bytes: Buffer, passphrase: string, mode: "in
         safetyFile = await writeSafetyFile(await encodeBackup(current, passphrase));
       }
     }, () => reconcileLogins(db, loginsBefore, { initial: mode === "initial" }));
+    // Card #612 S3a: the server's security settings and the first schedule's copy of them.
+    await reconcileServerSettingsAfterScheduleRestore(db, payload);
     // Card #319 / #612 S2: every session of this schedule's logins ended above (their session
     // version moved). First-run setup also starts a new epoch for the whole server; a restore of
     // one schedule leaves the other schedules' sessions alone.
@@ -177,6 +181,28 @@ export async function directoryPayload() {
 /** First-run recovery (card #612 S2a r1): the logins backup first, then the schedule's backup.
  *  One decode; the file's own kind says which it is. The logins file is taken only by an empty
  *  directory (restoreDirectoryFirstRun refuses otherwise); the caller checks the schedule is empty. */
+/** Card #612 S3a (C1): first-run setup only ever fills the FIRST schedule (schema public), and
+ *  only while it is the server's one ready schedule. null: first-run setup is closed. */
+export async function firstRunSchedule(): Promise<{ id: string; schemaName: string } | null> {
+  // A fresh read (not the 5-second cache): a second schedule that just became ready closes it at once.
+  const { listSchedules } = await import("@/lib/directory/schedules");
+  const ready = (await listSchedules({ fresh: true })).filter((r) => r.status === "ready");
+  return ready.length === 1 && ready[0].schemaName === "public" ? { id: ready[0].id, schemaName: "public" } : null;
+}
+
+/** Run fn in the first-run schedule while first-run setup is open: that schedule has no users,
+ *  staff or assignments. Otherwise null (the route answers 404). The restores re-check under
+ *  their locks (restoreBackup "initial"; restoreDirectoryFirstRun: an empty directory). */
+export async function inFirstRunSchedule<T>(fn: () => Promise<T>): Promise<T | null> {
+  const target = await firstRunSchedule();
+  if (!target) return null;
+  return runInScheduleId(target.id, async () => {
+    const [row] = await prisma.$queryRawUnsafe<{ n: number }[]>(
+      `SELECT ((SELECT count(*) FROM "users") + (SELECT count(*) FROM "staff") + (SELECT count(*) FROM "assignments"))::int AS n`);
+    return row.n === 0 ? fn() : null;
+  });
+}
+
 export async function restoreFirstRun(bytes: Buffer, passphrase: string, keyFile: Buffer | null): Promise<{ kind: "directory" | "schedule"; counts: Record<string, number> }> {
   const decoded = await decodeBackup(bytes, passphrase, { keyFile });
   if (!decoded || typeof decoded !== "object" || (decoded as { kind?: unknown }).kind !== "directory") {
@@ -185,21 +211,21 @@ export async function restoreFirstRun(bytes: Buffer, passphrase: string, keyFile
   }
   const { dirPrisma } = await import("@/lib/directory/client");
   const { validateDirectoryPayload, restoreDirectoryFirstRun, dirMigrations } = await import("./directory");
-  const logins = await dirPrisma().$transaction(async (tx) => {
+  const logins = await withRestoreFence(() => dirPrisma().$transaction(async (tx) => {
     const db: Db = {
       query: <T>(sql: string, ...params: unknown[]) => tx.$queryRawUnsafe<T[]>(sql, ...params),
       exec: (sql: string, ...params: unknown[]) => tx.$executeRawUnsafe(sql, ...params),
     };
     const payload = validateDirectoryPayload(decoded, await dirMigrations(db));
     return restoreDirectoryFirstRun(db, payload, secrets);
-  }, { timeout: 60_000, maxWait: 15_000 });
+  }, { timeout: 60_000, maxWait: 15_000 }));
   return { kind: "directory", counts: { logins } };
 }
 
 /** Card #612 S2c: a signed-in server administrator replaces every login, and the links of the
- *  schedules the file covers, from a logins backup (src/lib/backup/directory-restore.ts). Holds the
- *  exclusive write gate of EVERY ready schedule (in id order), since it rewrites links in each
- *  one's users table and sign-in itself runs under the gate. The current state is saved first, as
+ *  schedules the file covers, from a logins backup (src/lib/backup/directory-restore.ts). Runs
+ *  inside the restore fence (S3a: the directory gate and every ready schedule's gate), since it
+ *  rewrites links in each one's users table and sign-in itself runs under the directory gate. The current state is saved first, as
  *  pre-restore-<time> in the logins folder; restoring that file undoes this. */
 export async function restoreDirectory(bytes: Buffer, passphrase: string, keyFile: Buffer | null, callerLoginId: string) {
   const decoded = await decodeBackup(bytes, passphrase, { keyFile }); // CPU work, outside the gates
@@ -211,9 +237,8 @@ export async function restoreDirectory(bytes: Buffer, passphrase: string, keyFil
   const { isServerAdminGuardViolation } = await import("@/lib/directory/logins");
   const { BackupConflictError } = await import("./format");
   const { NO_USABLE_ADMIN } = await import("./directory-restore");
-  const ids = (await readySchedules()).map((s) => s.id).sort();
   const dir = directoryBackupDir();
-  const run = async () => {
+  const run = async (ids: string[]) => {
     try {
       return await dirPrisma().$transaction(async (tx) => {
         const db: Db = {
@@ -231,8 +256,8 @@ export async function restoreDirectory(bytes: Buffer, passphrase: string, keyFil
       throw e;
     }
   };
-  const holdAll = (i: number): Promise<Awaited<ReturnType<typeof run>>> => (i === ids.length ? run() : gateFor(ids[i]).exclusive(() => holdAll(i + 1)));
-  const result = await holdAll(0);
+  // Card #612 S3a: the restore fence holds the directory gate and every ready schedule's gate.
+  const result = await withRestoreFence(async () => run((await readySchedules()).map((s) => s.id).sort()));
   // The logins folder keeps as many safety copies as the first schedule's settings say.
   const keep = await dirPrisma().$queryRawUnsafe<{ k: number }[]>(`SELECT "keepSafety" AS k FROM public."backup_settings" WHERE "id" = 'default'`)
     .then((r) => r[0]?.k ?? 10, () => 10);

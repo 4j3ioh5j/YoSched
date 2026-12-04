@@ -8,6 +8,7 @@ import { describeRequest, describeOffStrategy, type RequestKind, type RequestStr
 import { formatDate, type DateFormatKey, DEFAULT_DATE_FORMAT } from "@/lib/date-format";
 import { filterAndSortRequests, type RequestSort, type RequestSortKey } from "@/lib/request-list";
 import { groupRequestLines, isArchivedDay, mergeStillCells, batchErrorText, outcomeRank, type StillCell, type ArchiveLeaveRule, type LinePart, type PartOutcome, type RequestLine, type ShiftFacts } from "@/lib/request-lines";
+import { useSchedHref } from "../schedule-providers";
 
 type RequestStatus = "pending" | "approved" | "declined" | "withdrawn" | "fulfilled";
 
@@ -98,6 +99,7 @@ export function RequestsPage({ canEdit, requests: initial, staffName, shiftCode,
   const df = (dfProp || DEFAULT_DATE_FORMAT) as DateFormatKey;
   const { zone } = useTimeZone();
   const router = useRouter();
+  const schedHref = useSchedHref();
 
   // Adopt fresh server data after a router.refresh() (below) or any navigation
   // that re-runs the force-dynamic loader. useState(initial) freezes the first
@@ -312,7 +314,7 @@ export function RequestsPage({ canEdit, requests: initial, staffName, shiftCode,
   }
 
   function pickMonth(m: string) {
-    router.push(`/requests?archive=${encodeURIComponent(m)}`);
+    router.push(schedHref(`/requests?archive=${encodeURIComponent(m)}`));
   }
   // Returns what happened instead of showing it: a grouped action reports all its requests together.
   async function patchStatus(id: string, status: RequestStatus): Promise<{ error: string | null; still: StillCell[]; staffId: string }> {

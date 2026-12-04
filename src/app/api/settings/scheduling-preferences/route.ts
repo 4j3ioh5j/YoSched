@@ -36,7 +36,7 @@ async function handlePUT(req: NextRequest) {
   const { error } = await getSession("settings:edit");
   if (error) return error;
   const body = await req.json();
-  const { prefer3DayWeekends, prefer4DayWeekends, preferSequentialOff, deviceTrustDays, dateFormat, maxLeavePerDay, pendingRequestMode, requestConflictPolicy, approvalConflictPolicy, defaultOffStrategyOrder, defaultLiveScope, staffColumnOrder, specialColumnOrder, shiftShareBasis, holidayPolicy, leaveHoursPolicy, activationWorkedDefault, activationNeverDefault, activationNewHireDefault, shiftBalanceFrom, holidayShiftId, holidayUsualWeekdayPct, printWeekendColor, printHolidayColor, screenHolidayColor, printHeader, printFooter, printFontFamily, printFontSize, splitDateDayColumns, dateColumnFormat, dayColumnFormat, printPayPeriodLabels, printPaperSize, printPdfFont, printMarginHundredthsIn, printUdWidthMode, printUdWidthHundredths, printUdColumnWidths, exportFileName, exportFileNameMonth, exportFileNameRange, autoVersionMode, requestArchiveDays, archiveLeaveMetBy } = body;
+  const { prefer3DayWeekends, prefer4DayWeekends, preferSequentialOff, dateFormat, maxLeavePerDay, pendingRequestMode, requestConflictPolicy, approvalConflictPolicy, defaultOffStrategyOrder, defaultLiveScope, staffColumnOrder, specialColumnOrder, shiftShareBasis, holidayPolicy, leaveHoursPolicy, activationWorkedDefault, activationNeverDefault, activationNewHireDefault, shiftBalanceFrom, holidayShiftId, holidayUsualWeekdayPct, printWeekendColor, printHolidayColor, screenHolidayColor, printHeader, printFooter, printFontFamily, printFontSize, splitDateDayColumns, dateColumnFormat, dayColumnFormat, printPayPeriodLabels, printPaperSize, printPdfFont, printMarginHundredthsIn, printUdWidthMode, printUdWidthHundredths, printUdColumnWidths, exportFileName, exportFileNameMonth, exportFileNameRange, autoVersionMode, requestArchiveDays, archiveLeaveMetBy } = body;
   // Card #203: "Count shifts from" — a YYYY-MM-DD date, or null to clear. Strictly validated.
   const balanceFromValid = shiftBalanceFrom === null || (typeof shiftBalanceFrom === "string" && /^\d{4}-\d{2}-\d{2}$/.test(shiftBalanceFrom) && !Number.isNaN(Date.parse(shiftBalanceFrom + "T00:00:00Z")) && new Date(shiftBalanceFrom + "T00:00:00Z").toISOString().startsWith(shiftBalanceFrom));
   if (shiftBalanceFrom !== undefined && !balanceFromValid) {
@@ -243,7 +243,8 @@ async function handlePUT(req: NextRequest) {
       ...(typeof prefer3DayWeekends === "boolean" && { prefer3DayWeekends }),
       ...(typeof prefer4DayWeekends === "boolean" && { prefer4DayWeekends }),
       ...(typeof preferSequentialOff === "boolean" && { preferSequentialOff }),
-      ...(typeof deviceTrustDays === "number" && deviceTrustDays >= 1 && deviceTrustDays <= 365 && { deviceTrustDays: Math.floor(deviceTrustDays) }),
+      // Card #612 S3a (r3 R2): the trusted-device days moved to the server security settings; an old
+      // browser bundle that still sends it changes nothing here.
       ...(typeof dateFormat === "string" && isValidDateFormat(dateFormat) && { dateFormat }),
       ...(typeof maxLeavePerDay === "number" && maxLeavePerDay >= 0 && maxLeavePerDay <= 999 && { maxLeavePerDay: Math.floor(maxLeavePerDay) }),
       ...(isPendingRequestMode(pendingRequestMode) && { pendingRequestMode }),

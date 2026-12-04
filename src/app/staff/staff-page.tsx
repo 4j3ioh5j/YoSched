@@ -16,6 +16,7 @@ import { describeFrequency, type ShiftMinTarget } from "@/lib/shift-eligibility"
 import { isValidFixedHours } from "@/lib/fte";
 import { DecimalField } from "@/components/decimal-field";
 import { rulesPatch, undoRulesPatch, afterRulesSave, withoutRules, type RuleKey, type RulesPatch, type RuleVersions } from "@/lib/staff-rule-patch";
+import { useSchedHref } from "../schedule-providers";
 
 // Login-setup badge shown per staff row. Credentials/activation are managed on /users
 // (deep links below, for users:edit only); the link itself can also be changed in the
@@ -34,6 +35,7 @@ function LoginStatusBadge({ status, staffId, staffActive, loginUserId, canEditUs
   loginUserId: string | null;
   canEditUsers: boolean;
 }) {
+  const schedHref = useSchedHref();
   const s = LOGIN_STATUS_STYLE[status];
   let link: { href: string; label: string; title: string } | null = null;
   if (canEditUsers && status === "none" && staffActive) {
@@ -46,7 +48,7 @@ function LoginStatusBadge({ status, staffId, staffActive, loginUserId, canEditUs
       <span className={`text-[10px] px-1.5 py-0.5 rounded ${s.cls}`}>{s.label}</span>
       {link && (
         <Link
-          href={link.href}
+          href={schedHref(link.href)}
           onClick={(e) => e.stopPropagation()}
           className="text-[10px] text-blue-400 hover:underline"
           title={link.title}

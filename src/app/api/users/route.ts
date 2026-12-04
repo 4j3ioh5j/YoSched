@@ -5,7 +5,7 @@ import { assertUsersAdminSurvives, AdminGuardError, unlinkLogin } from "@/lib/us
 import { parseStaffIdField, checkLinkTarget, isStaffIdUniqueViolation, linkTakenMessage, type LinkCheck } from "@/lib/staff-login-link";
 import { Prisma } from "@/generated/prisma/client";
 import { USER_SELECT, toClientUser, toClientUsers, isHiddenStaffLogin } from "@/lib/user-view";
-import { findLoginByEmail, getLogin, createLogin, deleteLogin, adminSetEmail, adminSetPassword, setServerAdmin, loginReach, ServerAdminGuardError, isServerAdminGuardViolation, SERVER_ADMIN_GUARD } from "@/lib/directory/logins";
+import { findLoginByEmail, getLogin, createLogin, deleteLogin, adminUpdateLogin, loginReach, ServerAdminGuardError, isServerAdminGuardViolation, SERVER_ADMIN_GUARD } from "@/lib/directory/logins";
 import { canManageGroupLevel } from "@/lib/permissions";
 import { mustChangeAfterAdminSet } from "@/lib/must-change-password";
 import { NextRequest, NextResponse } from "next/server";
@@ -105,7 +105,7 @@ async function handlePOST(req: NextRequest) {
   if (password) {
     if (existing) return NextResponse.json({ error: "Email already in use" }, { status: 409 });
     try {
-      loginId = (await createLogin({ email, name, passwordHash: await hash(password, 12) })).id;
+      loginId = (await createLogin(result.actor, { email, name, passwordHash: await hash(password, 12) })).id;
       created = true;
     } catch (e) {
       if (isUniqueViolation(e)) return NextResponse.json({ error: "Email already in use" }, { status: 409 });
@@ -126,7 +126,7 @@ async function handlePOST(req: NextRequest) {
     });
     return NextResponse.json(toClientUser(user, await getLogin(loginId)));
   } catch (e) {
-    if (created) await deleteLogin(loginId).catch(() => {}); // nothing else can know a login made a moment ago
+    if (created) await deleteLogin(result.actor, loginId).catch(() => {}); // nothing else can know a login made a moment ago
     if (isUniqueViolation(e) && !(isStaffIdUniqueViolation(e) && linkStaffId)) {
       return NextResponse.json({ error: "That login already has access to this schedule" }, { status: 409 });
     }
@@ -222,7 +222,7 @@ async function handlePUT(req: NextRequest) {
   let createdLoginId: string | null = null;
   try {
     if (plan.kind === "create") {
-      const made = await createLogin({ email: plan.email, name: name || "", passwordHash: plan.passwordHash });
+      const made = await createLogin(result.actor, { email: plan.email, name: name || "", passwordHash: plan.passwordHash });
       createdLoginId = made.id;
       data.loginId = made.id;
     } else if (plan.kind === "attach") {
@@ -251,7 +251,7 @@ async function handlePUT(req: NextRequest) {
   try {
     out = await saveRow();
   } catch (e) {
-    if (createdLoginId) await deleteLogin(createdLoginId).catch(() => {});
+    if (createdLoginId) await deleteLogin(result.actor, createdLoginId).catch(() => {});
     if (isServerAdminGuardViolation(e)) return NextResponse.json({ error: SERVER_ADMIN_GUARD }, { status: 409 });
     if (isUniqueViolation(e) && !(isStaffIdUniqueViolation(e) && linkStaffId)) {
       return NextResponse.json({ error: "That login already has access to this schedule" }, { status: 409 });
@@ -263,18 +263,19 @@ async function handlePUT(req: NextRequest) {
 
   // The row is saved. Now the login's own details (server administrators only, checked above).
   try {
-    if (current && email && email !== current.email) await adminSetEmail(current.id, email);
-    if (current && password) {
+    // All of them in ONE directory write (REVIEW #4055): one by one, changing your own email
+    // ended the session the password change was then checked against.
+    const target = current?.id ?? createdLoginId ?? (plan.kind === "attach" ? plan.loginId : null);
+    const changes = {
+      ...(current && email && email !== current.email ? { email } : {}),
       // Someone else's password set by an administrator must be replaced at their next sign-in.
-      await adminSetPassword(current.id, await hash(password, 12), mustChangeAfterAdminSet(current.id, result.loginId));
-    }
-    if (typeof isServerAdmin === "boolean") {
-      const target = current?.id ?? createdLoginId ?? (plan.kind === "attach" ? plan.loginId : null);
-      if (target) await setServerAdmin(target, isServerAdmin);
-    }
+      ...(current && password ? { password: { hash: await hash(password, 12), mustChange: mustChangeAfterAdminSet(current.id, result.loginId) } } : {}),
+      ...(typeof isServerAdmin === "boolean" ? { isServerAdmin } : {}),
+    };
+    if (target && Object.keys(changes).length > 0) await adminUpdateLogin(result.actor, target, changes);
   } catch (e) {
     const why = e instanceof ServerAdminGuardError ? SERVER_ADMIN_GUARD : isUniqueViolation(e) ? "Email already in use" : null;
-    if (why) return NextResponse.json({ error: `The other changes were saved, but not this one: ${why}` }, { status: 409 });
+    if (why) return NextResponse.json({ error: `The other changes were saved, but not the sign-in details: ${why}` }, { status: 409 });
     throw e;
   }
 
@@ -337,7 +338,7 @@ async function handleDELETE(req: NextRequest) {
   if (targetUser?.loginId && result.isServerAdmin) {
     const login = await getLogin(targetUser.loginId);
     if (login && !login.isServerAdmin && (await loginReach(login.id)).length === 0) {
-      await deleteLogin(login.id).catch((e) => console.error(`[users] login ${login.id} kept: ${e instanceof Error ? e.message : String(e)}`));
+      await deleteLogin(result.actor, login.id).catch((e) => console.error(`[users] login ${login.id} kept: ${e instanceof Error ? e.message : String(e)}`));
     }
   }
   return NextResponse.json({ ok: true });

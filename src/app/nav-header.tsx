@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { signOut, useSession } from "next-auth/react";
 import { BackupDuePill } from "./backup-due-pill";
+import { useScheduleInfo } from "./schedule-providers";
 import { BASE_PATH } from "@/lib/base-path";
 
 // A list in requiredPermission means every one of them (card #367: Ask ships the schedule, so it needs both).
@@ -28,22 +29,34 @@ const GROUP_BADGE: Record<string, string> = {
 export function NavHeader() {
   const pathname = usePathname();
   const { data: session } = useSession();
-  const user = session?.user as { permissions?: string[]; groupName?: string } | undefined;
-  const permissions = user?.permissions ?? [];
-  const groupName = user?.groupName ?? "";
+  // Card #612 S3a: permissions and group are this schedule's (ScheduleProviders), never the
+  // token's. A directory page (account) has no schedule: no schedule menu, no backup notice.
+  const schedule = useScheduleInfo();
+  const permissions = schedule?.permissions ?? [];
+  const groupName = schedule?.groupName ?? "";
+  // Links inside the schedule keep its address prefix; the path below it decides what's active.
+  const inSchedule = (href: string) => (schedule ? `${schedule.prefix}${href === "/" ? "/" : href}` : href);
+  const here = schedule && pathname.startsWith(schedule.prefix) ? pathname.slice(schedule.prefix.length) || "/" : pathname;
 
   return (
     <header data-print-hide className="flex items-center justify-between px-6 py-3 border-b border-slate-700 bg-slate-900 shrink-0">
-      <Link href="/" className="text-xl font-bold tracking-tight hover:text-blue-400 transition-colors">
-        <span className="text-white">Yo</span><span style={{ color: "#63b3ed" }}>Sched</span>
-      </Link>
+      {schedule ? (
+        <Link href={inSchedule("/")} className="text-xl font-bold tracking-tight hover:text-blue-400 transition-colors">
+          <span className="text-white">Yo</span><span style={{ color: "#63b3ed" }}>Sched</span>
+        </Link>
+      ) : (
+        // A directory page: entering a schedule is always a full page load (S3a).
+        <a href={`${BASE_PATH}/go`} className="text-xl font-bold tracking-tight hover:text-blue-400 transition-colors">
+          <span className="text-white">Yo</span><span style={{ color: "#63b3ed" }}>Sched</span>
+        </a>
+      )}
       <nav className="flex items-center gap-1">
-        {NAV_ITEMS.filter((item) => !item.requiredPermission || [item.requiredPermission].flat().every((p) => permissions.includes(p))).map((item) => {
-          const active = item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
+        {(schedule ? NAV_ITEMS : []).filter((item) => !item.requiredPermission || [item.requiredPermission].flat().every((p) => permissions.includes(p))).map((item) => {
+          const active = item.href === "/" ? here === "/" : here.startsWith(item.href);
           return (
             <Link
               key={item.href}
-              href={item.href}
+              href={inSchedule(item.href)}
               className={[
                 "px-3 py-1 text-sm rounded transition-colors",
                 active
@@ -56,17 +69,34 @@ export function NavHeader() {
           );
         })}
       </nav>
+      {schedule && schedule.schedules.length >= 2 && (
+        // Card #612 S3a: switching schedules is a full page load (the browser's state is per schedule).
+        <select
+          aria-label="Schedule"
+          data-schedule-switcher
+          value={schedule.prefix}
+          onChange={(e) => { window.location.assign(`${BASE_PATH}${e.target.value}/`); }}
+          className="bg-slate-800 border border-slate-700 rounded px-2 py-1 text-sm text-slate-200"
+        >
+          {schedule.schedules.map((s) => (
+            <option key={s.prefix} value={s.prefix}>
+              {new Set(schedule.schedules.map((x) => x.companySlug)).size > 1 ? `${s.companySlug} · ${s.name}` : s.name}
+            </option>
+          ))}
+        </select>
+      )}
       {session?.user && (
         <div className="flex items-center gap-3">
-          <BackupDuePill />
-          <Link href="/account" className="flex items-center gap-2 px-2.5 py-1 rounded border border-slate-700 hover:border-slate-500 hover:bg-slate-800 transition-colors">
+          {schedule && <BackupDuePill />}
+          {/* The account page is a directory page: leaving the schedule is a full page load. */}
+          <a href={`${BASE_PATH}/account`} className="flex items-center gap-2 px-2.5 py-1 rounded border border-slate-700 hover:border-slate-500 hover:bg-slate-800 transition-colors">
             <span className="text-sm text-slate-200">{session.user.name}</span>
             {groupName && (
               <span className={`inline-block w-[88px] text-center text-xs py-0.5 rounded ${GROUP_BADGE[groupName] || "bg-slate-600 text-slate-300"}`}>
                 {groupName}
               </span>
             )}
-          </Link>
+          </a>
           <button
             onClick={async () => {
               await signOut({ redirect: false });

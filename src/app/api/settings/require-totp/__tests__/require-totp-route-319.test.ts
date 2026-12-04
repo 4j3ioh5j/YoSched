@@ -43,28 +43,13 @@ describe("/api/settings/require-totp (card #319)", () => {
     expect(await r.json()).toEqual({ requireTotp: true, pendingLogins: 3 });
   });
 
-  it("PUT needs settings:edit", async () => {
-    st.guard = { error: NextResponse.json({}, { status: 403 }), session: null };
-    expect((await PUT(req({ requireTotp: true }))).status).toBe(403);
-    expect(st.perm[0]).toBe("settings:edit");
+  it("card #612 S3a: PUT is gone (410): the switch moved to the server security settings; nothing is written", async () => {
+    for (const body of [{ requireTotp: true }, { requireTotp: false }, { requireTotp: "yes" }]) {
+      const r = await (PUT as unknown as (r: NextRequest) => Promise<Response>)(req(body));
+      expect(r.status).toBe(410);
+      expect((await r.json()).error).toMatch(/moved to server security settings/);
+    }
     expect(st.writes).toHaveLength(0);
-  });
-
-  it("ON is refused while the caller has no two-factor of their own", async () => {
-    st.me = { totpEnabled: false };
-    expect((await PUT(req({ requireTotp: true }))).status).toBe(409);
-    expect(st.writes).toHaveLength(0);
-  });
-
-  it("ON with two-factor set up, and OFF always, are saved", async () => {
-    expect((await PUT(req({ requireTotp: true }))).status).toBe(200);
-    st.me = { totpEnabled: false };
-    expect((await PUT(req({ requireTotp: false }))).status).toBe(200);
-    expect(st.writes).toHaveLength(2);
-    expect(st.writes[0]).toMatchObject({ update: { requireTotp: true }, create: { requireTotp: true } });
-  });
-
-  it("a non-boolean is a 400", async () => {
-    expect((await PUT(req({ requireTotp: "yes" }))).status).toBe(400);
+    expect(st.perm).toHaveLength(0);
   });
 });

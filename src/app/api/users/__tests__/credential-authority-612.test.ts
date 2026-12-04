@@ -29,7 +29,7 @@ vi.mock("@/lib/directory/logins", () => {
     loginReach: async () => [],
     recentLoginLogs: async () => { st.calls.push("recentLoginLogs"); return []; },
     createLogin: rec("createLogin"), deleteLogin: rec("deleteLogin"), adminSetEmail: rec("adminSetEmail"),
-    adminSetPassword: rec("adminSetPassword"), adminResetTotp: rec("adminResetTotp"), setServerAdmin: rec("setServerAdmin"),
+    adminSetPassword: rec("adminSetPassword"), adminResetTotp: rec("adminResetTotp"), setServerAdmin: rec("setServerAdmin"), adminUpdateLogin: rec("adminUpdateLogin"),
     ServerAdminGuardError: class extends Error {},
   };
 });
@@ -50,7 +50,7 @@ import { POST as resetPOST } from "../reset/route";
 import { GET as logsGET } from "../../login-logs/route";
 
 const req = (body: unknown) => ({ json: async () => body }) as unknown as NextRequest;
-const CREDENTIAL_CALLS = ["createLogin", "adminSetEmail", "adminSetPassword", "adminResetTotp", "setServerAdmin", "recentLoginLogs"];
+const CREDENTIAL_CALLS = ["createLogin", "adminUpdateLogin", "adminSetEmail", "adminSetPassword", "adminResetTotp", "setServerAdmin", "recentLoginLogs"];
 
 beforeEach(() => {
   st.serverAdmin = false;
@@ -123,7 +123,7 @@ describe("a server administrator", () => {
     expect((await genPOST(req({ id: "r1" }))).status).toBe(200);
     expect((await resetTotpPOST(req({ userId: "r1" }))).status).toBe(200);
     expect((await usersPUT(req({ id: "r1", isServerAdmin: true }))).status).toBe(200);
-    expect(st.calls).toEqual(["adminSetPassword", "adminSetPassword", "adminResetTotp", "setServerAdmin"]);
+    expect(st.calls).toEqual(["adminUpdateLogin", "adminSetPassword", "adminResetTotp", "adminUpdateLogin"]);
   });
 
   it("reads the sign-in history", async () => {

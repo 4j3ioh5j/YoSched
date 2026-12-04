@@ -9,9 +9,10 @@ const st = vi.hoisted(() => ({
   updates: [] as { where: Record<string, unknown>; data: Record<string, unknown> }[],
   count: 1,
   required: false,
+  actors: [] as unknown[],
 }));
 vi.mock("@/lib/auth-guard", () => ({
-  getSession: async (_p: unknown, o: Record<string, unknown>) => { st.opts.push(o); return { error: null, session: { user: { id: "u1", email: "a@x" } }, userId: "row1", loginId: "u1" }; },
+  getDirectorySession: async (o: Record<string, unknown>) => { st.opts.push(o); return { error: null, session: { user: { id: "u1", email: "a@x" } }, userId: "row1", loginId: "u1", actor: { loginId: "u1", sv: 3, ep: "E" } }; },
   isTotpRequired: async () => st.required,
 }));
 // Card #612 S2: two-factor state lives on the directory login (src/lib/directory/logins.ts).
@@ -22,6 +23,11 @@ vi.mock("@/lib/directory/client", () => ({
     update: async (a: Upd) => { st.updates.push(a); return {}; },
   } }),
 }));
+// Card #612 S3a: the write runs in dirWrite with the session's claims (rechecked there).
+vi.mock("@/lib/directory/dir-write", async () => {
+  const { dirPrisma } = await import("@/lib/directory/client");
+  return { dirWrite: async (o: { actor?: unknown }, fn: (tx: unknown, c: unknown) => unknown) => { st.actors.push(o.actor); return fn(dirPrisma(), { logins: new Map(), epoch: "E" }); } };
+});
 vi.mock("@/lib/crypto", () => ({ encrypt: (s: string) => `enc(${s})` }));
 vi.mock("otplib", () => ({ generateSecret: () => "S", generateURI: () => "otpauth://x", verifySync: () => ({ valid: true }) }));
 vi.mock("qrcode", () => ({ toDataURL: async () => "data:," }));
@@ -29,7 +35,7 @@ vi.mock("qrcode", () => ({ toDataURL: async () => "data:," }));
 import { GET, POST, DELETE } from "../route";
 
 const req = (body: unknown) => ({ json: async () => body }) as unknown as NextRequest;
-beforeEach(() => { st.opts = []; st.updates = []; st.count = 1; st.required = false; });
+beforeEach(() => { st.opts = []; st.updates = []; st.count = 1; st.required = false; st.actors = []; });
 
 describe("/api/auth/totp (card #319)", () => {
   it("GET and POST let a setup-only session through", async () => {
@@ -60,5 +66,11 @@ describe("/api/auth/totp (card #319)", () => {
     expect((await DELETE()).status).toBe(409);
     expect(st.updates).toHaveLength(0);
     expect(st.opts[0].allowPendingTotpSetup).toBeUndefined();
+  });
+
+  it("card #612 S3a: each write names the session's claims", async () => {
+    await POST(req({ secret: "S", code: "123456" }));
+    await DELETE();
+    expect(st.actors).toEqual([{ loginId: "u1", sv: 3, ep: "E" }, { loginId: "u1", sv: 3, ep: "E" }]);
   });
 });

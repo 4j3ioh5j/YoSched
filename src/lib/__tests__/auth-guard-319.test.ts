@@ -9,11 +9,12 @@ const state = vi.hoisted(() => ({
   epoch: "E1",
 }));
 vi.mock("../auth", () => ({ auth: async () => state.session }));
+vi.mock("../directory/server-settings", () => ({ getServerSettings: async () => ({ requireTotp: state.requireTotp === true, deviceTrustDays: 30 }) }));
 vi.mock("../auth-epoch", () => ({ getEpoch: async () => state.epoch }));
 vi.mock("../prisma", () => ({
   prisma: {
     user: { findUnique: async () => state.dbUser },
-    schedulingPreferences: { findFirst: async () => ({ requireTotp: state.requireTotp }) },
+    schedulingPreferences: { findFirst: async () => { throw new Error("card #612 S3a: the policy is read from the directory"); } },
   },
 }));
 // Card #612 S2: sign-in state (session version, forced change, two-factor) is the directory

@@ -5,7 +5,7 @@ import { DEFAULT_DATE_FORMAT } from "@/lib/date-format";
 import { EquityPage } from "./equity-page";
 import { NavHeader } from "../nav-header";
 import { getPageSession } from "@/lib/auth-guard";
-import { redirect } from "next/navigation";
+import { schedRedirect } from "@/lib/sched-redirect";
 
 export const dynamic = "force-dynamic";
 
@@ -19,7 +19,7 @@ export default async function Equity({ searchParams }: { searchParams: Promise<{
   // is the schedule itself. Do not drop schedule:view here without moving the
   // raw-data computation back to the server (see docs/statistics-revamp-plan.md).
   const session = await getPageSession(["statistics:view", "schedule:view"]);
-  if (session.error) redirect("/");
+  if (session.error) return schedRedirect("/");
   const canManageViews = session.permissions.includes("statistics:manage");
   const [{ raw, schedPrefs }, payPeriods] = await Promise.all([loadRawStatsData(), getPayPeriods()]);
 

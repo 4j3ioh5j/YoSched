@@ -14,8 +14,12 @@ export const LOGIN_COLUMNS = ["id", "email", "name", "passwordHash", "totpSecret
   "mustChangePassword", "sessionVersion", "isServerAdmin", "createdAt", "updatedAt"] as const;
 const REQUIRED = ["id", "name", "totpEnabled", "failedAttempts", "mustChangePassword", "sessionVersion", "isServerAdmin", "createdAt", "updatedAt"];
 
+/** Card #612 S3a: the server's security settings (yosched_dir.server_settings). */
+export type ServerSecurity = { requireTotp: boolean; deviceTrustDays: number };
+
 export type DirectoryPayload = {
-  format: 2;
+  /** 3 (S3a): carries serverSettings. 2: an older file, without them (a restore leaves them alone). */
+  format: 2 | 3;
   kind: "directory";
   appVersion: string;
   createdAt: string;
@@ -26,6 +30,8 @@ export type DirectoryPayload = {
    *  A restore sets exactly these links in those schedules. Absent in a 0.670.0 file. */
   schedules?: string[];
   links?: DirectoryLink[];
+  /** Card #612 S3a: required in format 3, absent in format 2. */
+  serverSettings?: ServerSecurity;
 };
 export type DirectoryLink = { scheduleId: string; userId: string; loginId: string };
 const LINK_KEYS = ["scheduleId", "userId", "loginId"];
@@ -69,9 +75,12 @@ export async function buildDirectoryPayload(db: Db, migrations: string[], secret
       `SELECT u."id" AS u, u."loginId" AS l FROM "${sc.schemaName}"."users" u JOIN yosched_dir."logins" l ON l."id" = u."loginId" ORDER BY u."id"`);
     for (const r of rs) links.push({ scheduleId: sc.id, userId: r.u, loginId: r.l });
   }
+  // Card #612 S3a: the server's security settings travel with the logins (format 3).
+  const serverSettings = await readServerSecurity(db);
   const payload: DirectoryPayload = {
-    format: 2, kind: "directory", ...meta, migrations, counts: { logins: rows.length, links: links.length }, tables: { logins: rows },
+    format: serverSettings ? 3 : 2, kind: "directory", ...meta, migrations, counts: { logins: rows.length, links: links.length }, tables: { logins: rows },
     schedules: schedules.map((sc) => sc.id), links,
+    ...(serverSettings ? { serverSettings } : {}),
   };
   try { validateDirectoryPayload(payload, migrations); } catch (e) {
     if (e instanceof BackupFileError) fail(`This logins backup couldn't be restored, so it wasn't made: ${e.message}`);
@@ -85,7 +94,7 @@ export function validateDirectoryPayload(raw: unknown, applied: string[]): Direc
   const p = raw as DirectoryPayload;
   if (!p || typeof p !== "object") fail("The backup file's contents are not in the expected shape");
   if (p.kind !== "directory") fail("This is a schedule backup, not a logins backup. Restore it as a schedule backup.");
-  if (p.format !== 2 || !Array.isArray(p.migrations) || !p.tables || !Array.isArray(p.tables.logins) || !p.counts) fail("The backup file's contents are not in the expected shape");
+  if ((p.format !== 2 && p.format !== 3) || !Array.isArray(p.migrations) || !p.tables || !Array.isArray(p.tables.logins) || !p.counts) fail("The backup file's contents are not in the expected shape");
   const known = new Set(applied);
   if (p.migrations.some((m) => !known.has(m))) fail("This backup was made by a newer YoSched. Update YoSched first, then restore it.");
   const logins = p.tables.logins;
@@ -107,7 +116,42 @@ export function validateDirectoryPayload(raw: unknown, applied: string[]): Direc
   }
   if (!logins.some((l) => l.isServerAdmin === true)) fail("The backup has no server administrator, so nobody could manage sign-ins after restoring it");
   validateLinks(p, ids);
+  validateServerSecurity(p);
   return p;
+}
+
+/** Card #612 S3a: format 3 must carry the server's security settings, exactly; format 2 must not. */
+function validateServerSecurity(p: DirectoryPayload): void {
+  const has = Object.prototype.hasOwnProperty.call(p, "serverSettings") && p.serverSettings !== undefined;
+  if (p.format === 2) {
+    if (has) fail("The backup file's contents are not in the expected shape");
+    return;
+  }
+  const s = p.serverSettings as Record<string, unknown> | undefined;
+  if (!has || !s || typeof s !== "object" || Array.isArray(s)) fail("The backup's server security settings are missing");
+  const keys = Object.keys(s!).sort();
+  if (keys.join() !== "deviceTrustDays,requireTotp") fail("The backup's server security settings are damaged");
+  const days = s!.deviceTrustDays;
+  if (typeof s!.requireTotp !== "boolean" || typeof days !== "number" || !Number.isInteger(days) || days < 1 || days > 365) {
+    fail("The backup's server security settings are damaged");
+  }
+}
+
+/** The server's security settings, or null where the directory has no settings table yet. */
+async function readServerSecurity(db: Db): Promise<ServerSecurity | null> {
+  const [{ t }] = await db.query<{ t: string | null }>(`SELECT to_regclass('yosched_dir."server_settings"')::text AS t`);
+  if (!t) return null;
+  const [row] = await db.query<ServerSecurity>(`SELECT "requireTotp", "deviceTrustDays" FROM yosched_dir."server_settings" WHERE "id" = 'default'`);
+  return row ? { requireTotp: row.requireTotp, deviceTrustDays: row.deviceTrustDays } : null;
+}
+
+/** Card #612 S3a: a format-3 restore sets the server's security settings (their mirror writes the
+ *  first schedule's copy); a format-2 file leaves them alone. In the caller's transaction. */
+export async function restoreServerSecurity(db: Db, payload: DirectoryPayload): Promise<void> {
+  if (payload.format !== 3 || !payload.serverSettings) return;
+  const n = await db.exec(`UPDATE yosched_dir."server_settings" SET "requireTotp" = $1, "deviceTrustDays" = $2, "updatedAt" = now() WHERE "id" = 'default'`,
+    payload.serverSettings.requireTotp, payload.serverSettings.deviceTrustDays);
+  if (n !== 1) throw new Error("Restore check failed for server_settings: no settings row");
 }
 
 /** Card #612 S2c: the schedules and links parts, both or neither (a 0.670.0 file has neither). */
@@ -146,6 +190,7 @@ export async function restoreDirectoryFirstRun(db: Db, payload: DirectoryPayload
   await db.exec(`LOCK TABLE yosched_dir."logins" IN ACCESS EXCLUSIVE MODE`);
   const [{ n }] = await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM yosched_dir."logins"`);
   if (n > 0) fail("This server already has logins, so a logins backup can only be restored on a fresh server.");
+  await restoreServerSecurity(db, payload); // card #612 S3a: format 3 only
   const rows = payload.tables.logins.map((l) => (typeof l.totpSecret === "string" && l.totpSecret ? { ...l, totpSecret: secrets.protect(l.totpSecret) } : l));
   if (!rows.length) return 0;
   const cols = Object.keys(rows[0]).map((c) => `"${c.replace(/"/g, "")}"`).join(", ");

@@ -27,7 +27,7 @@ function fnBody(src: string, name: string): string {
 }
 
 describe("session version moves on every credential change (card #319)", () => {
-  it.each(["setOwnPassword", "enrollOwnTotp", "disableOwnTotp", "adminSetPassword", "adminResetTotp", "adminSetEmail"])(
+  it.each(["setOwnPassword", "enrollOwnTotp", "disableOwnTotp", "adminSetPassword", "adminResetTotp", "adminSetEmail", "adminUpdateLogin"])(
     "logins.ts %s bumps it", (name) => {
       expect(fnBody(read(LOGINS), name)).toMatch(BUMP);
     });
@@ -38,8 +38,7 @@ describe("session version moves on every credential change (card #319)", () => {
     ["app/api/auth/totp/route.ts", "disableOwnTotp("],
     ["app/api/users/generate-password/route.ts", "adminSetPassword("],
     ["app/api/users/reset-totp/route.ts", "adminResetTotp("],
-    ["app/api/users/route.ts", "adminSetPassword("],
-    ["app/api/users/route.ts", "adminSetEmail("],
+    ["app/api/users/route.ts", "adminUpdateLogin("],
   ])("%s writes through %s", (rel, call) => {
     expect(read(rel)).toContain(call);
   });

@@ -1,6 +1,6 @@
 "use client";
 
-import { BASE_PATH } from "@/lib/base-path";
+import { prefixFetchPath, schedulePrefixOf, ScheduleFetchError } from "@/lib/fetch-prefix";
 
 // The app is served under BASE_PATH (Next.js `basePath`). Next automatically
 // prefixes <Link>, router navigations, static assets and next/image with it — but a
@@ -14,16 +14,12 @@ import { BASE_PATH } from "@/lib/base-path";
 
 const FLAG = "__yoschedBasePathFetchPatched";
 
+// Card #612 S3a: the schedule this page was loaded for, captured once at boot (entering another
+// schedule is always a full page load). See src/lib/fetch-prefix.ts for the rules.
+const BOOT_PREFIX = typeof window !== "undefined" ? schedulePrefixOf(window.location.pathname) : null;
+
 function prefixPath(path: string): string {
-  if (
-    path.startsWith("/") &&
-    !path.startsWith("//") &&
-    path !== BASE_PATH &&
-    !path.startsWith(BASE_PATH + "/")
-  ) {
-    return BASE_PATH + path;
-  }
-  return path;
+  return prefixFetchPath(path, BOOT_PREFIX, schedulePrefixOf(window.location.pathname));
 }
 
 if (typeof window !== "undefined") {
@@ -32,7 +28,16 @@ if (typeof window !== "undefined") {
     w[FLAG] = true;
     const originalFetch = window.fetch.bind(window);
 
+    // A refused schedule request (ScheduleFetchError) reaches the caller as a rejected promise, like any fetch failure.
     window.fetch = function patchedFetch(input: RequestInfo | URL, init?: RequestInit) {
+      try {
+        return routeFetch(input, init);
+      } catch (e) {
+        return Promise.reject(e);
+      }
+    };
+
+    function routeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
       // Plain string URL — the common case (fetch("/api/…")).
       if (typeof input === "string") {
         return originalFetch(prefixPath(input), init);
@@ -57,12 +62,13 @@ if (typeof window !== "undefined") {
               return originalFetch(new Request(u.toString(), input), init);
             }
           }
-        } catch {
+        } catch (e) {
+          if (e instanceof ScheduleFetchError) throw e; // never send it unprefixed instead
           // Fall through to the unmodified request on any URL parse failure.
         }
         return originalFetch(input, init);
       }
       return originalFetch(input as RequestInfo, init);
-    };
+    }
   }
 }

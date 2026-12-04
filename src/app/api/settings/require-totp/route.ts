@@ -1,8 +1,8 @@
 import { prisma } from "@/lib/prisma";
 import { getSession, isTotpRequired } from "@/lib/auth-guard";
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { gated } from "@/lib/write-gate";
-import { getLogin, getLogins } from "@/lib/directory/logins";
+import { getLogins } from "@/lib/directory/logins";
 
 /** Active logins of this schedule that have not set up two-factor sign-in (card #612 S2: from the directory). */
 async function countActiveWithoutTotp(): Promise<number> {
@@ -11,8 +11,9 @@ async function countActiveWithoutTotp(): Promise<number> {
   return rows.filter((r) => !logins.get(r.loginId!)?.totpEnabled).length;
 }
 
-// Card #319: "Require two-factor sign-in for every login" (Users page, next to the trusted
-// device days). When on, a login without two-factor can only set it up after signing in.
+// Card #319: "Require two-factor sign-in for every login". When on, a login without two-factor
+// can only set it up after signing in. Card #612 S3a: a server security setting now; this GET
+// reads it from the directory for the Users page's notice (with this schedule's pending count).
 
 async function handleGET() {
   const { error } = await getSession("users:view");
@@ -24,29 +25,11 @@ async function handleGET() {
   return NextResponse.json({ requireTotp, pendingLogins });
 }
 
-async function handlePUT(req: NextRequest) {
-  const { error, loginId } = await getSession("settings:edit");
-  if (error) return error;
-
-  const body = await req.json().catch(() => null);
-  const requireTotp = body?.requireTotp;
-  if (typeof requireTotp !== "boolean") {
-    return NextResponse.json({ error: "requireTotp must be true or false" }, { status: 400 });
-  }
-
-  if (requireTotp) {
-    const me = await getLogin(loginId!);
-    if (!me?.totpEnabled) {
-      return NextResponse.json({ error: "Set up two-factor sign-in for your own login first (Account page), then turn this on." }, { status: 409 });
-    }
-  }
-
-  await prisma.schedulingPreferences.upsert({
-    where: { id: "default" },
-    update: { requireTotp },
-    create: { id: "default", requireTotp },
-  });
-  return NextResponse.json({ requireTotp });
+/** Card #612 S3a (r3 R2): the switch moved to the server security settings (a server
+ *  administrator's, /api/dir/security-settings). An old browser bundle that still sends it
+ *  changes nothing. */
+async function handlePUT() {
+  return NextResponse.json({ error: "This setting moved to server security settings. Reload the page." }, { status: 410 });
 }
 
 export const GET = gated(handleGET);

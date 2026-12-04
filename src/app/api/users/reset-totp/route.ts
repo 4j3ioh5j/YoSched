@@ -23,7 +23,7 @@ async function handlePOST(req: NextRequest) {
     return NextResponse.json({ error: "Cannot reset TOTP for a user above your group level" }, { status: 403 });
   }
 
-  await adminResetTotp(targetUser.loginId); // card #319: ends its sessions and trusted devices
+  await adminResetTotp(result.actor, targetUser.loginId); // card #319: ends its sessions and trusted devices
 
   return NextResponse.json({ ok: true });
 }

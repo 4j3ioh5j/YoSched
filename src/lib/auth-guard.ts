@@ -1,11 +1,14 @@
 import { auth } from "./auth";
 import { prisma } from "./prisma";
 import { NextResponse } from "next/server";
-import { redirect } from "next/navigation";
+import { redirect, notFound } from "next/navigation";
+import { NoScheduleError } from "./schedule-context";
 import { ACCOUNT_PATH, MUST_CHANGE_QUERY } from "./must-change-password";
 import { effectivePermissions } from "./permissions";
 import { getEpoch } from "./auth-epoch";
-import { getLogin } from "./directory/logins";
+import { getLogin, type Login } from "./directory/logins";
+import { getServerSettings } from "./directory/server-settings";
+import type { ActorClaims } from "./directory/dir-write";
 import { sessionAccess, SETUP_2FA_QUERY, type SessionClaims } from "./require-totp";
 
 export type Permission =
@@ -28,6 +31,8 @@ type SessionOk = {
   loginId: string;
   /** Owner decision #87: only server administrators manage sign-in details. */
   isServerAdmin: boolean;
+  /** Card #612 S3a: the session's claims, rechecked under the row lock by every login write. */
+  actor: ActorClaims;
   permissions: string[];
   groupLevel: number;
   groupName: string;
@@ -46,6 +51,7 @@ type SessionErr = {
   userId?: undefined;
   loginId?: undefined;
   isServerAdmin?: undefined;
+  actor?: undefined;
   permissions?: undefined;
   groupLevel?: undefined;
   groupName?: undefined;
@@ -63,12 +69,17 @@ export type SessionOptions = {
   allowPendingTotpSetup?: boolean;
 };
 
+/** The claims a login write rechecks (src/lib/directory/dir-write.ts). */
+export function actorOf(claims: SessionClaims, loginId: string): ActorClaims {
+  return { loginId, sv: (claims as { sv?: number }).sv, ep: (claims as { ep?: string }).ep };
+}
+
 const unauthorized = (): SessionErr => ({ error: NextResponse.json({ error: "Unauthorized" }, { status: 401 }), session: null });
 
-/** Card #319: is two-factor sign-in required for every login (Users page switch)? */
+/** Card #319: is two-factor sign-in required for every login? A server security setting, in the
+ *  directory since card #612 S3a. */
 export async function isTotpRequired(): Promise<boolean> {
-  const prefs = await prisma.schedulingPreferences.findFirst({ select: { requireTotp: true } });
-  return prefs?.requireTotp === true;
+  return (await getServerSettings()).requireTotp === true;
 }
 
 export async function getSession(required?: Permission | Permission[], opts: SessionOptions = {}): Promise<SessionResult> {
@@ -88,7 +99,11 @@ export async function getSession(required?: Permission | Permission[], opts: Ses
     }),
   ]);
 
-  if (!login || !dbUser || !dbUser.isActive) return unauthorized();
+  if (!login) return unauthorized();
+  // Card #612 S3a: a login with no users row in THIS schedule gets 404 (the address names a
+  // schedule it has no access to; whether that schedule exists is not revealed).
+  if (!dbUser) return { error: NextResponse.json({ error: "Not found" }, { status: 404 }), session: null };
+  if (!dbUser.isActive) return unauthorized();
 
   // Card #319: the session's generation and what it proved at sign-in, judged against the
   // database on every call. A revoked token (older session version, or issued before the
@@ -135,9 +150,52 @@ export async function getSession(required?: Permission | Permission[], opts: Ses
   const user = session.user!;
   return {
     error: null, session: { user: user as { id: string } },
-    userId: dbUser.id, loginId: login.id, isServerAdmin: login.isServerAdmin,
+    userId: dbUser.id, loginId: login.id, isServerAdmin: login.isServerAdmin, actor: actorOf(session.user as SessionClaims, login.id),
     permissions, groupLevel, groupName, staffId: dbUser.staffId,
   };
+}
+
+type DirectorySessionOk = {
+  error: null;
+  /** The token's claims (card #319: secondFactor, sv, ep, totpVerifiedAt). */
+  session: { user: { id: string; email?: string | null; name?: string | null } };
+  loginId: string;
+  login: Login;
+  isServerAdmin: boolean;
+  /** The session's claims, rechecked under the row lock by every login write. */
+  actor: ActorClaims;
+  mustChangePassword?: undefined;
+  mustSetUpTotp?: undefined;
+};
+
+/** Card #612 S3a: the session of a DIRECTORY request (sign-in, account, the logins backup, the
+ *  server security settings): the login alone, no schedule. The same checks as getSession on the
+ *  login (session version, epoch, a pending password change, a required two-factor setup);
+ *  serverAdmin: also require a server administrator (403). */
+export async function getDirectorySession(opts: SessionOptions & { serverAdmin?: boolean } = {}): Promise<DirectorySessionOk | SessionErr> {
+  const session = await auth();
+  if (!session?.user?.id) return unauthorized();
+  const login = await getLogin(session.user.id);
+  if (!login) return unauthorized();
+  const [epoch, requireTotp] = await Promise.all([getEpoch(), isTotpRequired()]);
+  const access = sessionAccess(session.user as SessionClaims, login, epoch, requireTotp);
+  if (access === "signin") return unauthorized();
+  if (login.mustChangePassword && !opts.allowPendingPasswordChange) {
+    return {
+      error: NextResponse.json({ error: "You must change your password before continuing", mustChangePassword: true }, { status: 403 }),
+      session: null,
+      mustChangePassword: true,
+    };
+  }
+  if (access === "setup" && !opts.allowPendingTotpSetup) {
+    return {
+      error: NextResponse.json({ error: "Set up two-factor sign-in before continuing", mustSetUpTotp: true }, { status: 403 }),
+      session: null,
+      mustSetUpTotp: true,
+    };
+  }
+  if (opts.serverAdmin && !login.isServerAdmin) return { error: NextResponse.json({ error: "Forbidden" }, { status: 403 }), session: null };
+  return { error: null, session: { user: session.user as { id: string } }, loginId: login.id, login, isServerAdmin: login.isServerAdmin, actor: actorOf(session.user as SessionClaims, login.id) };
 }
 
 /** getSession for server-rendered PAGES: a pending password change (or, card #319, a
@@ -145,7 +203,9 @@ export async function getSession(required?: Permission | Permission[], opts: Ses
  *  (the database decides, so this also catches a session token that doesn't know yet).
  *  Any other error is returned for the page to handle as before. */
 export async function getPageSession(required?: Permission | Permission[]): Promise<SessionResult> {
-  const result = await getSession(required);
+  // Card #612 S3a (REVIEW #4055 follow-up): an address naming no schedule is the not-found page,
+  // not an unhandled error.
+  const result = await getSession(required).catch((e: unknown) => { if (e instanceof NoScheduleError) notFound(); throw e; });
   if (result.error && result.mustChangePassword) redirect(`${ACCOUNT_PATH}?${MUST_CHANGE_QUERY}=1`);
   if (result.error && result.mustSetUpTotp) redirect(`${ACCOUNT_PATH}?${SETUP_2FA_QUERY}=1`);
   return result;

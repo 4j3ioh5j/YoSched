@@ -1,6 +1,9 @@
 import type { Metadata } from "next";
 import { Archivo_Narrow, Geist, Geist_Mono } from "next/font/google";
+import { headers } from "next/headers";
 import { Providers } from "./providers";
+import { ScheduleShell } from "./schedule-shell";
+import { SCHEDULE_HEADER } from "@/lib/address";
 import { SITE_URL, canonicalUrl } from "@/lib/base-path";
 import "./globals.css";
 
@@ -57,18 +60,20 @@ export const metadata: Metadata = {
   },
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  const address = (await headers()).get(SCHEDULE_HEADER);
   return (
     <html
       lang="en"
       className={`${geistSans.variable} ${geistMono.variable} ${printNarrow.variable} h-full antialiased`}
     >
       <body className="min-h-full flex flex-col">
-        <Providers>{children}</Providers>
+        {/* Card #612 S3a: under a schedule address, the schedule's providers wrap the page. */}
+        <Providers>{address ? <ScheduleShell address={address}>{children}</ScheduleShell> : children}</Providers>
       </body>
     </html>
   );

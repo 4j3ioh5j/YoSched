@@ -21,6 +21,8 @@ describe("card #612 source rules", () => {
   it("every advisory lock goes through the schedule-scoped helper", () => {
     const offenders = files(SRC)
       .filter((f) => !f.endsWith(path.join("lib", "advisory-lock.ts")))
+      // Card #612 S3a: the server-admins lock spans every schedule (the key assert_usable_server_admin takes).
+      .filter((f) => !f.endsWith(path.join("lib", "directory", "dir-write.ts")))
       .filter((f) => /pg_(try_)?advisory/.test(readFileSync(f, "utf8")))
       .map((f) => path.relative(SRC, f));
     expect(offenders).toEqual([]);

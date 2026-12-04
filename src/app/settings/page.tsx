@@ -21,15 +21,15 @@ import { parseLeavePolicy } from "@/lib/leave-policy";
 import { parseStaffOrderCriteria } from "@/lib/staff-order";
 import { parseHoursPolicy } from "@/lib/autogen-hours-policy";
 import { parseActivationWorked, parseActivationNever, parseActivationNewHire } from "@/lib/shift-activation";
-import { redirect } from "next/navigation";
 import { effectiveFte } from "@/lib/fte";
 import { aboutInfo } from "@/lib/about";
+import { schedRedirect } from "@/lib/sched-redirect";
 
 export const dynamic = "force-dynamic";
 
 export default async function Settings() {
-  const { error, permissions } = await getPageSession("settings:view");
-  if (error) redirect("/");
+  const { error, permissions, isServerAdmin } = await getPageSession("settings:view");
+  if (error) return schedRedirect("/");
   const canEditSettings = permissions!.includes("settings:edit");
   const canEditAutoGenPriority = permissions!.includes("settings:autogen-priority");
   const [shiftTypes, staffingReqs, payPeriods, holidays, desirabilityWeights, schedulingPrefsRow, departmentTargets, employmentTypes, equityFactors, followRules, followAvoids, requiredFollowers, countColumns, printColumnRules, printAggregateColumns, autoGenFactors, autoGenProfiles, staffRows] = await Promise.all([
@@ -293,6 +293,7 @@ export default async function Settings() {
         canEdit={canEditSettings}
         canEditAutoGenPriority={canEditAutoGenPriority}
         canBackup={permissions!.includes("data:backup")}
+        isServerAdmin={isServerAdmin === true}
         about={aboutInfo({
           version: process.env.YOSCHED_VERSION,
           commit: process.env.YOSCHED_COMMIT,

@@ -1,6 +1,6 @@
 {
   "name": "yosched",
-  "version": "0.671.1",
+  "version": "0.672.0",
   "private": true,
   "author": {
     "name": "YoLogiq.com",
@@ -15,7 +15,8 @@
     "test:watch": "vitest",
     "test:fast": "tsc --noEmit && vitest run",
     "backfill:staff-logins": "tsx prisma/backfill-staff-logins.ts",
-    "backfill:manual-permission": "tsx prisma/backfill-manual-permission.ts"
+    "backfill:manual-permission": "tsx prisma/backfill-manual-permission.ts",
+    "deploy:schedules": "tsx prisma/deploy-schedules.ts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

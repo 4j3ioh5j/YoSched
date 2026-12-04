@@ -119,6 +119,7 @@ import { placeFileChanges } from "@/lib/file-change-places";
 import { FileChangePanelDialog, FileChangeGroupDialog } from "./file-change-panel-dialog";
 import { exportYearChoices } from "@/lib/export-filename";
 import { BASE_PATH } from "@/lib/base-path";
+import { schedGet, schedSet } from "@/lib/sched-storage";
 
 type AvailabilityRuleData = {
   type: string;
@@ -549,7 +550,7 @@ export function ScheduleGrid({
   useLayoutEffect(() => {
     if (typeof window === "undefined") return;
     try {
-      const raw = sessionStorage.getItem("yosched:viewMonth");
+      const raw = schedGet(sessionStorage, "yosched:viewMonth");
       if (!raw) return;
       const saved = JSON.parse(raw);
       if (
@@ -566,7 +567,7 @@ export function ScheduleGrid({
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
-      sessionStorage.setItem("yosched:viewMonth", JSON.stringify({ year: viewYear, month: viewMonth }));
+      schedSet(sessionStorage, "yosched:viewMonth", JSON.stringify({ year: viewYear, month: viewMonth }));
     } catch {
       /* ignore storage failures (private mode / quota) */
     }
@@ -587,13 +588,13 @@ export function ScheduleGrid({
   // browser; defaults to shown.
   const [showRequests, setShowRequests] = useState(() => {
     if (typeof window === "undefined") return true;
-    const saved = localStorage.getItem("yosched:showRequests");
+    const saved = schedGet(localStorage, "yosched:showRequests");
     return saved !== null ? saved === "true" : true;
   });
   const toggleShowRequests = useCallback(() => {
     setShowRequests((v) => {
       const next = !v;
-      try { localStorage.setItem("yosched:showRequests", String(next)); } catch { /* private mode / quota */ }
+      try { schedSet(localStorage, "yosched:showRequests", String(next)); } catch { /* private mode / quota */ }
       return next;
     });
   }, []);
@@ -605,11 +606,11 @@ export function ScheduleGrid({
   useLayoutEffect(() => {
     // A one-time restore from storage after hydration (the documented exception to this rule).
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    try { if (localStorage.getItem("yosched:showFileChanges") === "true") setShowFileChanges(true); } catch { /* private mode */ }
+    try { if (schedGet(localStorage, "yosched:showFileChanges") === "true") setShowFileChanges(true); } catch { /* private mode */ }
   }, []);
   const setFileChangesShown = useCallback((on: boolean) => {
     setShowFileChanges(on);
-    try { localStorage.setItem("yosched:showFileChanges", String(on)); } catch { /* private mode / quota */ }
+    try { schedSet(localStorage, "yosched:showFileChanges", String(on)); } catch { /* private mode / quota */ }
   }, []);
   const [pendingRead, setPendingRead] = useState<{ from: string; to: string; view: PendingView | null } | null>(null);
   // Bumped when the merge window stores new changes, so the marks are read again.
@@ -623,14 +624,14 @@ export function ScheduleGrid({
   useLayoutEffect(() => {
     // A one-time restore from storage after hydration (the documented exception to this rule).
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    try { if (localStorage.getItem("yosched:printColumnsOnly") === "true") setPrintColumnsOnly(true); } catch { /* private mode */ }
+    try { if (schedGet(localStorage, "yosched:printColumnsOnly") === "true") setPrintColumnsOnly(true); } catch { /* private mode */ }
   }, []);
   // Which requests the RQ overlay draws: "all" (any non-terminal + denied), or one
   // status in isolation. Lets the scheduler see, e.g., only what's still unfulfilled,
   // or audit what was denied, without losing the others. Persisted per browser.
   const [requestFilter, setRequestFilter] = useState<RequestFilter>(() => {
     if (typeof window === "undefined") return "all";
-    const saved = localStorage.getItem("yosched:requestFilter");
+    const saved = schedGet(localStorage, "yosched:requestFilter");
     return saved === "approved" || saved === "pending" || saved === "denied" ? saved : "all";
   });
   const [requestMenuOpen, setRequestMenuOpen] = useState(false);
@@ -651,8 +652,8 @@ export function ScheduleGrid({
     setShowRequests(true);
     setRequestMenuOpen(false);
     try {
-      localStorage.setItem("yosched:requestFilter", f);
-      localStorage.setItem("yosched:showRequests", "true");
+      schedSet(localStorage, "yosched:requestFilter", f);
+      schedSet(localStorage, "yosched:showRequests", "true");
     } catch { /* private mode / quota */ }
   }, []);
   // Request mode creates/edits PENDING requests, so a filter that hides pending
@@ -785,7 +786,7 @@ export function ScheduleGrid({
   const [showAllStaff, setShowAllStaff] = useState(false);
   const [showPPRows, setShowPPRows] = useState(() => {
     if (typeof window === "undefined") return true;
-    const saved = localStorage.getItem("yosched:showPPRows");
+    const saved = schedGet(localStorage, "yosched:showPPRows");
     return saved !== null ? saved === "true" : false;
   });
   const monthPickerRef = useRef<HTMLDivElement>(null);
@@ -1970,7 +1971,7 @@ export function ScheduleGrid({
     const next = !printColumnsOnly;
     clearColFocus();
     setPrintColumnsOnly(next);
-    try { localStorage.setItem("yosched:printColumnsOnly", String(next)); } catch { /* private mode / quota */ }
+    try { schedSet(localStorage, "yosched:printColumnsOnly", String(next)); } catch { /* private mode / quota */ }
   };
 
   function prevMonth() {
@@ -4687,7 +4688,7 @@ export function ScheduleGrid({
         </div>
         {/* Toolbar order: PP / RQ / Versions / Print (Show all staff trails when shown) */}
         <button
-          onClick={() => setShowPPRows((v) => { const next = !v; localStorage.setItem("yosched:showPPRows", String(next)); return next; })}
+          onClick={() => setShowPPRows((v) => { const next = !v; schedSet(localStorage, "yosched:showPPRows", String(next)); return next; })}
           className={["ml-4 px-3 py-1 text-sm rounded transition-colors", showPPRows ? "bg-indigo-700 hover:bg-indigo-600 text-indigo-100" : "bg-slate-700 hover:bg-slate-600 text-slate-400"].join(" ")}
           title="Toggle pay period hour totals"
         >

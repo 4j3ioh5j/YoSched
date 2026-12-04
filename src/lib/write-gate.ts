@@ -1,5 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { NoScheduleError, ScheduleUnavailableError, currentScheduleRef, resolveSchedule, runInSchedule } from "@/lib/schedule-context";
+import { readySchedules } from "@/lib/directory/schedules";
+import { SessionEndedError, NotServerAdminError } from "@/lib/directory/dir-write";
 
 // Card #314: the write fence. YoSched runs as ONE Node process, so a readers–writer gate in
 // memory is enough to keep a backup or restore from seeing — or being followed by — half of
@@ -19,7 +21,17 @@ export class GateMissingError extends Error {
 }
 
 type Mode = "shared" | "exclusive";
-export type GateOptions = { sharedWaitMs?: number; drainMs?: number };
+export type GateOptions = { sharedWaitMs?: number; drainMs?: number; name?: string };
+
+// Tests only (card #612 S3a, T6): every real acquisition, "<gate>:<mode>", in order.
+const LOG_KEY = Symbol.for("yosched.gateLog");
+export function setGateLogForTests(log: string[] | null): void {
+  (globalThis as unknown as Record<symbol, string[] | null>)[LOG_KEY] = log;
+}
+function logAcquire(name: string | undefined, mode: Mode): void {
+  const log = (globalThis as unknown as Record<symbol, string[] | null | undefined>)[LOG_KEY];
+  if (log && name) log.push(`${name}:${mode}`);
+}
 
 export function createWriteGate(opts: GateOptions = {}) {
   const sharedWaitMs = opts.sharedWaitMs ?? 120_000;
@@ -51,6 +63,7 @@ export function createWriteGate(opts: GateOptions = {}) {
     const ok = await waitUntil(() => !exclusiveHeld && pending === 0, sharedWaitMs);
     if (!ok) throw new GateBusyError();
     active++;
+    logAcquire(opts.name, "shared");
     try {
       return await als.run("shared", fn);
     } finally {
@@ -79,6 +92,7 @@ export function createWriteGate(opts: GateOptions = {}) {
       throw e;
     }
     pending--;
+    logAcquire(opts.name, "exclusive");
     try {
       return await als.run("exclusive", fn);
     } finally {
@@ -119,8 +133,30 @@ const gates = g.__yoschedWriteGates ?? (g.__yoschedWriteGates = new Map<string, 
 
 export function gateFor(scheduleId: string): Gate {
   let gate = gates.get(scheduleId);
-  if (!gate) { gate = createWriteGate(); gates.set(scheduleId, gate); }
+  if (!gate) { gate = createWriteGate({ name: scheduleId }); gates.set(scheduleId, gate); }
   return gate;
+}
+
+// Card #612 S3a (r4 layer 1): the DIRECTORY gate. Logins, the server settings, the auth epoch
+// and the server-admins check span every schedule, so a restore of ANY kind fences the whole
+// server: it holds this gate EXCLUSIVE, then every ready schedule's gate (withRestoreFence).
+// Every schedule request and every directory request holds it SHARED, a schedule request
+// before its own schedule's gate. The order is always "@directory" → schedule gates by id
+// ascending, so no holder of a schedule gate ever waits on "@directory". (Not a schedule id:
+// ids are cuids, which never start with "@".)
+export const DIRECTORY_GATE = "@directory";
+const directoryGate = (): Gate => gateFor(DIRECTORY_GATE);
+
+/** Every restore (a schedule's, both first-run phases, the logins restore) runs inside this:
+ *  in-flight requests of every schedule and of the directory finish first, and none starts
+ *  until the restore is done. One restore at a time, server-wide. */
+export async function withRestoreFence<T>(fn: () => Promise<T>): Promise<T> {
+  return directoryGate().exclusive(async () => {
+    // Read under the directory gate: the list a restore fences is the list when it starts.
+    const ids = (await readySchedules()).map((s) => s.id).sort();
+    const holdAll = (i: number): Promise<T> => (i === ids.length ? fn() : gateFor(ids[i]).exclusive(() => holdAll(i + 1)));
+    return holdAll(0);
+  });
 }
 
 /** The gate of the current work's schedule (src/lib/schedule-context.ts). The work then runs
@@ -128,11 +164,12 @@ export function gateFor(scheduleId: string): Gate {
 export const writeGate = {
   async shared<T>(fn: () => Promise<T>): Promise<T> {
     const ref = await resolveSchedule();
-    return gateFor(ref.id).shared(() => runInSchedule(ref, fn));
+    return directoryGate().shared(() => gateFor(ref.id).shared(() => runInSchedule(ref, fn)));
   },
+  /** One schedule's backup or snapshot: its own gate exclusive (the directory gate shared). */
   async exclusive<T>(fn: () => Promise<T>): Promise<T> {
     const ref = await resolveSchedule();
-    return gateFor(ref.id).exclusive(() => runInSchedule(ref, fn));
+    return directoryGate().shared(() => gateFor(ref.id).exclusive(() => runInSchedule(ref, fn)));
   },
   /** The mode the current work holds on its schedule's gate, or null. */
   holding(): Mode | null {
@@ -145,7 +182,17 @@ function busyResponse(e: unknown): Response | null {
   if (e instanceof GateBusyError || e instanceof GateDrainTimeoutError) {
     return new Response(JSON.stringify({ error: e.message, busy: true }), { status: 503, headers: { "content-type": "application/json", "retry-after": "60" } });
   }
-  if (e instanceof NoScheduleError || e instanceof ScheduleUnavailableError) {
+  // Card #612 S3a: a login write rechecks the session under its row lock (dirWrite).
+  if (e instanceof SessionEndedError) {
+    return new Response(JSON.stringify({ error: e.message }), { status: 401, headers: { "content-type": "application/json" } });
+  }
+  if (e instanceof NotServerAdminError) {
+    return new Response(JSON.stringify({ error: e.message }), { status: 403, headers: { "content-type": "application/json" } });
+  }
+  if (e instanceof NoScheduleError) {
+    return new Response(JSON.stringify({ error: e.message }), { status: 404, headers: { "content-type": "application/json" } });
+  }
+  if (e instanceof ScheduleUnavailableError) {
     return new Response(JSON.stringify({ error: e.message }), { status: 503, headers: { "content-type": "application/json" } });
   }
   return null;
@@ -163,6 +210,25 @@ export function gated<A extends unknown[]>(handler: (...args: A) => Promise<Resp
       throw e;
     }
   };
+}
+
+/** Card #612 S3a: a DIRECTORY route (sign-in, account, the logins backup, /api/dir): no
+ *  schedule; it holds the directory gate shared for its whole run. */
+export function dirRoute<A extends unknown[]>(handler: (...args: A) => Promise<Response>): (...args: A) => Promise<Response> {
+  return async (...args: A) => {
+    try {
+      return await directoryGate().shared(() => handler(...args));
+    } catch (e) {
+      const busy = busyResponse(e);
+      if (busy) return busy;
+      throw e;
+    }
+  };
+}
+
+/** NextAuth's { GET, POST } pair as directory routes (S3a: sign-in names no schedule). */
+export function dirHandlers<H extends { GET: (req: never) => Promise<Response>; POST: (req: never) => Promise<Response> }>(h: H): H {
+  return { ...h, GET: dirRoute(h.GET as (...a: unknown[]) => Promise<Response>), POST: dirRoute(h.POST as (...a: unknown[]) => Promise<Response>) } as H;
 }
 
 /** Backup and restore routes: the handler does NOT hold the gate shared (it takes it

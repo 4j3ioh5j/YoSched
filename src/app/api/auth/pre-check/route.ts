@@ -1,11 +1,10 @@
-import { prisma } from "@/lib/prisma";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { isDeviceTrusted } from "@/lib/device-trust";
 import { logLogin } from "@/lib/login-log";
-import { findLoginByEmail, recordFailedAttempt, MAX_FAILED_ATTEMPTS, LOCKOUT_MINUTES } from "@/lib/directory/logins";
+import { findLoginByEmail, loginActiveAnywhere, recordFailedAttempt, MAX_FAILED_ATTEMPTS, LOCKOUT_MINUTES } from "@/lib/directory/logins";
 import { NextRequest, NextResponse } from "next/server";
 import { compare } from "bcryptjs";
-import { gated } from "@/lib/write-gate";
+import { dirRoute } from "@/lib/write-gate";
 
 
 async function handlePOST(req: NextRequest) {
@@ -20,16 +19,15 @@ async function handlePOST(req: NextRequest) {
     return NextResponse.json({ error: "Too many attempts. Try again later." }, { status: 429 });
   }
 
-  // Card #612 S2: the sign-in is the directory login; this schedule's users row is the access.
+  // Card #612 S3a: the sign-in is the directory login; it may sign in while it has an active users
+  // row in ANY ready schedule (sign-in names no schedule).
   const login = await findLoginByEmail(email);
   if (!login) {
     await logLogin({ email, success: false, reason: "unknown_email" });
     return NextResponse.json({ error: "Invalid email or password" }, { status: 401 });
   }
   const loginId = login.id;
-  const user = await prisma.user.findUnique({ where: { loginId }, select: { isActive: true } });
-
-  if (!user || !user.isActive) {
+  if (!(await loginActiveAnywhere(loginId))) {
     await logLogin({ email, loginId, success: false, reason: "account_disabled" });
     return NextResponse.json({ error: "Invalid email or password" }, { status: 401 });
   }
@@ -71,4 +69,4 @@ async function handlePOST(req: NextRequest) {
   return NextResponse.json({ requiresTotp: login.totpEnabled });
 }
 
-export const POST = gated(handlePOST);
+export const POST = dirRoute(handlePOST);

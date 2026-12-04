@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { dirPrisma } from "./client";
 import { assertSchemaName } from "./db-url";
-import { advisoryXactLock } from "../advisory-lock";
+import { dirWrite, type ActorClaims, type DirTx } from "./dir-write";
+import { listSchedules, type ScheduleRow } from "./schedules";
 import type { Login } from "../../generated/dir/client";
 
 // Card #612 S2: sign-ins live in the directory (yosched_dir.logins), shared by every schedule a
@@ -13,6 +14,8 @@ import type { Login } from "../../generated/dir/client";
 // database mirrors the credential columns into the first schedule's users table for one release.
 
 export type { Login };
+export type { ActorClaims };
+export { SessionEndedError, NotServerAdminError } from "./dir-write";
 
 export const MAX_FAILED_ATTEMPTS = 5;
 export const LOCKOUT_MINUTES = 15;
@@ -58,94 +61,156 @@ export async function getLogins(ids: string[]): Promise<Map<string, Login>> {
   return new Map(rows.map((l) => [l.id, l]));
 }
 
-/** A wrong password or code: count it, and lock the login after too many. Returns the new count. */
+// Card #612 S3a: every write below runs in dirWrite (src/lib/directory/dir-write.ts), which takes
+// the locks in the one order every writer uses. A write on behalf of a signed-in person passes
+// their session (actor): it is rechecked under the row lock, and a session that ended writes
+// nothing (SessionEndedError → 401).
+
+/** A wrong password or code: count it, and lock the login after too many. Returns the new count.
+ *  Sign-in has no session yet (no actor). */
 export async function recordFailedAttempt(loginId: string): Promise<{ attempts: number; locked: boolean }> {
-  const row = await dirPrisma().login.update({ where: { id: loginId }, data: { failedAttempts: { increment: 1 } }, select: { failedAttempts: true } });
-  const locked = row.failedAttempts >= MAX_FAILED_ATTEMPTS;
-  if (locked) await dirPrisma().login.update({ where: { id: loginId }, data: { lockedUntil: new Date(Date.now() + LOCKOUT_MINUTES * 60_000) } });
-  return { attempts: row.failedAttempts, locked };
+  return dirWrite({ logins: [loginId] }, async (tx) => {
+    const row = await tx.login.update({ where: { id: loginId }, data: { failedAttempts: { increment: 1 } }, select: { failedAttempts: true } });
+    const locked = row.failedAttempts >= MAX_FAILED_ATTEMPTS;
+    if (locked) await tx.login.update({ where: { id: loginId }, data: { lockedUntil: new Date(Date.now() + LOCKOUT_MINUTES * 60_000) } });
+    return { attempts: row.failedAttempts, locked };
+  });
 }
 
 export async function clearFailedAttempts(loginId: string): Promise<void> {
-  await dirPrisma().login.updateMany({ where: { id: loginId, OR: [{ failedAttempts: { gt: 0 } }, { lockedUntil: { not: null } }] }, data: { failedAttempts: 0, lockedUntil: null } });
+  await dirWrite({ logins: [loginId] }, async (tx) => {
+    await tx.login.updateMany({ where: { id: loginId, OR: [{ failedAttempts: { gt: 0 } }, { lockedUntil: { not: null } }] }, data: { failedAttempts: 0, lockedUntil: null } });
+  });
 }
 
 // --- Self-service (the signed-in person, on their own login) ---
 
 /** Your own new password: clears a pending forced change and ends every other session. */
-export async function setOwnPassword(loginId: string, passwordHash: string): Promise<void> {
-  await dirPrisma().login.update({ where: { id: loginId }, data: { passwordHash, mustChangePassword: false, sessionVersion: { increment: 1 } } });
+export async function setOwnPassword(actor: ActorClaims, passwordHash: string): Promise<void> {
+  await dirWrite({ actor, logins: [] }, async (tx) => {
+    await tx.login.update({ where: { id: actor.loginId }, data: { passwordHash, mustChangePassword: false, sessionVersion: { increment: 1 } } });
+  });
 }
 
 /** Enroll two-factor sign-in, only if not enrolled yet (a second browser can't replace the key). */
-export async function enrollOwnTotp(loginId: string, encryptedSecret: string): Promise<boolean> {
-  const { count } = await dirPrisma().login.updateMany({
-    where: { id: loginId, totpEnabled: false },
-    data: { totpSecret: encryptedSecret, totpEnabled: true, sessionVersion: { increment: 1 } },
+export async function enrollOwnTotp(actor: ActorClaims, encryptedSecret: string): Promise<boolean> {
+  return dirWrite({ actor, logins: [] }, async (tx) => {
+    const { count } = await tx.login.updateMany({
+      where: { id: actor.loginId, totpEnabled: false },
+      data: { totpSecret: encryptedSecret, totpEnabled: true, sessionVersion: { increment: 1 } },
+    });
+    return count === 1;
   });
-  return count === 1;
 }
 
-export async function disableOwnTotp(loginId: string): Promise<void> {
-  await dirPrisma().login.update({ where: { id: loginId }, data: { totpSecret: null, totpEnabled: false, sessionVersion: { increment: 1 } } });
+export async function disableOwnTotp(actor: ActorClaims): Promise<void> {
+  await dirWrite({ actor, logins: [] }, async (tx) => {
+    await tx.login.update({ where: { id: actor.loginId }, data: { totpSecret: null, totpEnabled: false, sessionVersion: { increment: 1 } } });
+  });
 }
 
-// --- Server administrators only (the callers check isServerAdmin first) ---
+// --- Server administrators only (rechecked under the lock: requireServerAdmin) ---
 
-export function createLogin(data: { email: string; name: string; passwordHash: string }): Promise<Login> {
+export async function createLogin(actor: ActorClaims, data: { email: string; name: string; passwordHash: string }): Promise<Login> {
   // An administrator-chosen password: the person replaces it at first sign-in.
-  return dirPrisma().login.create({ data: { ...data, mustChangePassword: true } });
+  return dirWrite({ actor, requireServerAdmin: true, logins: [] }, (tx) => tx.login.create({ data: { ...data, mustChangePassword: true } }));
 }
 
 /** A password set by an administrator: replaced by the person at their next sign-in (unless it
  *  is the administrator's own), lifts a lockout, and ends the login's sessions. */
-export async function adminSetPassword(loginId: string, passwordHash: string, mustChangePassword: boolean): Promise<void> {
-  await dirPrisma().login.update({
-    where: { id: loginId },
-    data: { passwordHash, mustChangePassword, failedAttempts: 0, lockedUntil: null, sessionVersion: { increment: 1 } },
+export async function adminSetPassword(actor: ActorClaims, loginId: string, passwordHash: string, mustChangePassword: boolean): Promise<void> {
+  await dirWrite({ actor, requireServerAdmin: true, logins: [loginId] }, async (tx) => {
+    await tx.login.update({
+      where: { id: loginId },
+      data: { passwordHash, mustChangePassword, failedAttempts: 0, lockedUntil: null, sessionVersion: { increment: 1 } },
+    });
   });
 }
 
-export async function adminResetTotp(loginId: string): Promise<void> {
-  await dirPrisma().login.update({ where: { id: loginId }, data: { totpSecret: null, totpEnabled: false, sessionVersion: { increment: 1 } } });
+export async function adminResetTotp(actor: ActorClaims, loginId: string): Promise<void> {
+  await dirWrite({ actor, requireServerAdmin: true, logins: [loginId] }, async (tx) => {
+    await tx.login.update({ where: { id: loginId }, data: { totpSecret: null, totpEnabled: false, sessionVersion: { increment: 1 } } });
+  });
 }
 
-export async function adminSetEmail(loginId: string, email: string): Promise<void> {
-  await dirPrisma().login.update({ where: { id: loginId }, data: { email, sessionVersion: { increment: 1 } } });
+export async function adminSetEmail(actor: ActorClaims, loginId: string, email: string): Promise<void> {
+  await dirWrite({ actor, requireServerAdmin: true, logins: [loginId] }, async (tx) => {
+    await tx.login.update({ where: { id: loginId }, data: { email, sessionVersion: { increment: 1 } } });
+  });
 }
 
-export async function deleteLogin(loginId: string): Promise<void> {
-  await guardedServerAdminChange(loginId, async (tx) => { await tx.login.delete({ where: { id: loginId } }); });
+/** Several of one login's sign-in details from one save (the Users page), applied together in ONE
+ *  directory write: all or none, and at most one session bump. Applied one by one, the first
+ *  change of the administrator's OWN email or password ended the session the next change was
+ *  checked against (REVIEW #4055). Giving up server administration takes the guarded path. */
+export async function adminUpdateLogin(
+  actor: ActorClaims,
+  loginId: string,
+  c: { email?: string; password?: { hash: string; mustChange: boolean }; isServerAdmin?: boolean },
+): Promise<void> {
+  const data: Record<string, unknown> = {};
+  if (c.email !== undefined) data.email = c.email;
+  if (c.password) Object.assign(data, { passwordHash: c.password.hash, mustChangePassword: c.password.mustChange, failedAttempts: 0, lockedUntil: null });
+  if (typeof c.isServerAdmin === "boolean") data.isServerAdmin = c.isServerAdmin;
+  if (c.email !== undefined || c.password) Object.assign(data, { sessionVersion: { increment: 1 } }); // once, for both
+  if (Object.keys(data).length === 0) return;
+  const change = async (tx: DirTx) => { await tx.login.update({ where: { id: loginId }, data }); };
+  if (c.isServerAdmin === false) return guardedServerAdminChange(actor, loginId, change);
+  await dirWrite({ actor, requireServerAdmin: true, logins: [loginId] }, change);
+}
+
+export async function deleteLogin(actor: ActorClaims, loginId: string): Promise<void> {
+  await guardedServerAdminChange(actor, loginId, async (tx) => { await tx.login.delete({ where: { id: loginId } }); });
 }
 
 /** Grant or revoke server administration. The last one can't be revoked: checked and changed in
  *  one directory transaction under a lock that every such change takes, so two concurrent
  *  revokes can't each see the other still in place. */
-export async function setServerAdmin(loginId: string, value: boolean): Promise<void> {
+export async function setServerAdmin(actor: ActorClaims, loginId: string, value: boolean): Promise<void> {
   if (value) {
-    await dirPrisma().login.update({ where: { id: loginId }, data: { isServerAdmin: true } });
+    await dirWrite({ actor, requireServerAdmin: true, logins: [loginId] }, async (tx) => {
+      await tx.login.update({ where: { id: loginId }, data: { isServerAdmin: true } });
+    });
     return;
   }
-  await guardedServerAdminChange(loginId, async (tx) => { await tx.login.update({ where: { id: loginId }, data: { isServerAdmin: false } }); });
+  await guardedServerAdminChange(actor, loginId, async (tx) => { await tx.login.update({ where: { id: loginId }, data: { isServerAdmin: false } }); });
 }
 
-type DirTx = Parameters<Parameters<ReturnType<typeof dirPrisma>["$transaction"]>[0]>[0];
-
-async function guardedServerAdminChange(loginId: string, change: (tx: DirTx) => Promise<void>): Promise<void> {
-  await dirPrisma().$transaction(async (tx) => {
-    // The directory's own lock: current_schema() is yosched_dir here, so it never meets a schedule's.
-    await advisoryXactLock(tx, "server-admins");
+async function guardedServerAdminChange(actor: ActorClaims, loginId: string, change: (tx: DirTx) => Promise<void>): Promise<void> {
+  // The server-admins lock is taken by dirWrite, LAST, after every table and row lock (PLAN r5).
+  await dirWrite({ actor, requireServerAdmin: true, logins: [loginId], guarded: true }, async (tx) => {
     const target = await tx.login.findUnique({ where: { id: loginId }, select: { isServerAdmin: true } });
     if (target?.isServerAdmin) {
       const others = await tx.login.count({ where: { isServerAdmin: true, id: { not: loginId } } });
       if (others === 0) throw new ServerAdminGuardError();
     }
     await change(tx);
-  }, { timeout: 15_000, maxWait: 15_000 }).catch((e) => {
+  }).catch((e) => {
     // The database's own check at commit: no server administrator could sign in after this.
     if (isServerAdminGuardViolation(e)) throw new ServerAdminGuardError();
     throw e;
   });
+}
+
+// --- The server's security settings (card #612 S3a), server administrators only ---
+
+/** Save the two server security settings. Turning two-factor on needs the actor's own. */
+export async function saveServerSecurity(actor: ActorClaims, v: { requireTotp: boolean; deviceTrustDays: number }): Promise<void> {
+  await dirWrite({ actor, requireServerAdmin: true, logins: [], prefs: true }, async (tx) => {
+    if (v.requireTotp) {
+      const me = await tx.login.findUnique({ where: { id: actor.loginId }, select: { totpEnabled: true } });
+      if (!me?.totpEnabled) throw new OwnTotpRequiredError();
+    }
+    await tx.serverSettings.upsert({
+      where: { id: "default" },
+      update: { requireTotp: v.requireTotp, deviceTrustDays: v.deviceTrustDays },
+      create: { id: "default", requireTotp: v.requireTotp, deviceTrustDays: v.deviceTrustDays },
+    });
+  });
+}
+
+export class OwnTotpRequiredError extends Error {
+  constructor() { super("Set up two-factor sign-in for your own login first (Account page), then turn this on."); this.name = "OwnTotpRequiredError"; }
 }
 
 // --- The server's auth epoch (card #319): named by every session token and trusted-device cookie ---
@@ -172,6 +237,54 @@ export async function writeLoginLog(entry: { email: string; loginId?: string; su
 
 export function recentLoginLogs(take = 100) {
   return dirPrisma().dirLoginLog.findMany({ orderBy: { createdAt: "desc" }, take });
+}
+
+/** Card #612 S3a: may this login sign in? It needs an ACTIVE users row in at least one ready
+ *  schedule (one UNION ALL over their users tables, through the directory connection). */
+export async function loginActiveAnywhere(loginId: string): Promise<boolean> {
+  const union = await activeUsersUnion(`"loginId" = $1 AND "isActive"`);
+  if (!union) return false;
+  const rows = await dirPrisma().$queryRawUnsafe<unknown[]>(`SELECT 1 FROM (${union}) a LIMIT 1`, loginId);
+  return rows.length > 0;
+}
+
+/** Card #612 S3a: the logins with an active users row in some ready schedule that have not set
+ *  up two-factor sign-in (the server security settings' "still need to set it up" count). */
+export async function countActiveLoginsWithoutTotp(): Promise<number> {
+  const union = await activeUsersUnion(`"isActive" AND "loginId" IS NOT NULL`);
+  if (!union) return 0;
+  const rows = await dirPrisma().$queryRawUnsafe<{ n: number }[]>(
+    `SELECT count(*)::int AS n FROM yosched_dir."logins" l WHERE NOT l."totpEnabled" AND l."id" IN (SELECT "loginId" FROM (${union}) a)`);
+  return rows[0]?.n ?? 0;
+}
+
+/** Card #612 S3a: the ready schedules this login may open (an ACTIVE users row in each), as the
+ *  directory lists them (a fresh read). Sorted by company, then schedule name. */
+export async function schedulesForLogin(loginId: string): Promise<ScheduleRow[]> {
+  const ready = (await listSchedules({ fresh: true })).filter((r) => r.status === "ready");
+  const exist = new Set((await dirPrisma().$queryRawUnsafe<{ schemaName: string }[]>(
+    `SELECT "schemaName" FROM yosched_dir."schedules" WHERE "status" = 'ready' AND to_regclass(format('%I."users"', "schemaName")) IS NOT NULL`)).map((r) => r.schemaName));
+  const candidates = ready.filter((r) => exist.has(r.schemaName) && r.schemaName !== "yosched_dir");
+  if (!candidates.length) return [];
+  const parts = candidates.map((r, i) => `SELECT ${i}::int AS i FROM "${assertSchemaName(r.schemaName)}"."users" WHERE "loginId" = $1 AND "isActive"`);
+  const rows = await dirPrisma().$queryRawUnsafe<{ i: number }[]>(parts.join(" UNION ALL "), loginId);
+  const hit = new Set(rows.map((r) => r.i));
+  return candidates.filter((_, i) => hit.has(i))
+    .sort((a, b) => a.companySlug.localeCompare(b.companySlug) || a.name.localeCompare(b.name) || a.slug.localeCompare(b.slug));
+}
+
+/** SELECT "loginId" from every ready schedule's users table (the ones that exist), filtered by
+ *  where; null when there is none. Table existence is checked first: a missing table would
+ *  fail the whole statement at parse time. */
+async function activeUsersUnion(where: string): Promise<string | null> {
+  const schedules = await dirPrisma().$queryRawUnsafe<{ schemaName: string }[]>(
+    `SELECT "schemaName" FROM yosched_dir."schedules" WHERE "status" = 'ready' AND to_regclass(format('%I."users"', "schemaName")) IS NOT NULL`);
+  const parts = schedules.flatMap((s) => {
+    const schema = assertSchemaName(s.schemaName);
+    if (schema === "yosched_dir") return [];
+    return [`SELECT "loginId" FROM "${schema}"."users" WHERE ${where}`];
+  });
+  return parts.length ? parts.join(" UNION ALL ") : null;
 }
 
 // --- Reach: the schedules where a login has a users row (active or not) ---

@@ -14,6 +14,7 @@ import { formatFiles, MONTH_NAMES, parseExportFormat, scopeError, scopeLabel, sc
 import type { ExportScheduleInput } from "@/lib/print-month-model";
 import type { ExportPrep } from "@/lib/auto-version-flow";
 import type { YearMonth } from "@/lib/auto-version";
+import { schedGet, schedSet } from "@/lib/sched-storage";
 
 const FORMAT_KEY = "yosched.exportFormat";
 type Kind = ExportScope["kind"];
@@ -67,7 +68,7 @@ export function ExportDialog({ yearChoices, currentMonth, templates, prepare, on
   useEffect(() => {
     try {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- storage is read after mount, never during render (card #343)
-      setFormat(parseExportFormat(localStorage.getItem(FORMAT_KEY)));
+      setFormat(parseExportFormat(schedGet(localStorage, FORMAT_KEY)));
     } catch {
       // storage unavailable: keep the default
     }
@@ -75,7 +76,7 @@ export function ExportDialog({ yearChoices, currentMonth, templates, prepare, on
   const chooseFormat = (f: ExportFormat) => {
     setFormat(f);
     try {
-      localStorage.setItem(FORMAT_KEY, f);
+      schedSet(localStorage, FORMAT_KEY, f);
     } catch {
       // storage unavailable: the choice holds for this dialog only
     }

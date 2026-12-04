@@ -1,0 +1,29 @@
+import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
+import { getDirectorySession } from "@/lib/auth-guard";
+import { schedulesForLogin } from "@/lib/directory/logins";
+import { goDestination, LAST_SCHEDULE_COOKIE, safeGoTarget } from "@/lib/address";
+import { NavHeader } from "../nav-header";
+
+export const dynamic = "force-dynamic";
+
+// Card #612 S3a: where a signed-in login lands when the address names no schedule (the home
+// page, an old bookmark like /staff). ?to= keeps the page it asked for, inside the schedule.
+export default async function Go({ searchParams }: { searchParams: Promise<{ to?: string | string[] }> }) {
+  const r = await getDirectorySession();
+  if (r.error) redirect(r.mustChangePassword || r.mustSetUpTotp ? "/account" : "/login?relogin=1");
+  const sp = await searchParams;
+  const to = safeGoTarget(Array.isArray(sp.to) ? sp.to[0] : sp.to);
+  const last = (await cookies()).get(LAST_SCHEDULE_COOKIE)?.value;
+  const d = goDestination(to, last, await schedulesForLogin(r.loginId));
+  if (d.kind !== "none") redirect(d.path);
+  return (
+    <>
+      <NavHeader />
+      <main className="max-w-xl mx-auto mt-16 px-6 text-slate-300 space-y-3" data-no-schedule>
+        <h1 className="text-xl font-semibold text-slate-100">No schedule yet</h1>
+        <p>Your login can&apos;t open any schedule on this server yet. Ask the person who manages your schedule to add you.</p>
+      </main>
+    </>
+  );
+}

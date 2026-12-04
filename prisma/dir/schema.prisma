@@ -72,6 +72,16 @@ model DirAuthState {
   @@map("auth_state")
 }
 
+/// Card #612 S3a: the server's security settings (sign-in policy for every login). One row.
+model ServerSettings {
+  id              String   @id @default("default")
+  requireTotp     Boolean  @default(false)
+  deviceTrustDays Int      @default(30)
+  updatedAt       DateTime @default(now()) @updatedAt
+
+  @@map("server_settings")
+}
+
 /// Sign-in history: sign-in happens before any schedule is chosen.
 model DirLoginLog {
   id        String   @id @default(cuid())

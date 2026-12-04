@@ -2,6 +2,7 @@
 // them (the browser measures text in the print font, so Settings cannot work them out itself).
 // Kept in this browser's storage: a convenience for choosing a width, never a saved setting.
 import { UD_WIDTH_MAX_ENTRIES } from "./print-layout";
+import { schedGet, schedSet } from "./sched-storage";
 
 export const UD_WIDTH_SNAPSHOT_KEY = "yosched:udWidthSnapshot";
 // titleIn (card #364) is optional: a snapshot saved by an older page has none (no warning then).
@@ -44,9 +45,9 @@ const browserStore = (): Store | null => (typeof window !== "undefined" ? window
 
 // The store is looked up inside the try: some browsers throw on the localStorage getter itself.
 export function saveUdWidthSnapshot(s: UdWidthSnapshot, store?: Store | null): void {
-  try { (store === undefined ? browserStore() : store)?.setItem(UD_WIDTH_SNAPSHOT_KEY, JSON.stringify(s)); } catch { /* private mode / quota: Settings just shows no widths */ }
+  try { schedSet(store === undefined ? browserStore() : store, UD_WIDTH_SNAPSHOT_KEY, JSON.stringify(s)); } catch { /* private mode / quota: Settings just shows no widths */ }
 }
 
 export function loadUdWidthSnapshot(store?: Store | null): UdWidthSnapshot | null {
-  try { return parseUdWidthSnapshot((store === undefined ? browserStore() : store)?.getItem(UD_WIDTH_SNAPSHOT_KEY) ?? null); } catch { return null; }
+  try { return parseUdWidthSnapshot(schedGet(store === undefined ? browserStore() : store, UD_WIDTH_SNAPSHOT_KEY)); } catch { return null; }
 }

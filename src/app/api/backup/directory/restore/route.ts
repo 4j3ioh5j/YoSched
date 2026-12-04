@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getSession } from "@/lib/auth-guard";
+import { getDirectorySession } from "@/lib/auth-guard";
 import { exclusiveRoute } from "@/lib/write-gate";
 import { restoreDirectory } from "@/lib/backup/service";
 import { readUpload, refusal } from "../../http";
@@ -9,7 +9,7 @@ import { CONFIRM_WORD } from "@/lib/backup/reminder";
 // belong to) with a logins backup. They type REPLACE to confirm; the current state is saved on
 // the server first, and restoring that copy undoes this. Everyone is signed out.
 async function handlePOST(req: Request) {
-  const { error, isServerAdmin, loginId } = await getSession("data:backup");
+  const { error, isServerAdmin, loginId } = await getDirectorySession();
   if (error) return error;
   if (!isServerAdmin || !loginId) return NextResponse.json({ error: "Only a server administrator can restore the logins backup" }, { status: 403 });
   const up = await readUpload(req);

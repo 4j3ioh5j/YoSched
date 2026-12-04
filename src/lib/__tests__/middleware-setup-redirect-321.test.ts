@@ -28,7 +28,7 @@ describe("two-factor setup redirect lives in the page guard (card #321)", () => 
     const missing = pages(app)
       .map((p) => ({ p, rel: path.relative(app, path.dirname(p)) }))
       .filter(({ rel }) => !PUBLIC.has(rel))
-      .filter(({ p }) => !/getPageSession\(|getSession\(/.test(readFileSync(p, "utf8")))
+      .filter(({ p }) => !/getPageSession\(|getSession\(|getDirectorySession\(/.test(readFileSync(p, "utf8"))) // card #612 S3a: directory pages
       .map(({ rel }) => rel || "/");
     expect(missing).toEqual([]);
   });

@@ -13,7 +13,7 @@ import type { Client } from "pg";
 
 const ROOT = path.resolve(__dirname, "../../..");
 /** Schedule migrations replayed on top of the schema.prisma build (each one re-runnable). */
-const RERUN_MIGRATIONS = ["20261225000000_logins_612"];
+const RERUN_MIGRATIONS = ["20261225000000_logins_612", "20261226000000_server_settings_612"];
 
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {

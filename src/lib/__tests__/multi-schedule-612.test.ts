@@ -77,12 +77,14 @@ beforeAll(async () => {
     lock: await import("@/lib/advisory-lock"),
   };
   m.dir.setScheduleLoaderForTests(null); // the real directory
+  m.ctx.setDefaultScheduleForTests(null); // S3a: no address → no schedule
 }, 120_000);
 
 afterAll(async () => {
   await m?.prisma.disconnectAll();
   await m?.dirClient.closeDirPrisma();
-  m?.dir.setScheduleLoaderForTests(async () => [{ id: A.id, companyId: "cmain0000000000000000000", slug: "main", name: "Main", schemaName: "public", status: "ready" }]);
+  m?.dir.setScheduleLoaderForTests(async () => [{ id: A.id, companyId: "cmain0000000000000000000", companySlug: "main", slug: "main", name: "Main", schemaName: "public", status: "ready" }]);
+  m?.ctx.setDefaultScheduleForTests({ id: A.id, schemaName: "public" });
   await admin?.end();
   await pg?.stop();
   if (savedUrl === undefined) delete process.env.DATABASE_URL; else process.env.DATABASE_URL = savedUrl;
@@ -104,8 +106,9 @@ const inA = <T>(fn: () => Promise<T>) => m.ctx.runInSchedule(A, fn);
 const inB = <T>(fn: () => Promise<T>) => m.ctx.runInSchedule(B, fn);
 
 describe("card #612: one schedule, as today", () => {
-  it("with only the first schedule, work outside any request resolves to it (schema public)", async () => {
-    const [row] = await m.prisma.prisma.$queryRawUnsafe<{ s: string }[]>(`SELECT current_schema() AS s`);
+  it("S3a: even with only the first schedule, work outside any request and any schedule is refused", async () => {
+    await expect(m.prisma.prisma.$queryRawUnsafe(`SELECT 1`)).rejects.toBeInstanceOf(m.ctx.NoScheduleError);
+    const [row] = await inA(() => m.prisma.prisma.$queryRawUnsafe<{ s: string }[]>(`SELECT current_schema() AS s`));
     expect(row.s).toBe("public");
   });
 });
@@ -118,9 +121,9 @@ describe("card #612: two schedules", () => {
     await expect(m.prisma.prisma.$queryRawUnsafe(`SELECT 1`)).rejects.toBeInstanceOf(m.ctx.NoScheduleError);
   });
 
-  it("a gated route with no schedule answers 503, not a guess", async () => {
+  it("a gated route with no schedule answers 404, not a guess", async () => {
     const res = await m.gate.gated(async () => new Response("ran"))();
-    expect(res.status).toBe(503);
+    expect(res.status).toBe(404);
   });
 
   it("rows written in A are invisible in B, to Prisma and to raw SQL", async () => {
@@ -168,6 +171,53 @@ describe("card #612: two schedules", () => {
     expect(Date.now() - t0).toBeLessThan(2_000);
     release();
     await backupA;
+  });
+
+  it("S3a fence (T6): a REAL restore of A waits for B's in-flight request; B's next request waits for it", async () => {
+    // The restore is handed a file it refuses, but only after it holds the fence: the check runs
+    // inside its transaction. So when it settles shows when it held the fence.
+    const svc = await import("@/lib/backup/service");
+    let release!: () => void;
+    const held = new Promise<void>((r) => { release = r; });
+    let entered!: () => void;
+    const inside = new Promise<void>((r) => { entered = r; });
+    const reqB = inB(() => m.gate.writeGate.shared(async () => { entered(); await held; return "b1"; }));
+    await inside;
+    const order: string[] = [];
+    const log: string[] = [];
+    m.gate.setGateLogForTests(log);
+    const restore = inA(() => svc.restoreBackup(Buffer.alloc(0), "", "replace", null, { kind: "schedule", tables: {} }))
+      .then(() => order.push("restore:ok"), () => order.push("restore"));
+    await new Promise((r) => setTimeout(r, 300));
+    expect(order, "the restore of A waits for B's request (fe346e6 did not)").toEqual([]);
+    const reqB2 = inB(() => m.gate.writeGate.shared(async () => { order.push("b2"); return "b2"; }));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(order).toEqual([]);
+    release();
+    await Promise.all([reqB, restore, reqB2]);
+    m.gate.setGateLogForTests(null);
+    expect(order.sort()).toEqual(["b2", "restore"]);
+    // The real restore took the fence (directory exclusive, then A and B by id) before B's next request got in.
+    const byId = [A.id, B.id].sort();
+    expect(log).toEqual([`${m.gate.DIRECTORY_GATE}:exclusive`, `${byId[0]}:exclusive`, `${byId[1]}:exclusive`, `${m.gate.DIRECTORY_GATE}:shared`, `${B.id}:shared`]);
+  }, 60_000);
+
+  it("S3a fence (T6): a schedule backup (the automatic backup's exclusive path) waits while a restore fence is held", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((r) => { release = r; });
+    let entered!: () => void;
+    const inside = new Promise<void>((r) => { entered = r; });
+    const fence = m.gate.withRestoreFence(async () => { entered(); await held; });
+    await inside;
+    const order: string[] = [];
+    const backupB = inB(() => m.gate.writeGate.exclusive(async () => { order.push("backup-b"); }));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(order).toEqual([]);
+    release();
+    await Promise.all([fence, backupB]);
+    expect(order).toEqual(["backup-b"]);
+    // The automatic backup takes exactly this path.
+    expect(readFileSync(path.join(ROOT, "src/lib/backup/auto-service.ts"), "utf8")).toMatch(/exclusive: \(fn\) => writeGate\.exclusive\(fn\)/);
   });
 
   it("holding A's gate does not license a write to B", async () => {

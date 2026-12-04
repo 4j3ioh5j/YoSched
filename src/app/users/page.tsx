@@ -2,15 +2,15 @@ import { prisma } from "@/lib/prisma";
 import { getPageSession } from "@/lib/auth-guard";
 import { USER_SELECT, toClientUsers, isHiddenStaffLogin } from "@/lib/user-view";
 import { parseUserSort } from "@/lib/users-sort";
-import { redirect } from "next/navigation";
 import { NavHeader } from "../nav-header";
 import { UsersPage } from "./users-page";
+import { schedRedirect } from "@/lib/sched-redirect";
 
 export const dynamic = "force-dynamic";
 
 export default async function Page({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const result = await getPageSession("users:view");
-  if (result.error) redirect("/");
+  if (result.error) return schedRedirect("/");
   const sp = await searchParams;
   const one = (v: string | string[] | undefined) => (typeof v === "string" && v ? v : null);
 
@@ -62,8 +62,6 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
         canEditUsers={result.permissions!.includes("users:edit")}
         canViewGroups={result.permissions!.includes("groups:view")}
         canEditGroups={result.permissions!.includes("groups:edit")}
-        canEditSettings={result.permissions!.includes("settings:edit")}
-        deviceTrustDays={prefs?.deviceTrustDays ?? 30}
         dateFormat={prefs?.dateFormat ?? "MMMM D, YYYY"}
       />
     </>

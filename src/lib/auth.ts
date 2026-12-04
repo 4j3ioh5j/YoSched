@@ -1,19 +1,18 @@
 import NextAuth from "next-auth";
 import Credentials from "next-auth/providers/credentials";
 import { compare } from "bcryptjs";
-import { prisma } from "./prisma";
 import { authConfig } from "./auth.config";
 import { decrypt } from "./crypto";
 import { isDeviceTrusted } from "./device-trust";
 import { checkRateLimit } from "./rate-limit";
 import { logLogin } from "./login-log";
 import { getEpoch } from "./auth-epoch";
-import { findLoginByEmail, recordFailedAttempt, clearFailedAttempts } from "./directory/logins";
+import { getServerSettings } from "./directory/server-settings";
+import { findLoginByEmail, recordFailedAttempt, clearFailedAttempts, loginActiveAnywhere } from "./directory/logins";
 import type { SecondFactor } from "./require-totp";
 
 async function requireTotpOn(): Promise<boolean> {
-  const prefs = await prisma.schedulingPreferences.findFirst({ select: { requireTotp: true } });
-  return prefs?.requireTotp === true;
+  return (await getServerSettings()).requireTotp === true;
 }
 
 export const { handlers, signIn, signOut, auth } = NextAuth({
@@ -38,11 +37,11 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
         // Card #319: the epoch is read BEFORE the login, so a restore landing in between leaves
         // the token naming the old epoch (refused), never a new epoch with pre-restore data.
         const epoch = await getEpoch();
-        // Card #612 S2: the sign-in is the directory login; access is this schedule's users row.
+        // Card #612 S3a: sign-in names no schedule. The login may sign in while it has an active
+        // users row in ANY ready schedule; each schedule then checks its own row on every request.
         const login = await findLoginByEmail(email);
         if (!login) return null;
-        const user = await prisma.user.findUnique({ where: { loginId: login.id }, include: { group: true } });
-        if (!user || !user.isActive) return null;
+        if (!(await loginActiveAnywhere(login.id))) return null;
         if (login.lockedUntil && login.lockedUntil > new Date()) return null;
         if (!login.passwordHash) return null; // no password set yet
 
@@ -77,9 +76,9 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
 
         return {
           // token.sub = the LOGIN id; getSession finds the schedule's users row from it.
-          id: login.id, email: login.email, name: user.name, totpVerifiedAt,
-          groupId: user.groupId, groupName: user.group?.name, groupLevel: user.group?.level,
-          permissions: user.group?.permissions ?? [],
+          // Card #612 S3a: login claims only. Group and permissions belong to each schedule and are
+          // read per request there (getSession), never carried in the token.
+          id: login.id, email: login.email, name: login.name, totpVerifiedAt,
           mustChangePassword: login.mustChangePassword,
           // Card #319: what this session proved and its generation. getSession judges them
           // against the database on every call; mustSetUpTotp only steers page redirects.

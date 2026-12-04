@@ -75,7 +75,7 @@ export async function reconcileLogins(db: Db, before: string[], opts: { initial?
   // Strict, as on every other path; skipped only on a server that has no server administrator at
   // all (nothing this restore could take away; a first-run restore is checked just below).
   try {
-    await db.query(`SELECT yosched_dir.assert_usable_server_admin() WHERE EXISTS (SELECT 1 FROM yosched_dir."logins" WHERE "isServerAdmin")`);
+    await db.exec(`SELECT yosched_dir.assert_usable_server_admin() WHERE EXISTS (SELECT 1 FROM yosched_dir."logins" WHERE "isServerAdmin")`);
   } catch (e) {
     if (isServerAdminGuardViolation(e)) throw new BackupFileError("Restoring this backup would leave no server administrator who can sign in. Nothing was changed.");
     throw e;

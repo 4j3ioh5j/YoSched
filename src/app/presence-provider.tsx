@@ -1,7 +1,6 @@
 "use client";
 
 import { createContext, useContext, useEffect, useRef, useState } from "react";
-import { useSession } from "next-auth/react";
 import { HEARTBEAT_INTERVAL_MS, type ActiveEditor } from "@/lib/presence";
 
 // App-wide presence. Mounted once near the root (inside the SessionProvider) so it runs
@@ -23,10 +22,8 @@ export function useActiveEditors(): ActiveEditor[] {
   return useContext(PresenceContext);
 }
 
-export function PresenceProvider({ children }: { children: React.ReactNode }) {
-  const { data: session } = useSession();
-  const permissions = (session?.user as { permissions?: string[] } | undefined)?.permissions ?? [];
-  const canEdit = permissions.includes("schedule:edit");
+/** Card #612 S3a: canEdit comes from THIS schedule's session (ScheduleProviders), not the token. */
+export function PresenceProvider({ canEdit, children }: { canEdit: boolean; children: React.ReactNode }) {
 
   const [editors, setEditors] = useState<ActiveEditor[]>([]);
   // Guards against a late response landing after we've stopped (logout / lost edit

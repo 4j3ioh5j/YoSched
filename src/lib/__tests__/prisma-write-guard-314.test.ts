@@ -41,10 +41,10 @@ describe("every route handler holds the write gate (card #314)", () => {
       const src = readFileSync(file, "utf8");
       const bad: string[] = [];
       for (const m of src.matchAll(/export\s+(async\s+function|const|function)\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b([^\n]*)/g)) {
-        if (m[1] !== "const" || !/=\s*(gated|exclusiveRoute)\(/.test(m[3])) bad.push(m[2]);
+        if (m[1] !== "const" || !/=\s*(gated|exclusiveRoute|dirRoute)\(/.test(m[3])) bad.push(m[2]); // card #612 S3a: dirRoute holds the directory gate
       }
       for (const m of src.matchAll(/export\s+const\s+\{([^}]*)\}\s*=\s*([^;\n]+)/g)) {
-        if (!/^gatedHandlers\(/.test(m[2].trim())) bad.push(m[1].trim());
+        if (!/^(gatedHandlers|dirHandlers)\(/.test(m[2].trim())) bad.push(m[1].trim());
       }
       expect(bad).toEqual([]);
     });

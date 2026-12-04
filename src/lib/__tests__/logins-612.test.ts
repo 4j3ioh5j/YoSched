@@ -9,6 +9,11 @@ let db: TestPg;
 const q = (sql: string, params: unknown[] = []) => db.admin.query(sql, params);
 const user = async (id: string) => (await q(`SELECT * FROM public.users WHERE id = $1`, [id])).rows[0];
 const login = async (id: string) => (await q(`SELECT * FROM yosched_dir.logins WHERE id = $1`, [id])).rows[0];
+/** Card #612 S3a: a login write names the session asking for it (rechecked under the row lock). */
+const actorFor = async (id: string) => {
+  const { getDirEpoch } = await import("@/lib/directory/logins");
+  return { loginId: id, sv: (await login(id)).sessionVersion as number, ep: await getDirEpoch() };
+};
 
 beforeAll(async () => {
   db = await startTestPg(["public", "s_b"], ["public", "s_b"], async (admin, schema) => {
@@ -134,8 +139,8 @@ describe("server administrators (owner decision #87)", () => {
   it("the last one can't be revoked or deleted", async () => {
     const L = await import("@/lib/directory/logins");
     await q(`UPDATE yosched_dir.logins SET "isServerAdmin" = (id = 'uadmin')`);
-    await expect(L.setServerAdmin("uadmin", false)).rejects.toBeInstanceOf(L.ServerAdminGuardError);
-    await expect(L.deleteLogin("uadmin")).rejects.toBeInstanceOf(L.ServerAdminGuardError);
+    await expect(L.setServerAdmin(await actorFor("uadmin"), "uadmin", false)).rejects.toBeInstanceOf(L.ServerAdminGuardError);
+    await expect(L.deleteLogin(await actorFor("uadmin"), "uadmin")).rejects.toBeInstanceOf(L.ServerAdminGuardError);
     expect((await login("uadmin")).isServerAdmin).toBe(true);
   });
 
@@ -143,7 +148,7 @@ describe("server administrators (owner decision #87)", () => {
     const L = await import("@/lib/directory/logins");
     for (let round = 0; round < 5; round++) {
       await q(`UPDATE yosched_dir.logins SET "isServerAdmin" = (id IN ('uadmin', 'ustaff'))`);
-      const results = await Promise.allSettled([L.setServerAdmin("uadmin", false), L.setServerAdmin("ustaff", false)]);
+      const results = await Promise.allSettled([L.setServerAdmin(await actorFor("uadmin"), "uadmin", false), L.setServerAdmin(await actorFor("ustaff"), "ustaff", false)]);
       expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
       expect((await q(`SELECT count(*)::int AS n FROM yosched_dir.logins WHERE "isServerAdmin"`)).rows[0].n).toBe(1);
     }
@@ -188,7 +193,7 @@ describe("a server administrator who can sign in always remains", () => {
     await only("uadmin", "uformer"); // uformer's row is inactive: it can't sign in
     await expect(q(`UPDATE yosched_dir.logins SET "isServerAdmin" = false WHERE id = 'uadmin'`)).rejects.toThrow(P0612);
     const L = await import("@/lib/directory/logins");
-    await expect(L.setServerAdmin("uadmin", false)).rejects.toBeInstanceOf(L.ServerAdminGuardError);
+    await expect(L.setServerAdmin(await actorFor("uadmin"), "uadmin", false)).rejects.toBeInstanceOf(L.ServerAdminGuardError);
     expect((await login("uadmin")).isServerAdmin).toBe(true);
   });
 
@@ -217,7 +222,7 @@ describe("a server administrator who can sign in always remains", () => {
       await two();
       await Promise.allSettled([
         dirPrisma().$executeRawUnsafe(`UPDATE public.users SET "isActive" = false WHERE id = 'uadmin'`),
-        L.setServerAdmin("ustaff", false),
+        L.setServerAdmin(await actorFor("ustaff"), "ustaff", false),
       ]);
       const usable = (await q(`SELECT count(*)::int AS n FROM public.users u JOIN yosched_dir.logins l ON l.id = u."loginId" WHERE u."isActive" AND l."isServerAdmin"`)).rows[0].n;
       expect(usable).toBeGreaterThanOrEqual(1);

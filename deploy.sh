@@ -45,10 +45,14 @@ npx prisma generate --config prisma.dir.config.ts
 # Card #612: the directory's migrations run BEFORE the build. They only add (schema yosched_dir,
 # which the running build never reads), and the new build may read the directory while it builds.
 # Its first migration lists the schedule this server has always had (schema public). The
-# schedules' own migrations stay last, below. S1 has only that one schedule, so the existing
-# migrate covers it; S3 adds a step for every other ready schedule.
+# schedules' own migrations stay last, below.
 echo "--- prisma migrate (directory)"
 npx prisma migrate deploy --config prisma.dir.config.ts
+
+# Card #612 S3a: this release serves exactly one ready schedule (creating more comes later).
+# Anything else stops here, before the build and long before the restart.
+echo "--- check schedules"
+pnpm run deploy:schedules check
 
 echo "--- build"
 pnpm build
@@ -72,6 +76,15 @@ pnpm backfill:manual-permission
 # the soon-to-be-dropped columns, so building against the pre-migration DB is safe.
 echo "--- prisma migrate"
 npx prisma migrate deploy
+# Card #612 S3a: every other ready schedule's schema (none in this release; the check refuses more).
+pnpm run deploy:schedules migrate-others
+
+# Card #612 S3a: the server security settings. The directory copied them from the first schedule
+# before the build; the old build may have changed them since. Take the stricter of the two, and
+# the first schedule's copy follows the directory. From now on its trigger carries every write.
+echo "--- reconcile server security settings"
+pnpm run deploy:schedules check
+pnpm run deploy:schedules reconcile-security
 
 echo "--- restart service"
 sudo -n systemctl restart yosched-app

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
-import { getSession } from "@/lib/auth-guard";
-import { gated } from "@/lib/write-gate";
+import { getDirectorySession } from "@/lib/auth-guard";
+import { dirRoute } from "@/lib/write-gate";
 import { createDirectoryBackup } from "@/lib/backup/service";
 import { MIN_PASSPHRASE } from "@/lib/backup/format";
 import { refusal } from "../http";
@@ -8,7 +8,7 @@ import { refusal } from "../http";
 // Card #612 S2a r1: download the logins backup (every login's sign-in details and who is a server
 // administrator), encrypted with the passphrase given. Server administrators only (decision #87).
 async function handlePOST(req: Request) {
-  const { error, isServerAdmin } = await getSession("data:backup");
+  const { error, isServerAdmin } = await getDirectorySession();
   if (error) return error;
   if (!isServerAdmin) return NextResponse.json({ error: "Only a server administrator can download the logins backup" }, { status: 403 });
   const body = (await req.json().catch(() => null)) as { passphrase?: unknown } | null;
@@ -30,4 +30,4 @@ async function handlePOST(req: Request) {
   }
 }
 
-export const POST = gated(handlePOST);
+export const POST = dirRoute(handlePOST);

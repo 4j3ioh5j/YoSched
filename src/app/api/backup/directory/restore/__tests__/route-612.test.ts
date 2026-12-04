@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // Card #612 S2c: only a server administrator replaces the logins; REPLACE confirms; a refusal
 // that depends on the server's state (no usable administrator, the caller locked out) is a 409.
 const st = vi.hoisted(() => ({ serverAdmin: false, calls: [] as unknown[][], fail: null as Error | null }));
-vi.mock("@/lib/auth-guard", () => ({ getSession: async () => ({ error: null, isServerAdmin: st.serverAdmin, loginId: "lcaller" }) }));
+vi.mock("@/lib/auth-guard", () => ({ getDirectorySession: async () => ({ error: null, isServerAdmin: st.serverAdmin, loginId: "lcaller" }) }));
 vi.mock("@/lib/write-gate", () => ({ exclusiveRoute: (h: unknown) => h }));
 vi.mock("@/lib/backup/auto-service", () => ({ AutoConflictError: class extends Error {} }));
 vi.mock("@/lib/backup/service", async () => {

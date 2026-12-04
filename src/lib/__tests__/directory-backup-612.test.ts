@@ -31,7 +31,7 @@ describe("the logins backup", () => {
   it("holds every login with its sign-in details and server administration, the two-factor key readable", async () => {
     const d = asDb();
     const p = await buildDirectoryPayload(d, await dirMigrations(d), key, meta);
-    expect([p.format, p.kind, p.counts.logins]).toEqual([2, "directory", 2]);
+    expect([p.format, p.kind, p.counts.logins]).toEqual([3, "directory", 2]); // card #612 S3a: format 3 carries the server settings
     const free = p.tables.logins.find((l) => l.id === "lfree")!;
     expect([free.passwordHash, free.totpSecret, free.isServerAdmin]).toEqual(["hash-f", "KEY", false]);
     expect(p.tables.logins.find((l) => l.id === "uadmin")!.isServerAdmin).toBe(true);

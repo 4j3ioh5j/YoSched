@@ -12,8 +12,8 @@ const css = readFileSync(join(__dirname, "../globals.css"), "utf8");
 
 describe("printed columns only view (card #343)", () => {
   it("keeps the choice per browser, guarded against storage errors", () => {
-    expect(grid).toMatch(/localStorage\.getItem\("yosched:printColumnsOnly"\)/);
-    expect(grid).toMatch(/try \{ localStorage\.setItem\("yosched:printColumnsOnly", String\(next\)\); \} catch/);
+    expect(grid).toMatch(/schedGet\(localStorage, "yosched:printColumnsOnly"\)/);
+    expect(grid).toMatch(/try \{ schedSet\(localStorage, "yosched:printColumnsOnly", String\(next\)\); \} catch/);
   });
 
   it("derives the on-screen staff from the print model's hidden set", () => {
@@ -67,7 +67,7 @@ describe("printed columns only view: hidden focus and hydration (card #343 r1)",
   });
   it("starts off on the server and first client render, then restores the saved choice", () => {
     expect(grid).toMatch(/const \[printColumnsOnly, setPrintColumnsOnly\] = useState\(false\);/);
-    const i = grid.indexOf('localStorage.getItem("yosched:printColumnsOnly")');
+    const i = grid.indexOf('schedGet(localStorage, "yosched:printColumnsOnly")');
     expect(grid.slice(grid.lastIndexOf("useLayoutEffect(", i), i)).toMatch(/useLayoutEffect\(\(\) => \{/);
   });
 });

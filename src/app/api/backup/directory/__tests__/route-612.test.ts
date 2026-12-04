@@ -2,8 +2,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // Card #612 S2a r1 (Codex CRITICAL 1): only a server administrator downloads sign-in details.
 const st = vi.hoisted(() => ({ serverAdmin: false, built: 0 }));
-vi.mock("@/lib/auth-guard", () => ({ getSession: async () => ({ error: null, isServerAdmin: st.serverAdmin }) }));
-vi.mock("@/lib/write-gate", () => ({ gated: (h: unknown) => h }));
+vi.mock("@/lib/auth-guard", () => ({ getDirectorySession: async () => ({ error: null, isServerAdmin: st.serverAdmin }) }));
+vi.mock("@/lib/write-gate", () => ({ dirRoute: (h: unknown) => h }));
 vi.mock("@/lib/backup/service", () => ({ createDirectoryBackup: async () => { st.built++; return { bytes: Buffer.from("x"), createdAt: new Date("2026-12-03T21:00:00Z") }; } }));
 
 import { POST } from "../route";

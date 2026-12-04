@@ -36,7 +36,7 @@ async function handlePOST(req: NextRequest) {
   const password = generatePassword(randomInt);
   const passwordHash = await hash(password, 12);
   // A fresh password also lifts a lockout from failed attempts on the old one.
-  await adminSetPassword(login.id, passwordHash, true); // card #319: ends its sessions
+  await adminSetPassword(result.actor, login.id, passwordHash, true); // card #319: ends its sessions
 
   return NextResponse.json(
     { password, hasEmail: !!login.email },

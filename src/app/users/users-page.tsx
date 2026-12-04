@@ -3,7 +3,6 @@
 import { useTimeZone } from "@/app/time-zone-provider";
 import { formatDateTimeZoned } from "@/lib/time-zone";
 import { RequireTotpSwitch } from "./require-totp-switch";
-import { DecimalField } from "@/components/decimal-field";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useEscape } from "@/lib/use-escape";
 import { formatDate, type DateFormatKey, DEFAULT_DATE_FORMAT } from "@/lib/date-format";
@@ -70,8 +69,6 @@ export function UsersPage({
   canEditUsers,
   canViewGroups,
   canEditGroups,
-  canEditSettings,
-  deviceTrustDays: initialTrustDays,
   dateFormat: dateFormatProp,
 }: {
   initialUsers: User[];
@@ -88,8 +85,6 @@ export function UsersPage({
   canEditUsers: boolean;
   canViewGroups: boolean;
   canEditGroups: boolean;
-  canEditSettings: boolean;
-  deviceTrustDays: number;
   dateFormat?: string;
 }) {
   const dateFormat = (dateFormatProp || DEFAULT_DATE_FORMAT) as DateFormatKey;
@@ -149,8 +144,6 @@ export function UsersPage({
   // One Generate at a time: overlapping requests could save in reverse order, leaving the
   // server on a password that isn't the one shown.
   const [generating, setGenerating] = useState(false);
-  const [trustDays, setTrustDays] = useState(initialTrustDays);
-  const [savingTrust, setSavingTrust] = useState(false);
 
   const resetForm = useCallback(() => {
     setForm({ email: "", name: "", password: "", confirmPassword: "", groupId: defaultGroupId, staffId: "" });
@@ -511,40 +504,8 @@ export function UsersPage({
           </div>
         )}
 
-        <RequireTotpSwitch canEdit={canEditSettings} />
-        <div className="mb-4 px-3 py-2.5 bg-slate-800/40 border border-slate-700/50 rounded flex items-center gap-2 text-xs text-slate-500">
-          <span>2FA trusted devices are remembered for</span>
-          <DecimalField
-            integer
-            required
-            min={1}
-            max={365}
-            aria-label="Days a trusted device is remembered"
-            value={trustDays}
-            onValueChange={(v) => v != null && setTrustDays(v)}
-            disabled={!canEditSettings}
-            className="w-14 bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-xs font-mono text-slate-200 text-center focus:outline-none focus:ring-1 focus:ring-blue-500 disabled:opacity-50"
-          />
-          <span>days before re-prompting.</span>
-          {canEditSettings && trustDays !== initialTrustDays && (
-            <button
-              disabled={savingTrust}
-              onClick={async () => {
-                setSavingTrust(true);
-                const res = await fetch("/api/settings/scheduling-preferences", {
-                  method: "PUT",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ deviceTrustDays: trustDays }),
-                });
-                if (!res.ok) setTrustDays(initialTrustDays);
-                setSavingTrust(false);
-              }}
-              className="ml-auto px-2 py-0.5 text-xs bg-blue-600 hover:bg-blue-500 text-white rounded transition-colors disabled:opacity-50"
-            >
-              {savingTrust ? "Saving..." : "Save"}
-            </button>
-          )}
-        </div>
+        {/* Card #612 S3a: a server security setting now; changed in Settings › Server Security. */}
+        <RequireTotpSwitch isServerAdmin={isServerAdmin} />
 
         <table className="w-full text-sm table-fixed">
           {/* Proportional widths summing to 100% so no column balloons on the wide

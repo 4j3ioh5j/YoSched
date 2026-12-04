@@ -44,11 +44,6 @@ export const authConfig: NextAuthConfig = {
         if ((user as { totpVerifiedAt?: number }).totpVerifiedAt) {
           token.totpVerifiedAt = (user as { totpVerifiedAt: number }).totpVerifiedAt;
         }
-        const u = user as { groupId?: string; groupName?: string; groupLevel?: number; permissions?: string[] };
-        token.groupId = u.groupId;
-        token.groupName = u.groupName;
-        token.groupLevel = u.groupLevel;
-        token.permissions = u.permissions;
         // Drives the middleware's page redirect to /account. Set at sign-in only; the DB
         // flag (getSession) is authoritative, and the client signs out after the change.
         token.mustChangePassword = (user as { mustChangePassword?: boolean }).mustChangePassword === true;
@@ -65,10 +60,6 @@ export const authConfig: NextAuthConfig = {
       if (session.user) {
         session.user.id = token.sub!;
         (session.user as { totpVerifiedAt?: number }).totpVerifiedAt = token.totpVerifiedAt as number | undefined;
-        (session.user as { groupId?: string }).groupId = token.groupId as string | undefined;
-        (session.user as { groupName?: string }).groupName = token.groupName as string | undefined;
-        (session.user as { groupLevel?: number }).groupLevel = token.groupLevel as number | undefined;
-        (session.user as { permissions?: string[] }).permissions = token.permissions as string[] | undefined;
         (session.user as { mustChangePassword?: boolean }).mustChangePassword = token.mustChangePassword === true;
         const su = session.user as { secondFactor?: string; sv?: number; ep?: string; mustSetUpTotp?: boolean };
         su.secondFactor = token.secondFactor as string | undefined;

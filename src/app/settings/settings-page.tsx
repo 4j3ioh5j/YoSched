@@ -74,9 +74,11 @@ import { RecurrencePicker } from "../staff/recurrence-picker";
 import { FrequencyPicker } from "../staff/frequency-picker";
 import { deptPickerTarget, deptTargetPutBody, DEPT_DEFAULT_STRENGTH, type DeptTargetRow, type DeptPickerTarget } from "./dept-target-row";
 import { DecimalField } from "@/components/decimal-field";
+import { ServerSecurityPanel } from "./server-security-panel";
 import { DEFAULT_STAFF_ORDER, orderStaff, STAFF_ORDER_DEFAULT_DIR, type StaffOrderCriterion, type StaffOrderDir, type StaffOrderKey } from "@/lib/staff-order";
 import { SettingsSearch } from "./settings-search";
 import { unsavedKeys } from "@/lib/save-echo";
+import { schedGet, schedSet } from "@/lib/sched-storage";
 
 const CanEditContext = createContext(true);
 function useCanEdit() { return useContext(CanEditContext); }
@@ -325,6 +327,7 @@ type Props = {
   canEdit?: boolean;
   canEditAutoGenPriority?: boolean;
   canBackup?: boolean; // card #314: holds "Back Up and Restore All Data"
+  isServerAdmin?: boolean; // card #612 S3a: sees the server security settings
 };
 
 type OrderableStaffRow = {
@@ -474,7 +477,7 @@ function CollapseProvider({ children }: { children: React.ReactNode }) {
     if (!store.loaded) {
       store.loaded = true;
       try {
-        const raw = window.localStorage.getItem(COLLAPSE_STORAGE_KEY);
+        const raw = schedGet(window.localStorage, COLLAPSE_STORAGE_KEY);
         if (raw) store.snap = new Set<string>(JSON.parse(raw) as string[]);
       } catch { /* ignore */ }
     }
@@ -491,7 +494,7 @@ function CollapseProvider({ children }: { children: React.ReactNode }) {
   const commit = useCallback((next: Set<string>) => {
     store.snap = next;
     store.loaded = true;
-    try { window.localStorage.setItem(COLLAPSE_STORAGE_KEY, JSON.stringify([...next])); } catch { /* ignore */ }
+    try { schedSet(window.localStorage, COLLAPSE_STORAGE_KEY, JSON.stringify([...next])); } catch { /* ignore */ }
     store.listeners.forEach((l) => l());
   }, [store]);
 
@@ -6512,6 +6515,22 @@ function FileMergeSection({ people, dedicated, shifts }: { people: readonly { id
   );
 }
 
+// Card #612 S3a: the server's security settings (server administrators only).
+function ServerSecuritySection() {
+  const [error, setError] = useState<string | undefined>();
+  return (
+    <CollapsibleSection
+      id="server-security"
+      title="Server Security"
+      description="Sign-in rules for every company and schedule on this server: whether two-factor sign-in is required, and how long a trusted device is remembered."
+      status={error ? "error" : "idle"}
+      error={error}
+    >
+      <ServerSecurityPanel onError={setError} />
+    </CollapsibleSection>
+  );
+}
+
 // Card #314: download a backup of everything, restore one, and the reminder's days.
 function BackupRestoreSection() {
   const [error, setError] = useState<string | undefined>();
@@ -7242,7 +7261,7 @@ function StaffColumnOrderSection({ initial, staff }: { initial: StaffOrderCriter
 
 // ─── Main Settings Page ─────────────────────────────────────────────────────
 
-export function SettingsPage({ shiftTypes: initialShiftTypes, staffingReqs, payPeriods, holidays, holidayTypes = [], holidayRules = EMPTY_HOLIDAY_RULES, desirabilityWeights, schedulingPrefs, departmentTargets, employmentTypes, equityFactors: initialEquityFactors, autoGenFactors: initialAutoGenFactors, autoGenProfiles: initialAutoGenProfiles, followRules: initialFollowRules, followAvoids: initialFollowAvoids = [], requiredFollowers: initialRequiredFollowers, countColumns: initialCountColumns, printColumnRules: initialPrintColumnRules, printAggregateColumns: initialPrintAggregateColumns, printPeople = [], staffColumnOrder, specialColumnOrder = null, orderableStaff, canEdit = true, canEditAutoGenPriority = false, canBackup = false, about = EMPTY_ABOUT }: Props) {
+export function SettingsPage({ shiftTypes: initialShiftTypes, staffingReqs, payPeriods, holidays, holidayTypes = [], holidayRules = EMPTY_HOLIDAY_RULES, desirabilityWeights, schedulingPrefs, departmentTargets, employmentTypes, equityFactors: initialEquityFactors, autoGenFactors: initialAutoGenFactors, autoGenProfiles: initialAutoGenProfiles, followRules: initialFollowRules, followAvoids: initialFollowAvoids = [], requiredFollowers: initialRequiredFollowers, countColumns: initialCountColumns, printColumnRules: initialPrintColumnRules, printAggregateColumns: initialPrintAggregateColumns, printPeople = [], staffColumnOrder, specialColumnOrder = null, orderableStaff, canEdit = true, canEditAutoGenPriority = false, canBackup = false, isServerAdmin = false, about = EMPTY_ABOUT }: Props) {
   const undo = useUndo();
   // One shift list for the whole page: Shift Types edits it, every other section reads it.
   const [shiftTypes, setShiftTypes] = useState(initialShiftTypes);
@@ -7331,6 +7350,15 @@ export function SettingsPage({ shiftTypes: initialShiftTypes, staffingReqs, payP
           <FileMergeSection people={orderableStaff} dedicated={shiftTypes.filter((st) => st.dedicatedColumn).map((st) => ({ id: st.id, code: st.code }))} shifts={shiftTypes.map((st) => ({ id: st.id, code: st.code }))} />
           <EmailSettingsSection />
         </div>
+
+        {isServerAdmin && (
+          <>
+            <SectionGroup label="Server" />
+            <div className="space-y-4 mt-3">
+              <ServerSecuritySection />
+            </div>
+          </>
+        )}
 
         {canBackup && (
           <>

@@ -7,7 +7,8 @@ const state = vi.hoisted(() => ({
   dbUser: null as null | Record<string, unknown>,
 }));
 vi.mock("../auth", () => ({ auth: async () => state.session }));
-vi.mock("../prisma", () => ({ prisma: { user: { findUnique: async () => state.dbUser }, schedulingPreferences: { findFirst: async () => ({ requireTotp: false }) } } }));
+vi.mock("../prisma", () => ({ prisma: { user: { findUnique: async () => state.dbUser }, schedulingPreferences: { findFirst: async () => { throw new Error("card #612 S3a: the policy is read from the directory"); } } } }));
+vi.mock("../directory/server-settings", () => ({ getServerSettings: async () => ({ requireTotp: false, deviceTrustDays: 30 }) }));
 vi.mock("../auth-epoch", () => ({ getEpoch: async () => "E1" })); // card #319
 // Card #612 S2: sign-in state (session version, forced change, two-factor) is the directory
 // login's; access (active, group) is the schedule's users row. Both read the same test row.

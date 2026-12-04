@@ -1,11 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { readySchedules, getSchedule, type ScheduleRow } from "@/lib/directory/schedules";
+import { getSchedule, findScheduleBySlugs, type ScheduleRow } from "@/lib/directory/schedules";
+import { SCHEDULE_HEADER } from "@/lib/address";
 
 // Card #612: which schedule a piece of work belongs to. Every database call resolves it:
 //   1. the schedule this async context runs in (runInSchedule: a gated request, a backup job);
-//   2. while the server has exactly one ready schedule, that one (S1's transitional rule;
-//      S3 replaces it with the schedule named by the request's own address);
-//   3. otherwise NoScheduleError: never a guess.
+//   2. the schedule the request's address names: the middleware turns /<company>/<schedule>/…
+//      into the x-yosched-schedule header (it deletes any header a client sent);
+//   3. otherwise NoScheduleError: never a guess (S3a removed S1's "the only ready schedule").
 // A request resolves once, when it takes the write gate (src/lib/write-gate.ts), and then runs
 // inside runInSchedule, so all its statements and transactions use the same schedule.
 
@@ -47,13 +48,46 @@ export function currentScheduleRef(): ScheduleRef | null {
   return als().getStore() ?? null;
 }
 
+
+/** The header of the current request, or null outside a request (a job, a script). Any other
+ *  error from headers() (for example Next's static-rendering bailout) is not ours to swallow. */
+async function requestScheduleHeader(): Promise<string | null> {
+  try {
+    const { headers } = await import("next/headers");
+    return (await headers()).get(SCHEDULE_HEADER);
+  } catch (e) {
+    if (e instanceof Error && /outside a request scope/.test(e.message)) return null;
+    throw e;
+  }
+}
+
+// Unit tests call route handlers directly, with no address. They get this default; it is set
+// only by src/test-setup.ts and honored only under the test runner.
+const TEST_DEFAULT = Symbol.for("yosched.testDefaultSchedule");
+export function setDefaultScheduleForTests(ref: ScheduleRef | null): void {
+  (globalThis as unknown as Record<symbol, ScheduleRef | null>)[TEST_DEFAULT] = ref;
+}
+function testDefault(): ScheduleRef | null {
+  if (!process.env.VITEST) return null;
+  return (globalThis as unknown as Record<symbol, ScheduleRef | null | undefined>)[TEST_DEFAULT] ?? null;
+}
+
 /** The schedule of the current work (see the order at the top of this file). */
 export async function resolveSchedule(): Promise<ScheduleRef> {
   const held = als().getStore();
   if (held) return held;
-  const ready = await readySchedules();
-  if (ready.length === 1) return { id: ready[0].id, schemaName: ready[0].schemaName };
-  throw new NoScheduleError(ready.length === 0 ? "This server has no ready schedule" : "Several schedules exist and none was chosen for this request");
+  const value = await requestScheduleHeader();
+  if (value != null) {
+    const parts = value.split("/");
+    if (parts.length !== 2 || !parts[0] || !parts[1]) throw new NoScheduleError("This schedule was not found");
+    const row = await findScheduleBySlugs(parts[0], parts[1]);
+    if (!row) throw new NoScheduleError("This schedule was not found");
+    if (row.status !== "ready") throw new ScheduleUnavailableError("This schedule isn't available right now. Try again in a minute.");
+    return { id: row.id, schemaName: row.schemaName };
+  }
+  const fallback = testDefault();
+  if (fallback) return fallback;
+  throw new NoScheduleError("No schedule was named for this request");
 }
 
 /** Resolve the schedule once and run fn inside it, so every later step (even one after a gate is

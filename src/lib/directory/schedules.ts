@@ -5,7 +5,7 @@ import { SCHEMA_NAME_RE } from "./db-url";
 // seconds (every database call resolves its schedule, so the list must be cheap to consult).
 
 export type ScheduleStatus = "provisioning" | "ready" | "failed" | "archived";
-export type ScheduleRow = { id: string; companyId: string; slug: string; name: string; schemaName: string; status: ScheduleStatus };
+export type ScheduleRow = { id: string; companyId: string; companySlug: string; slug: string; name: string; schemaName: string; status: ScheduleStatus };
 
 export const SCHEDULE_LIST_TTL_MS = 5_000;
 
@@ -19,11 +19,13 @@ function state(): CacheState {
 
 async function loadFromDirectory(): Promise<ScheduleRow[]> {
   const rows = await dirPrisma().schedule.findMany({
-    select: { id: true, companyId: true, slug: true, name: true, schemaName: true, status: true },
+    select: { id: true, companyId: true, slug: true, name: true, schemaName: true, status: true, company: { select: { slug: true } } },
     orderBy: { createdAt: "asc" },
   });
   // A row whose schema name breaks the rule is never used (it would reach SQL unquoted).
-  return rows.filter((r) => SCHEMA_NAME_RE.test(r.schemaName) && r.schemaName !== "yosched_dir") as ScheduleRow[];
+  return rows
+    .filter((r) => SCHEMA_NAME_RE.test(r.schemaName) && r.schemaName !== "yosched_dir")
+    .map(({ company, ...r }) => ({ ...r, companySlug: company.slug })) as ScheduleRow[];
 }
 
 /** Every schedule on this server, any status. */
@@ -48,6 +50,12 @@ export async function getSchedule(id: string): Promise<ScheduleRow | null> {
   const hit = (await listSchedules()).find((s) => s.id === id);
   if (hit) return hit;
   return (await listSchedules({ fresh: true })).find((s) => s.id === id) ?? null;
+}
+
+/** The schedule a request address names ("<company slug>/<schedule slug>"), any status. */
+export async function findScheduleBySlugs(companySlug: string, slug: string): Promise<ScheduleRow | null> {
+  const pick = (rows: ScheduleRow[]) => rows.find((s) => s.companySlug === companySlug && s.slug === slug) ?? null;
+  return pick(await listSchedules()) ?? pick(await listSchedules({ fresh: true }));
 }
 
 /** Tests only: replace the directory read (null = the real directory) and forget the cache. */
