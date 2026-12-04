@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { getSession, type Permission } from "@/lib/auth-guard";
 import { PERMISSION_KEYS } from "@/lib/permission-catalog";
-import { assertUsersAdminSurvives, AdminGuardError } from "@/lib/user-lifecycle";
+import { assertUsersAdminSurvives, AdminGuardError, ConcurrentChangeError, writeWithUsersAdminCheck } from "@/lib/user-lifecycle";
 import { NextRequest, NextResponse } from "next/server";
 import { gated } from "@/lib/write-gate";
 import { isServerAdminGuardViolation, SERVER_ADMIN_GUARD } from "@/lib/directory/logins";
@@ -82,14 +82,16 @@ async function handlePUT(req: NextRequest) {
     }
   }
 
+  // Card #670: the authoritative check, under the users lock, in the write's own transaction.
   let updated;
   try {
-    updated = await prisma.group.update({
+    updated = await writeWithUsersAdminCheck(Array.isArray(permissions) ? { kind: "updateGroupPermissions", groupId: id, permissions } : null, (tx) => tx.group.update({
       where: { id },
       data,
       include: { _count: { select: { users: true } } },
-    });
+    }));
   } catch (e) {
+    if (e instanceof AdminGuardError || e instanceof ConcurrentChangeError) return NextResponse.json({ error: e.message }, { status: 409 });
     // Card #612: the database refuses taking user management from the group of the last server
     // administrator who can sign in.
     if (isServerAdminGuardViolation(e)) return NextResponse.json({ error: SERVER_ADMIN_GUARD }, { status: 409 });

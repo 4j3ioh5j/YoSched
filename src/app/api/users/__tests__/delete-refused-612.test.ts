@@ -10,7 +10,9 @@ const st = vi.hoisted(() => ({ committed: [] as string[], refuse: true }));
 vi.mock("@/lib/auth-guard", () => ({
   getSession: async () => ({ error: null, session: { user: { id: "lme" } }, userId: "rme", loginId: "lme", isServerAdmin: false, groupLevel: 3, permissions: ["users:view", "users:edit"] }),
 }));
-vi.mock("@/lib/user-lifecycle", () => ({ assertUsersAdminSurvives: async () => {}, AdminGuardError: class extends Error {}, unlinkLogin: async () => "none" }));
+vi.mock("@/lib/user-lifecycle", () => ({ assertUsersAdminSurvives: async () => {}, AdminGuardError: class extends Error {}, unlinkLogin: async () => "none",
+  // Card #670: the locked check is the real one in users-admin-race-670; here the write runs in the mock transaction.
+  writeWithUsersAdminCheck: async (_c: unknown, w: (tx: unknown) => unknown) => (await import("@/lib/prisma")).prisma.$transaction(w as never), ConcurrentChangeError: class extends Error {} }));
 vi.mock("@/lib/directory/logins", () => ({
   findLoginByEmail: async () => null, getLogin: async () => null, getLogins: async () => new Map(), loginReach: async () => [],
   createLogin: async () => undefined, deleteLogin: async () => undefined, adminSetEmail: async () => undefined,

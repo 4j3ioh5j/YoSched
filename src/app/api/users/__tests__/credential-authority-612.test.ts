@@ -19,7 +19,9 @@ vi.mock("@/lib/auth-guard", () => ({
   getSession: async () => ({ error: null, session: { user: { id: "lme" } }, userId: "rme", loginId: "lme", isServerAdmin: st.serverAdmin, groupLevel: 3, permissions: ["users:view", "users:edit"] }),
 }));
 vi.mock("bcryptjs", () => ({ hash: async (p: string) => `h(${p})` }));
-vi.mock("@/lib/user-lifecycle", () => ({ assertUsersAdminSurvives: async () => {}, AdminGuardError: class extends Error {}, unlinkLogin: async () => "none" }));
+vi.mock("@/lib/user-lifecycle", () => ({ assertUsersAdminSurvives: async () => {}, AdminGuardError: class extends Error {}, unlinkLogin: async () => "none",
+  // Card #670: the locked check is the real one in users-admin-race-670; here the write runs in the mock transaction.
+  writeWithUsersAdminCheck: async (_c: unknown, w: (tx: unknown) => unknown) => (await import("@/lib/prisma")).prisma.$transaction(w as never), ConcurrentChangeError: class extends Error {} }));
 vi.mock("@/lib/directory/logins", () => {
   const rec = (name: string) => async (...a: unknown[]) => { st.calls.push(name); return name === "createLogin" ? { id: "lnew", ...(a[0] as object) } : undefined; };
   return {

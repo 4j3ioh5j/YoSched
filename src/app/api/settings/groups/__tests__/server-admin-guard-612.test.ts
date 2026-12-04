@@ -7,7 +7,9 @@ import type { NextRequest } from "next/server";
 vi.mock("@/lib/auth-guard", () => ({
   getSession: async () => ({ error: null, session: { user: { id: "lme" } }, userId: "rme", groupLevel: 3, permissions: ["groups:edit"] }),
 }));
-vi.mock("@/lib/user-lifecycle", () => ({ assertUsersAdminSurvives: async () => {}, AdminGuardError: class extends Error {} }));
+vi.mock("@/lib/user-lifecycle", () => ({ assertUsersAdminSurvives: async () => {}, AdminGuardError: class extends Error {},
+  // Card #670: the locked check is the real one in users-admin-race-670; here the write gets the mock client.
+  writeWithUsersAdminCheck: async (_c: unknown, w: (tx: unknown) => unknown) => w((await import("@/lib/prisma")).prisma as never), ConcurrentChangeError: class extends Error {} }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     group: {

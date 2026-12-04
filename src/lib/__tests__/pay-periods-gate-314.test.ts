@@ -12,7 +12,10 @@ vi.mock("@/lib/prisma", () => ({
 import { getPayPeriods } from "@/lib/pay-periods-server";
 import { writeGate } from "@/lib/write-gate";
 
-const tick = () => new Promise((r) => setTimeout(r, 0));
+// Each step is awaited until it is seen (the gate's first schedule lookup loads a module, which can take
+// longer than one turn of the event loop on a busy host); a step that must NOT happen yet gets a settle
+// period to show up.
+const settle = () => new Promise((r) => setTimeout(r, 50));
 
 describe("getPayPeriods holds the write gate (card #314)", () => {
   beforeEach(() => { h.log.length = 0; h.pause = null; });
@@ -21,9 +24,9 @@ describe("getPayPeriods holds the write gate (card #314)", () => {
     let go!: () => void;
     h.pause = new Promise((r) => { go = r; });
     const pp = getPayPeriods();
-    await tick();
+    await vi.waitFor(() => expect(h.log).toEqual(["prefs read"]));
     const restore = writeGate.exclusive(async () => { h.log.push("restore"); });
-    await tick();
+    await settle();
     expect(h.log).toEqual(["prefs read"]);
     go();
     await pp;
@@ -34,9 +37,9 @@ describe("getPayPeriods holds the write gate (card #314)", () => {
   it("a getPayPeriods arriving mid-restore reads the settings only after the commit", async () => {
     let commit!: () => void;
     const restore = writeGate.exclusive(async () => { h.log.push("restore start"); await new Promise<void>((r) => { commit = r; }); h.log.push("restore commit"); });
-    await tick();
+    await vi.waitFor(() => expect(h.log).toEqual(["restore start"]));
     const pp = getPayPeriods();
-    await tick();
+    await settle();
     expect(h.log).toEqual(["restore start"]);
     commit();
     await restore;

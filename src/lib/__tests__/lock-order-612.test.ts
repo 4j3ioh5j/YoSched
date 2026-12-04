@@ -86,6 +86,12 @@ const conns: Client[] = [];
 let bPid = 0;
 
 const s = (label: string, sql: string): Step => ({ label, sql });
+/** Card #670: a Users-page or group save first takes the users lock, then reads the users-administrator check.
+ *  Only in r5 (today's order); r3 and r4 keep the writers as they were, so they still reproduce #4010 and #4023. */
+const usersCheck = (v: Variant, schema: string): Step[] => v !== "r5" ? [] : [
+  s(`SHARE ROW EXCLUSIVE ${schema}.users (card #670)`, `LOCK TABLE "${schema}"."users" IN SHARE ROW EXCLUSIVE MODE`),
+  s(`admin check read ${schema}`, `SELECT u."id", u."isActive", g."permissions" FROM "${schema}"."users" u JOIN "${schema}"."groups" g ON g."id" = u."groupId"`),
+];
 const lockTouched = (mode: string): Step[] =>
   SCHEDULES.flatMap((sc) => topo[sc.schema].filter((t) => DIR_TOUCHED.has(t)).map((t) => s(`${mode} ${sc.schema}.${t}`, `LOCK TABLE "${sc.schema}"."${t}" IN ${mode} MODE`)));
 const lockLogins = (ids: string[]): Step => s(`logins ${ids.join(",")} FOR UPDATE`, `SELECT 1 FROM yosched_dir."logins" WHERE "id" = ANY(ARRAY[${[...ids].sort().map((i) => `'${i}'`).join(",")}]) ORDER BY "id" FOR UPDATE`);
@@ -164,9 +170,9 @@ function actors(v: Variant): Actor[] {
       write: [s("INSERT login (mirror finds no row)", `INSERT INTO yosched_dir."logins" ("id","email","name","passwordHash","mustChangePassword") VALUES ('lN','user-8@example.com','lN','h1',true) ON CONFLICT ("id") DO NOTHING`)] }),
     dirWriter(v, "recordFailedAttempt", { logins: ["lA"],
       write: [s("UPDATE login (mirror → users)", `UPDATE yosched_dir."logins" SET "failedAttempts" = "failedAttempts" + 1 WHERE "id" = 'lA'`)] }),
-    { name: "users edit: a server admin's group (public)", scheduleWriter: true, steps: [s("UPDATE users row (deferred row check)", `UPDATE public."users" SET "groupId" = 'pGb', "updatedAt" = now() WHERE "id" = 'puA'`)] },
-    { name: "users edit: deactivate a server admin (s_b)", scheduleWriter: true, steps: [s("UPDATE users row (deferred row check)", `UPDATE s_b."users" SET "isActive" = false, "updatedAt" = now() WHERE "id" = 'buA'`)] },
-    { name: "groups edit: drop users:edit (public)", scheduleWriter: true, steps: [s("UPDATE groups row (deferred group check)", `UPDATE public."groups" SET "permissions" = array_remove("permissions", 'users:edit'), "updatedAt" = now() WHERE "id" = 'pGa'`)] },
+    { name: "users edit: a server admin's group (public)", scheduleWriter: true, steps: [...usersCheck(v, "public"), s("UPDATE users row (deferred row check)", `UPDATE public."users" SET "groupId" = 'pGb', "updatedAt" = now() WHERE "id" = 'puA'`)] },
+    { name: "users edit: deactivate a server admin (s_b)", scheduleWriter: true, steps: [...usersCheck(v, "s_b"), s("UPDATE users row (deferred row check)", `UPDATE s_b."users" SET "isActive" = false, "updatedAt" = now() WHERE "id" = 'buA'`)] },
+    { name: "groups edit: drop users:edit (public)", scheduleWriter: true, steps: [...usersCheck(v, "public"), s("UPDATE groups row (deferred group check)", `UPDATE public."groups" SET "permissions" = array_remove("permissions", 'users:edit'), "updatedAt" = now() WHERE "id" = 'pGa'`)] },
     { name: "auto-backup time (public)", scheduleWriter: true, steps: [
       s("backup_settings FOR UPDATE", `SELECT 1 FROM public."backup_settings" WHERE "id" = 'default' FOR UPDATE`),
       s("scheduling_preferences FOR UPDATE", `SELECT 1 FROM public."scheduling_preferences" ORDER BY "id" LIMIT 1 FOR UPDATE`),

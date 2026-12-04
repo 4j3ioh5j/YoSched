@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { prisma } from "@/lib/prisma";
 import { gateFor } from "@/lib/write-gate";
 import { runInScheduleId, currentScheduleRef } from "@/lib/schedule-context";
-import { assertUsersAdminSurvives } from "@/lib/user-lifecycle";
+import { assertUsersAdminSurvives, isConcurrentChangeFailure } from "@/lib/user-lifecycle";
 import { assertSchemaName } from "./db-url";
 import { SessionEndedError, type ActorClaims } from "./dir-write";
 import { NotCompanyAdminError } from "./company-admin";
@@ -88,8 +88,7 @@ export async function changeAccess(actor: ActorClaims, c: AccessChange): Promise
         return { userId, groupName: group.name };
       }, { timeout: 15_000, maxWait: 15_000 });
     } catch (e) {
-      const code = (e as { code?: string }).code;
-      if (code === "P2034" || code === "40P01" || /deadlock detected/.test(String((e as Error)?.message))) {
+      if (isConcurrentChangeFailure(e)) {
         throw new AccessError("Someone else changed this at the same moment. Try again.", 409);
       }
       throw e;

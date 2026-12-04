@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/auth-guard";
-import { assertUsersAdminSurvives, AdminGuardError } from "@/lib/user-lifecycle";
+import { assertUsersAdminSurvives, AdminGuardError, ConcurrentChangeError, writeWithUsersAdminCheck } from "@/lib/user-lifecycle";
 import { USER_SELECT, toClientUser } from "@/lib/user-view";
 import { canManageGroupLevel } from "@/lib/permissions";
 import { NextRequest, NextResponse } from "next/server";
@@ -40,14 +40,16 @@ async function handlePOST(req: NextRequest) {
     throw e;
   }
 
+  // Card #670: the authoritative check, under the users lock, in the write's own transaction.
   let user;
   try {
-    user = await prisma.user.update({
+    user = await writeWithUsersAdminCheck({ kind: "updateUser", userId: id, isActive: false }, (tx) => tx.user.update({
       where: { id },
       data: { isActive: false, loginId: null },
       select: USER_SELECT,
-    });
+    }));
   } catch (e) {
+    if (e instanceof AdminGuardError || e instanceof ConcurrentChangeError) return NextResponse.json({ error: e.message }, { status: 409 });
     if (isServerAdminGuardViolation(e)) return NextResponse.json({ error: SERVER_ADMIN_GUARD }, { status: 409 });
     throw e;
   }

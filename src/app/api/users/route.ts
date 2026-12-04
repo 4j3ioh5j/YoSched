@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/auth-guard";
 import { validatePassword } from "@/lib/password";
-import { assertUsersAdminSurvives, AdminGuardError, unlinkLogin } from "@/lib/user-lifecycle";
+import { assertUsersAdminSurvives, AdminGuardError, ConcurrentChangeError, unlinkLogin, writeWithUsersAdminCheck, type UsersAdminChange } from "@/lib/user-lifecycle";
 import { parseStaffIdField, checkLinkTarget, isStaffIdUniqueViolation, linkTakenMessage, type LinkCheck } from "@/lib/staff-login-link";
 import { Prisma } from "@/generated/prisma/client";
 import { USER_SELECT, toClientUser, toClientUsers, isHiddenStaffLogin } from "@/lib/user-view";
@@ -234,7 +234,11 @@ async function handlePUT(req: NextRequest) {
   }
 
   const linkStaffId = staffField.kind === "link" ? staffField.staffId : null;
-  const saveRow = () => prisma.$transaction(async (tx) => {
+  // Card #670: the authoritative check, under the users lock, in the row save's own transaction.
+  const adminChange: UsersAdminChange | null = groupId || typeof isActive === "boolean"
+    ? { kind: "updateUser", userId: id, ...(groupId ? { groupId } : {}), ...(typeof isActive === "boolean" ? { isActive } : {}) }
+    : null;
+  const saveRow = () => writeWithUsersAdminCheck(adminChange, async (tx) => {
     if (linkStaffId) {
       await assertLinkable(tx, linkStaffId, id);
       data.staffId = linkStaffId;
@@ -252,6 +256,7 @@ async function handlePUT(req: NextRequest) {
     out = await saveRow();
   } catch (e) {
     if (createdLoginId) await deleteLogin(result.actor, createdLoginId).catch(() => {});
+    if (e instanceof AdminGuardError || e instanceof ConcurrentChangeError) return NextResponse.json({ error: e.message }, { status: 409 });
     if (isServerAdminGuardViolation(e)) return NextResponse.json({ error: SERVER_ADMIN_GUARD }, { status: 409 });
     if (isUniqueViolation(e) && !(isStaffIdUniqueViolation(e) && linkStaffId)) {
       return NextResponse.json({ error: "That login already has access to this schedule" }, { status: 409 });
@@ -323,12 +328,13 @@ async function handleDELETE(req: NextRequest) {
   // same transaction as the row: a deletion the database refuses (card #612: it would leave no
   // server administrator who can sign in) must keep them.
   try {
-    await prisma.$transaction(async (tx) => {
+    await writeWithUsersAdminCheck({ kind: "deleteUser", userId: id }, async (tx) => {
       await tx.savedGraphView.deleteMany({ where: { ownerId: id, isShared: false } });
       await tx.savedQuestion.deleteMany({ where: { ownerId: id, isShared: false } }); // card #367: same rule
       await tx.user.delete({ where: { id } });
     });
   } catch (e) {
+    if (e instanceof AdminGuardError || e instanceof ConcurrentChangeError) return NextResponse.json({ error: e.message }, { status: 409 });
     if (isServerAdminGuardViolation(e)) return NextResponse.json({ error: SERVER_ADMIN_GUARD }, { status: 409 });
     throw e;
   }

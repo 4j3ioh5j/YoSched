@@ -2,6 +2,8 @@
 // of active administrators (users delete/update, group permission edit / delete) call
 // assertUsersAdminSurvives BEFORE persisting; it throws AdminGuardError, which routes
 // translate to HTTP 409. The set-counting logic is pure (src/lib/user-admin-safety.ts).
+// Card #670: the authoritative check runs inside the write's transaction, under the users
+// lock (writeWithUsersAdminCheck); an early call before it only answers fast.
 //
 // Scope note: this governs only what affects the invariant — isActive / group /
 // existence. Credential & security writes (password change, failed-attempt/lockout,
@@ -68,6 +70,42 @@ export async function assertUsersAdminSurvives(change: UsersAdminChange, db: Pic
   }
 
   if (leavesNoActiveAdmin(after)) throw new AdminGuardError();
+}
+
+/** Card #670: the first statement of every transaction that runs the users-administrator check. SHARE ROW
+ *  EXCLUSIVE conflicts with every writer of users (ROW EXCLUSIVE) and with itself, so two changes never both
+ *  pass the check on the same snapshot. Unqualified: the transaction's search_path is exactly its schedule's
+ *  schema (src/lib/prisma.ts), so this is the table its writes touch. The access page takes the same lock. */
+export const LOCK_USERS_FOR_ADMIN_CHECK_SQL = `LOCK TABLE "users" IN SHARE ROW EXCLUSIVE MODE`;
+
+type GuardTx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
+
+/** Card #670: the Users-page save paths. One transaction: the users lock, then the users-administrator
+ *  check on that transaction (AdminGuardError), then the caller's write. A deadlock or a lock wait that
+ *  ran out (isConcurrentChangeFailure) becomes ConcurrentChangeError (the routes answer 409, try again). */
+export async function writeWithUsersAdminCheck<T>(change: UsersAdminChange | null, write: (tx: GuardTx) => Promise<T>): Promise<T> {
+  try {
+    return await prisma.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(LOCK_USERS_FOR_ADMIN_CHECK_SQL);
+      if (change) await assertUsersAdminSurvives(change, tx);
+      return write(tx);
+    }, { timeout: 15_000, maxWait: 15_000 });
+  } catch (e) {
+    if (isConcurrentChangeFailure(e)) throw new ConcurrentChangeError();
+    throw e;
+  }
+}
+
+/** Card #670: a failure that means another change held the lock: a deadlock (40P01, P2034) or a lock wait that
+ *  outlived the transaction's time limit (P2028). The caller answers 409, try again; nothing was written. */
+export function isConcurrentChangeFailure(e: unknown): boolean {
+  if (typeof e !== "object" || e === null) return false;
+  const code = (e as { code?: unknown }).code;
+  return code === "P2034" || code === "40P01" || code === "P2028" || /deadlock detected/.test(String((e as Error).message));
+}
+
+export class ConcurrentChangeError extends Error {
+  constructor() { super("Someone else changed this at the same moment. Try again."); this.name = "ConcurrentChangeError"; }
 }
 
 // --- Staff-driven login side-effects ---
