@@ -1,0 +1,116 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { BASE_PATH } from "@/lib/base-path";
+import type { ManageOverview } from "@/lib/directory/manage-overview";
+
+// Card #612 S4: the manage-access page's forms. One request at a time; after a change the page
+// reloads from the server (what it shows is always the saved state). A login made here by a server
+// administrator shows its temporary password once.
+
+const field = "rounded border border-slate-600 bg-slate-900 px-2 py-1 text-slate-100";
+const button = "rounded bg-blue-600 px-3 py-1 text-white disabled:opacity-50";
+
+export function ManageAccess({ isServerAdmin, overview }: { isServerAdmin: boolean; overview: ManageOverview }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [made, setMade] = useState<{ email: string; password: string } | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => () => { mounted.current = false; }, []);
+
+  async function post(path: string, body: Record<string, unknown>, reload = true): Promise<Record<string, unknown> | null> {
+    if (busy) return null;
+    setBusy(true); setError(null);
+    try {
+      const res = await fetch(`${BASE_PATH}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      const json = await res.json().catch(() => ({})) as Record<string, unknown>;
+      if (!mounted.current) return null;
+      if (!res.ok) { setError(typeof json.error === "string" ? json.error : "That didn't work. Try again."); return null; }
+      if (reload) window.location.reload();
+      return json;
+    } catch {
+      if (mounted.current) setError("The server couldn't be reached. Try again.");
+      return null;
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  }
+
+  const form = (e: React.FormEvent<HTMLFormElement>) => { e.preventDefault(); return new FormData(e.currentTarget); };
+
+  return (
+    <div className="space-y-8">
+      {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
+      {made && (
+        <p role="status" className="rounded border border-amber-600 p-3 text-sm text-amber-200" data-temp-password>
+          Login {made.email} was made. Its temporary password, shown only now: <code>{made.password}</code>. They choose their own at first sign-in.
+          <button type="button" className="ml-2 underline" onClick={() => window.location.reload()}>Done</button>
+        </p>
+      )}
+
+      <section className="space-y-3" data-companies>
+        <h2 className="text-lg font-semibold text-slate-100">Companies</h2>
+        {overview.companies.map((c) => (
+          <div key={c.id} className="rounded border border-slate-700 p-3 space-y-2" data-company={c.slug}>
+            <h3 className="font-medium text-slate-200">{c.name} <span className="text-xs text-slate-500">/{c.slug}</span></h3>
+            <ul className="text-sm text-slate-300">
+              {overview.admins.filter((a) => a.companyId === c.id).map((a) => (
+                <li key={a.loginId} className="flex items-center justify-between">
+                  <span>{a.name} {a.email && <span className="text-slate-500">{a.email}</span>}</span>
+                  {isServerAdmin && <button type="button" disabled={busy} className="text-red-400 hover:underline"
+                    onClick={() => void post("/api/dir/companies/admins", { action: "remove", companyId: c.id, loginId: a.loginId })}>Remove</button>}
+                </li>
+              ))}
+              {!overview.admins.some((a) => a.companyId === c.id) && <li className="text-slate-500">No company administrators.</li>}
+            </ul>
+            {isServerAdmin && (
+              <form className="flex gap-2" onSubmit={(e) => { const f = form(e); void post("/api/dir/companies/admins", { companyId: c.id, email: String(f.get("email") ?? "") }); }}>
+                <input name="email" type="email" required placeholder="Email of an existing login" className={`${field} flex-1`} />
+                <button type="submit" disabled={busy} className={button}>Add administrator</button>
+              </form>
+            )}
+          </div>
+        ))}
+        {isServerAdmin && (
+          <form className="flex flex-wrap gap-2" onSubmit={(e) => { const f = form(e); void post("/api/dir/companies", { name: String(f.get("name") ?? ""), slug: String(f.get("slug") ?? "") }); }} data-new-company>
+            <input name="name" required maxLength={100} placeholder="New company name" className={field} />
+            <input name="slug" required maxLength={63} pattern="[a-z0-9][a-z0-9-]*" placeholder="address" className={field} />
+            <button type="submit" disabled={busy} className={button}>Make company</button>
+          </form>
+        )}
+      </section>
+
+      <section className="space-y-3" data-access>
+        <h2 className="text-lg font-semibold text-slate-100">Access</h2>
+        {overview.schedules.length === 0 && <p className="text-slate-500">No schedules in these companies yet.</p>}
+        {overview.schedules.map((s) => (
+          <div key={s.id} className="rounded border border-slate-700 p-3 space-y-2" data-access-schedule={s.id}>
+            <h3 className="font-medium text-slate-200">{s.name} <span className="text-xs text-slate-500">
+              /{overview.companies.find((c) => c.id === s.companyId)?.slug}/{s.slug}</span></h3>
+            <ul className="text-sm text-slate-300">
+              {s.access.map((a) => (
+                <li key={a.userId} className="flex items-center justify-between">
+                  <span className={a.isActive ? "" : "text-slate-500 line-through"}>{a.name} {a.email && <span className="text-slate-500">{a.email}</span>} · {a.groupName}</span>
+                  {a.isActive && a.email && <button type="button" disabled={busy} className="text-red-400 hover:underline"
+                    onClick={() => void post("/api/dir/access", { scheduleId: s.id, action: "revoke", email: a.email })}>Revoke</button>}
+                </li>
+              ))}
+            </ul>
+            <form className="flex flex-wrap gap-2" onSubmit={async (e) => {
+              const f = form(e);
+              const email = String(f.get("email") ?? "");
+              const r = await post("/api/dir/access", { scheduleId: s.id, action: "grant", email, groupId: String(f.get("groupId") ?? ""), name: String(f.get("name") ?? "") }, false);
+              if (!r) return;
+              if (typeof r.temporaryPassword === "string") setMade({ email, password: r.temporaryPassword }); else window.location.reload();
+            }}>
+              <input name="email" type="email" required placeholder="Email" className={field} />
+              {isServerAdmin && <input name="name" maxLength={100} placeholder="Name (new login only)" className={field} />}
+              <select name="groupId" required className={field}>{s.groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}</select>
+              <button type="submit" disabled={busy} className={button}>Grant access</button>
+            </form>
+          </div>
+        ))}
+      </section>
+    </div>
+  );
+}

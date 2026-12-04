@@ -324,13 +324,13 @@ describe("card #612 S3a: the logins backup carries the server's security setting
     await q(`INSERT INTO public.scheduling_preferences (id) VALUES ('default') ON CONFLICT (id) DO NOTHING`);
     await setServer(false, 21);
     const p = await file();
-    expect(p.format).toBe(3);
+    expect(p.format).toBe(4); // card #612 S4: format 4 also carries the company administrators
     expect(p.serverSettings).toEqual({ requireTotp: false, deviceTrustDays: 21 });
     const old = await import("./fixtures/directory-validator-fe346e6");
     const applied = await dirMigrations(asDb());
     expect(() => old.validateDirectoryPayload(structuredClone(p), applied)).toThrow(BackupFileError);
     // …and only for the format: the same file as format 2, without the settings, it accepts.
-    const asOld = structuredClone(p) as DirectoryPayload; asOld.format = 2; delete asOld.serverSettings;
+    const asOld = structuredClone(p) as DirectoryPayload; asOld.format = 2; delete asOld.serverSettings; delete asOld.companyAdmins;
     expect(() => old.validateDirectoryPayload(asOld, applied)).not.toThrow();
   });
 
@@ -344,7 +344,8 @@ describe("card #612 S3a: the logins backup carries the server's security setting
     expect(bad((x) => { x.serverSettings = { requireTotp: "yes" as unknown as boolean, deviceTrustDays: 5 }; })).toThrow(BackupFileError);
     expect(bad((x) => { x.serverSettings = { requireTotp: true, deviceTrustDays: 5, extra: 1 } as never; })).toThrow(BackupFileError);
     expect(bad((x) => { x.format = 2; })).toThrow(BackupFileError);
-    expect(bad((x) => { x.format = 4 as never; })).toThrow(BackupFileError);
+    expect(bad((x) => { x.format = 5 as never; })).toThrow(BackupFileError);
+    expect(bad((x) => { x.format = 3; })).toThrow(BackupFileError); // card #612 S4: format 3 with company administrators
   });
 
   it("replacing from a format-3 file sets the settings and the first schedule's copy; the safety copy puts them back", async () => {
@@ -354,7 +355,7 @@ describe("card #612 S3a: the logins backup carries the server's security setting
     const { safety } = await replace(p);
     expect(await settings()).toEqual({ requireTotp: true, deviceTrustDays: 4 });
     expect(await copy()).toEqual({ requireTotp: true, deviceTrustDays: 4 });
-    expect(safety.format).toBe(3);
+    expect(safety.format).toBe(4);
     expect(safety.serverSettings).toEqual({ requireTotp: false, deviceTrustDays: 30 });
     await replace(safety);
     expect(await settings()).toEqual({ requireTotp: false, deviceTrustDays: 30 });
@@ -364,7 +365,7 @@ describe("card #612 S3a: the logins backup carries the server's security setting
   it("first run: a format-3 file restored on an empty directory sets the settings too (format 2 leaves them)", async () => {
     const p3 = await file();
     p3.serverSettings = { requireTotp: true, deviceTrustDays: 6 };
-    const p2 = structuredClone(p3); p2.format = 2; delete p2.serverSettings;
+    const p2 = structuredClone(p3); p2.format = 2; delete p2.serverSettings; delete p2.companyAdmins;
     for (const [p, want] of [[p3, { requireTotp: true, deviceTrustDays: 6 }], [p2, { requireTotp: false, deviceTrustDays: 30 }]] as const) {
       await setServer(false, 30);
       await q("BEGIN");
@@ -387,6 +388,7 @@ describe("card #612 S3a: the logins backup carries the server's security setting
     const p = await file();
     p.format = 2;
     delete p.serverSettings;
+    delete p.companyAdmins;
     await replace(p);
     expect(await settings()).toEqual({ requireTotp: true, deviceTrustDays: 9 });
     await setServer(false, 30);

@@ -12,11 +12,12 @@ import { DIR_TOUCHED_TABLES } from "@/lib/directory/dir-write";
 import { assertSchemaName } from "@/lib/directory/db-url";
 import type { Db, SecretCodec } from "./engine";
 import { BackupConflictError } from "./format";
-import { buildDirectoryPayload, dirMigrations, readyScheduleSchemas, restoreServerSecurity, validateDirectoryPayload, type DirectoryPayload } from "./directory";
+import { buildDirectoryPayload, dirMigrations, readyScheduleSchemas, restoreServerSecurity, restoreCompanyAdmins, validateDirectoryPayload, type DirectoryPayload } from "./directory";
 import { MIRROR_OFF, MIRROR_ON, rebuildCredentialMirror } from "./logins-restore";
 import { ROTATE_DIR_EPOCH_SQL, isServerAdminGuardViolation, newEpochValue } from "../directory/logins";
 
-export type DirectoryRestoreResult = { logins: number; linksSet: number; unlinked: number; skippedLinks: number; safetyFile: string };
+/** skippedCompanyAdmins (card #612 S4): roles in a format-4 file for companies this server doesn't have. */
+export type DirectoryRestoreResult = { logins: number; linksSet: number; unlinked: number; skippedLinks: number; skippedCompanyAdmins: number; safetyFile: string };
 
 export const NO_USABLE_ADMIN = "Restoring this logins backup would leave no server administrator who can sign in. Nothing was changed.";
 export const CALLER_LOCKED_OUT = "After this restore you could not manage sign-ins yourself, so it wasn't done. Nothing was changed.";
@@ -101,6 +102,8 @@ export async function replaceDirectory(db: Db, payload: DirectoryPayload, secret
   await db.query(MIRROR_OFF);
   // Card #612 S3a: a format-3 file also sets the server's security settings.
   await restoreServerSecurity(db, payload);
+  // Card #612 S4: a format-4 file also sets the company administrators.
+  const { skipped: skippedCompanyAdmins } = await restoreCompanyAdmins(db, payload);
   // Every session and trusted device on the server ends, the caller's included.
   await db.exec(ROTATE_DIR_EPOCH_SQL, newEpochValue());
 
@@ -117,5 +120,5 @@ export async function replaceDirectory(db: Db, payload: DirectoryPayload, secret
     opts.callerLoginId);
   if (!ok) throw new BackupConflictError(CALLER_LOCKED_OUT);
 
-  return { logins: rows.length, linksSet, unlinked, skippedLinks, safetyFile };
+  return { logins: rows.length, linksSet, unlinked, skippedLinks, skippedCompanyAdmins, safetyFile };
 }

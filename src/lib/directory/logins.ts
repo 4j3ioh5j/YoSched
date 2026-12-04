@@ -166,6 +166,7 @@ export async function deleteLogin(actor: ActorClaims, loginId: string): Promise<
   let deleted = false;
   await guardedServerAdminChange(actor, loginId, async (tx) => {
     if ((await reachIn(tx, loginId)).length > 0) return;
+    await tx.companyAdmin.deleteMany({ where: { loginId } }); // none (reach counts them); kept for safety
     await tx.login.delete({ where: { id: loginId } });
     deleted = true;
   });
@@ -248,22 +249,29 @@ export function recentLoginLogs(take = 100) {
   return dirPrisma().dirLoginLog.findMany({ orderBy: { createdAt: "desc" }, take });
 }
 
-/** Card #612 S3a: may this login sign in? It needs an ACTIVE users row in at least one ready
- *  schedule (one UNION ALL over their users tables, through the directory connection). */
-export async function loginActiveAnywhere(loginId: string): Promise<boolean> {
+/** Card #612 S4: may this login sign in? A server administrator, an administrator of an active
+ *  company, or a login with an ACTIVE users row in at least one ready schedule. The two roles are
+ *  no access to any schedule's data by themselves: they reach the directory pages only. */
+export async function loginMaySignIn(loginId: string): Promise<boolean> {
+  const role = await dirPrisma().$queryRawUnsafe<unknown[]>(`${ROLE_HOLDERS_SQL} AND l."id" = $1 LIMIT 1`, loginId);
+  if (role.length > 0) return true;
   const union = await activeUsersUnion(`"loginId" = $1 AND "isActive"`);
   if (!union) return false;
   const rows = await dirPrisma().$queryRawUnsafe<unknown[]>(`SELECT 1 FROM (${union}) a LIMIT 1`, loginId);
   return rows.length > 0;
 }
 
-/** Card #612 S3a: the logins with an active users row in some ready schedule that have not set
- *  up two-factor sign-in (the server security settings' "still need to set it up" count). */
+/** The logins a role alone lets sign in (server administrators, administrators of active companies). */
+const ROLE_HOLDERS_SQL = `SELECT l."id" FROM yosched_dir."logins" l WHERE (l."isServerAdmin" OR EXISTS (SELECT 1 FROM yosched_dir."company_admins" ca
+  JOIN yosched_dir."companies" c ON c."id" = ca."companyId" WHERE ca."loginId" = l."id" AND c."status" = 'active'))`;
+
+/** Card #612 S3a/S4: the logins that may sign in (loginMaySignIn's set) and have not set up two-factor
+ *  sign-in (the server security settings' "still need to set it up" count). */
 export async function countActiveLoginsWithoutTotp(): Promise<number> {
   const union = await activeUsersUnion(`"isActive" AND "loginId" IS NOT NULL`);
-  if (!union) return 0;
+  const users = union ? ` OR l."id" IN (SELECT "loginId" FROM (${union}) a)` : "";
   const rows = await dirPrisma().$queryRawUnsafe<{ n: number }[]>(
-    `SELECT count(*)::int AS n FROM yosched_dir."logins" l WHERE NOT l."totpEnabled" AND l."id" IN (SELECT "loginId" FROM (${union}) a)`);
+    `SELECT count(*)::int AS n FROM yosched_dir."logins" l WHERE NOT l."totpEnabled" AND (l."id" IN (${ROLE_HOLDERS_SQL})${users})`);
   return rows[0]?.n ?? 0;
 }
 
@@ -304,7 +312,7 @@ async function activeUsersUnion(where: string): Promise<string | null> {
 // --- Reach: the schedules where a login has a users row (active or not) ---
 
 /** Every schedule (ready or archived, from the directory itself) whose users table has a row for
- *  this login. One UNION ALL over those schedules' users tables, read through the directory
+ *  this login, and ("company:<id>") every company it administers. One UNION ALL over those schedules' users tables, read through the directory
  *  connection by schema-qualified name (names checked against the schedule schema pattern). */
 export async function loginReach(loginId: string): Promise<string[]> {
   return reachIn(dirPrisma(), loginId);
@@ -318,7 +326,8 @@ async function reachIn(db: Pick<DirTx, "schedule" | "$queryRawUnsafe">, loginId:
     if (schema === "yosched_dir") throw new Error("the directory is not a schedule");
     return `SELECT '${s.id.replace(/[^a-z0-9]/gi, "")}'::text AS id FROM "${schema}"."users" WHERE "loginId" = $1`;
   });
-  if (!parts.length) return [];
+  // Card #612 S4: a company administrator's role keeps the login too ("company:<id>").
+  parts.push(`SELECT 'company:' || "companyId" AS id FROM yosched_dir."company_admins" WHERE "loginId" = $1`);
   const rows = await db.$queryRawUnsafe<{ id: string }[]>(parts.join(" UNION ALL "), loginId);
   return [...new Set(rows.map((r) => r.id))];
 }

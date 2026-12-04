@@ -4,7 +4,7 @@ import { schedulesForLogin } from "@/lib/directory/logins";
 import { safeGoTarget } from "@/lib/address";
 import { BASE_PATH } from "@/lib/base-path";
 import { NavHeader } from "../nav-header";
-import { dirPrisma } from "@/lib/directory/client";
+import { managedCompanies } from "@/lib/directory/company-admin";
 import { ScheduleAdmin } from "./schedule-admin";
 
 export const dynamic = "force-dynamic";
@@ -17,15 +17,18 @@ export default async function Schedules({ searchParams }: { searchParams: Promis
   const sp = await searchParams;
   const to = safeGoTarget(Array.isArray(sp.to) ? sp.to[0] : sp.to);
   const mine = await schedulesForLogin(r.loginId);
-  if (!mine.length) redirect("/go");
+  // Card #612 S4: server and company administrators make and copy schedules in the companies they
+  // manage (Copy: those schedules they can back up), and reach the manage-access page.
+  const companies = await managedCompanies(r.loginId);
+  if (!mine.length && !companies.length) redirect("/go");
   const several = new Set(mine.map((s) => s.companySlug)).size > 1;
-  // Card #612 S3b: server administrators make and copy schedules here (Copy: those they can back up).
-  const companies = r.isServerAdmin ? await dirPrisma().company.findMany({ where: { status: "active" }, select: { id: true, name: true }, orderBy: { name: "asc" } }) : [];
+  const managed = new Set(companies.map((c) => c.id));
   return (
     <>
       <NavHeader />
       <main className="max-w-xl mx-auto mt-12 px-6 space-y-4">
         <h1 className="text-xl font-semibold text-slate-100">Choose a schedule</h1>
+        {mine.length === 0 && <p className="text-slate-400" data-no-schedule>You have no schedule of your own yet. Grant yourself access on the manage page.</p>}
         <ul className="divide-y divide-slate-800 border border-slate-700 rounded" data-schedule-list>
           {mine.map((s) => (
             <li key={s.id}>
@@ -36,7 +39,11 @@ export default async function Schedules({ searchParams }: { searchParams: Promis
             </li>
           ))}
         </ul>
-        {r.isServerAdmin && <ScheduleAdmin companies={companies} copyable={mine.filter((s) => s.canBackUp).map((s) => ({ id: s.id, name: s.name }))} />}
+        {companies.length > 0 && (
+          <p><a href={`${BASE_PATH}/schedules/manage`} className="text-sky-400 hover:underline" data-manage-link>Manage companies and access</a></p>
+        )}
+        {companies.length > 0 && <ScheduleAdmin companies={companies.map((c) => ({ id: c.id, name: c.name }))}
+          copyable={mine.filter((s) => s.canBackUp && managed.has(s.companyId)).map((s) => ({ id: s.id, name: s.name }))} />}
       </main>
     </>
   );

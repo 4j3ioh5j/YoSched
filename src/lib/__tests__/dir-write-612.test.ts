@@ -122,8 +122,8 @@ describe("card #612 S3a: dirWrite", () => {
     await q(`UPDATE public.users SET "isActive" = false WHERE id = 'uc'`);
     await q(`UPDATE yosched_dir.logins SET "totpEnabled" = true WHERE id = 'la'`);
     expect(await m.L.countActiveLoginsWithoutTotp()).toBe(1);
-    expect(await m.L.loginActiveAnywhere("lc")).toBe(false);
-    expect(await m.L.loginActiveAnywhere("lb")).toBe(true);
+    expect(await m.L.loginMaySignIn("lc")).toBe(false);
+    expect(await m.L.loginMaySignIn("lb")).toBe(true);
   });
 });
 

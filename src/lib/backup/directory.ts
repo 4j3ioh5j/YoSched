@@ -18,8 +18,9 @@ const REQUIRED = ["id", "name", "totpEnabled", "failedAttempts", "mustChangePass
 export type ServerSecurity = { requireTotp: boolean; deviceTrustDays: number };
 
 export type DirectoryPayload = {
-  /** 3 (S3a): carries serverSettings. 2: an older file, without them (a restore leaves them alone). */
-  format: 2 | 3;
+  /** 4 (S4): also carries companyAdmins. 3 (S3a): carries serverSettings. 2: an older file, without
+   *  them (a restore leaves them alone). */
+  format: 2 | 3 | 4;
   kind: "directory";
   appVersion: string;
   createdAt: string;
@@ -32,7 +33,11 @@ export type DirectoryPayload = {
   links?: DirectoryLink[];
   /** Card #612 S3a: required in format 3, absent in format 2. */
   serverSettings?: ServerSecurity;
+  /** Card #612 S4: every company administrator (required in format 4, absent before). */
+  companyAdmins?: CompanyAdminEntry[];
 };
+export type CompanyAdminEntry = { companyId: string; companySlug: string; loginId: string };
+const COMPANY_ADMIN_KEYS = ["companyId", "companySlug", "loginId"];
 export type DirectoryLink = { scheduleId: string; userId: string; loginId: string };
 const LINK_KEYS = ["scheduleId", "userId", "loginId"];
 
@@ -77,10 +82,12 @@ export async function buildDirectoryPayload(db: Db, migrations: string[], secret
   }
   // Card #612 S3a: the server's security settings travel with the logins (format 3).
   const serverSettings = await readServerSecurity(db);
+  const companyAdmins = serverSettings ? await readCompanyAdmins(db) : null;
   const payload: DirectoryPayload = {
-    format: serverSettings ? 3 : 2, kind: "directory", ...meta, migrations, counts: { logins: rows.length, links: links.length }, tables: { logins: rows },
+    format: companyAdmins ? 4 : serverSettings ? 3 : 2, kind: "directory", ...meta, migrations, counts: { logins: rows.length, links: links.length }, tables: { logins: rows },
     schedules: schedules.map((sc) => sc.id), links,
     ...(serverSettings ? { serverSettings } : {}),
+    ...(companyAdmins ? { companyAdmins } : {}),
   };
   try { validateDirectoryPayload(payload, migrations); } catch (e) {
     if (e instanceof BackupFileError) fail(`This logins backup couldn't be restored, so it wasn't made: ${e.message}`);
@@ -94,7 +101,7 @@ export function validateDirectoryPayload(raw: unknown, applied: string[]): Direc
   const p = raw as DirectoryPayload;
   if (!p || typeof p !== "object") fail("The backup file's contents are not in the expected shape");
   if (p.kind !== "directory") fail("This is a schedule backup, not a logins backup. Restore it as a schedule backup.");
-  if ((p.format !== 2 && p.format !== 3) || !Array.isArray(p.migrations) || !p.tables || !Array.isArray(p.tables.logins) || !p.counts) fail("The backup file's contents are not in the expected shape");
+  if ((p.format !== 2 && p.format !== 3 && p.format !== 4) || !Array.isArray(p.migrations) || !p.tables || !Array.isArray(p.tables.logins) || !p.counts) fail("The backup file's contents are not in the expected shape");
   const known = new Set(applied);
   if (p.migrations.some((m) => !known.has(m))) fail("This backup was made by a newer YoSched. Update YoSched first, then restore it.");
   const logins = p.tables.logins;
@@ -117,7 +124,53 @@ export function validateDirectoryPayload(raw: unknown, applied: string[]): Direc
   if (!logins.some((l) => l.isServerAdmin === true)) fail("The backup has no server administrator, so nobody could manage sign-ins after restoring it");
   validateLinks(p, ids);
   validateServerSecurity(p);
+  validateCompanyAdmins(p, ids);
   return p;
+}
+
+/** Card #612 S4: format 4 must carry the company administrators (each login in the file, no pair
+ *  twice); earlier formats must not. */
+function validateCompanyAdmins(p: DirectoryPayload, loginIds: Set<string>): void {
+  const has = Object.prototype.hasOwnProperty.call(p, "companyAdmins") && p.companyAdmins !== undefined;
+  if (p.format !== 4) {
+    if (has) fail("The backup file's contents are not in the expected shape");
+    return;
+  }
+  if (!has || !Array.isArray(p.companyAdmins)) fail("The backup's company administrators are missing");
+  const pairs = new Set<string>();
+  for (const a of p.companyAdmins!) {
+    if (!a || typeof a !== "object" || Array.isArray(a)) fail("The backup's company administrators are damaged");
+    const keys = Object.keys(a);
+    if (keys.length !== COMPANY_ADMIN_KEYS.length || !COMPANY_ADMIN_KEYS.every((k) => typeof (a as Record<string, unknown>)[k] === "string")) fail("The backup's company administrators are damaged");
+    if (!loginIds.has(a.loginId)) fail("The backup names a company administrator whose login it doesn't have");
+    const pair = JSON.stringify([a.companyId, a.loginId]);
+    if (pairs.has(pair)) fail("The backup repeats a company administrator");
+    pairs.add(pair);
+  }
+}
+
+/** The company administrators (logins that exist), or null where the directory has no such table yet. */
+async function readCompanyAdmins(db: Db): Promise<CompanyAdminEntry[] | null> {
+  const [{ t }] = await db.query<{ t: string | null }>(`SELECT to_regclass('yosched_dir."company_admins"')::text AS t`);
+  if (!t) return null;
+  return db.query<CompanyAdminEntry>(`SELECT ca."companyId", c."slug" AS "companySlug", ca."loginId" FROM yosched_dir."company_admins" ca
+    JOIN yosched_dir."companies" c ON c."id" = ca."companyId" JOIN yosched_dir."logins" l ON l."id" = ca."loginId" ORDER BY ca."companyId", ca."loginId"`);
+}
+
+/** Card #612 S4: a format-4 restore makes the company administrators exactly the file's, for the
+ *  companies that exist here (by id; the rest are skipped and counted). Earlier formats leave them
+ *  alone: a role whose login the restore removed goes at commit (the deferred trigger on logins).
+ *  In the caller's transaction, after the logins are back. */
+export async function restoreCompanyAdmins(db: Db, payload: DirectoryPayload): Promise<{ skipped: number }> {
+  if (payload.format !== 4 || !payload.companyAdmins) return { skipped: 0 };
+  await db.exec(`DELETE FROM yosched_dir."company_admins"`);
+  const known = new Set((await db.query<{ id: string }>(`SELECT "id" FROM yosched_dir."companies"`)).map((r) => r.id));
+  const keep = payload.companyAdmins.filter((a) => known.has(a.companyId));
+  if (keep.length) {
+    await db.exec(`INSERT INTO yosched_dir."company_admins" ("companyId", "loginId") SELECT x."companyId", x."loginId" FROM json_to_recordset($1::json) AS x("companyId" text, "loginId" text)`,
+      JSON.stringify(keep.map((a) => ({ companyId: a.companyId, loginId: a.loginId }))));
+  }
+  return { skipped: payload.companyAdmins.length - keep.length };
 }
 
 /** Card #612 S3a: format 3 must carry the server's security settings, exactly; format 2 must not. */
@@ -148,7 +201,7 @@ async function readServerSecurity(db: Db): Promise<ServerSecurity | null> {
 /** Card #612 S3a: a format-3 restore sets the server's security settings (their mirror writes the
  *  first schedule's copy); a format-2 file leaves them alone. In the caller's transaction. */
 export async function restoreServerSecurity(db: Db, payload: DirectoryPayload): Promise<void> {
-  if (payload.format !== 3 || !payload.serverSettings) return;
+  if (payload.format < 3 || !payload.serverSettings) return; // format 3 and 4 carry them
   const n = await db.exec(`UPDATE yosched_dir."server_settings" SET "requireTotp" = $1, "deviceTrustDays" = $2, "updatedAt" = now() WHERE "id" = 'default'`,
     payload.serverSettings.requireTotp, payload.serverSettings.deviceTrustDays);
   if (n !== 1) throw new Error("Restore check failed for server_settings: no settings row");
@@ -197,5 +250,6 @@ export async function restoreDirectoryFirstRun(db: Db, payload: DirectoryPayload
   for (let i = 0; i < rows.length; i += 500) {
     await db.exec(`INSERT INTO yosched_dir."logins" (${cols}) SELECT ${cols} FROM json_populate_recordset(NULL::yosched_dir."logins", $1::json)`, JSON.stringify(rows.slice(i, i + 500)));
   }
+  await restoreCompanyAdmins(db, payload); // card #612 S4: format 4 only
   return rows.length;
 }

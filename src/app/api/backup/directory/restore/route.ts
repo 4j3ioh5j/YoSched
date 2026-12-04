@@ -17,7 +17,7 @@ async function handlePOST(req: Request) {
   if (up.form.get("confirm") !== CONFIRM_WORD) return NextResponse.json({ error: `Type ${CONFIRM_WORD} to confirm` }, { status: 400 });
   try {
     const r = await restoreDirectory(up.bytes, up.passphrase, up.keyFile, loginId);
-    console.log(`[backup] logins restore committed: ${r.logins} logins, ${r.linksSet} links set, ${r.unlinked} unlinked, ${r.skippedLinks} skipped; safety file ${r.safetyFile}`);
+    console.log(`[backup] logins restore committed: ${r.logins} logins, ${r.linksSet} links set, ${r.unlinked} unlinked, ${r.skippedLinks} skipped, ${r.skippedCompanyAdmins} company administrators skipped; safety file ${r.safetyFile}`);
     return NextResponse.json({ ok: true, ...r });
   } catch (e) {
     return refusal(e);

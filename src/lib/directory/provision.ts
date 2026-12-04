@@ -7,6 +7,7 @@ import pg, { type Client } from "pg";
 import { defaultGroups } from "@/lib/default-groups";
 import { assertSchemaName, poolConfigFor } from "./db-url";
 import { listSchedules } from "./schedules";
+import { CAN_MANAGE_COMPANY_SQL, NotCompanyAdminError } from "./company-admin";
 import { SCHEDULE_MIGRATIONS, type ScheduleMigration } from "./schedule-migrations.generated";
 import { grantManualView, lockProvisioning, tryLockProvisioning, unlockProvisioning } from "./provision-lock";
 
@@ -153,7 +154,7 @@ export async function provisionSchedule(
       exec: async (sql: string, ...p: unknown[]) => (await client.query(sql, p)).rowCount ?? 0,
     });
     if (hooks.beforeFlip) await hooks.beforeFlip(client, schema);
-    await readyFlip(client, id, schema, { creator: o.creator, defaultGroups: !hooks.keepGroups });
+    await readyFlip(client, id, schema, { companyId: o.companyId, creator: o.creator, defaultGroups: !hooks.keepGroups });
     return { id, schemaName: schema };
   } catch (e) {
     console.error(`[schedules] making schedule ${id} ("${o.slug}") failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -176,12 +177,18 @@ export async function provisionSchedule(
  *  the SHARE lock every directory write takes first), then the row, then the logins the new schedule's
  *  users name (KEY SHARE: none can be deleted until commit). Links to a login that no longer exists are
  *  cleared. Then the default groups, the creator's access and status = ready. */
-async function readyFlip(client: Client, id: string, schema: string, o: { creator: { loginId: string; name: string }; defaultGroups: boolean }): Promise<void> {
+async function readyFlip(client: Client, id: string, schema: string, o: { companyId: string; creator: { loginId: string; name: string }; defaultGroups: boolean }): Promise<void> {
   await client.query("BEGIN");
   try {
     await client.query(`LOCK TABLE yosched_dir."schedules" IN ROW EXCLUSIVE MODE`);
     const row = (await client.query<{ status: string }>(`SELECT "status" FROM yosched_dir."schedules" WHERE "id" = $1 FOR UPDATE`, [id])).rows[0];
     if (row?.status !== "provisioning") throw new Error(`schedule ${id} is no longer being made`);
+    // Card #612 S4: the creator still holds the authority (server administrator, or an administrator
+    // of this company). A role change runs in dirWrite, whose first lock (SHARE on schedules) conflicts
+    // with ours: it committed before this read, or it waits until the flip has committed. The login row
+    // is held (KEY SHARE) so it is not deleted before the creator's access is written.
+    const may = await client.query(`${CAN_MANAGE_COMPANY_SQL} FOR KEY SHARE OF l`, [o.creator.loginId, o.companyId]);
+    if (!may.rowCount) throw new NotCompanyAdminError();
     await client.query(`SET LOCAL search_path TO "${schema}"`);
     if (o.defaultGroups) {
       for (const g of defaultGroups()) {

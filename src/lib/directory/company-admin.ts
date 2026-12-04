@@ -1,0 +1,118 @@
+import { dirPrisma } from "./client";
+import { dirWrite, type ActorClaims, type DirTx } from "./dir-write";
+import { RESERVED_SEGMENTS, SLUG_RE } from "@/lib/address";
+
+// Card #612 S4: companies and company administrators. A company administrator makes and copies
+// schedules in that company and gives or takes away access to them on the manage-access page. The
+// role is no access to any schedule's data by itself. Creating a company and adding or removing
+// a company administrator are for server administrators only (owner decision #87: only they
+// manage who holds authority over sign-ins), each in one directory write (dirWrite: the one lock
+// order, and the actor's session rechecked under the lock). Every write to company_admins is in
+// this file (a source test checks it).
+
+export class CompanyInputError extends Error {
+  constructor(message: string) { super(message); this.name = "CompanyInputError"; }
+}
+export class CompanySlugTakenError extends Error {
+  constructor() { super("That address is taken."); this.name = "CompanySlugTakenError"; }
+}
+export class UnknownLoginError extends Error {
+  constructor() { super("A server administrator must create this login first."); this.name = "UnknownLoginError"; }
+}
+export class NotCompanyAdminError extends Error {
+  constructor() { super("You are no longer an administrator of this company."); this.name = "NotCompanyAdminError"; }
+}
+
+type Db = Pick<DirTx, "$queryRawUnsafe">;
+
+/** The SQL that says whether login $1 may manage company $2: a server administrator, or an
+ *  administrator of that company while it is active. */
+export const CAN_MANAGE_COMPANY_SQL = `SELECT 1 FROM yosched_dir."logins" l WHERE l."id" = $1 AND (l."isServerAdmin" OR EXISTS (
+  SELECT 1 FROM yosched_dir."company_admins" ca JOIN yosched_dir."companies" c ON c."id" = ca."companyId"
+   WHERE ca."companyId" = $2 AND ca."loginId" = l."id" AND c."status" = 'active'))`;
+
+/** May this login manage this company (make schedules, give access)? */
+export async function canManageCompany(loginId: string, companyId: string, db: Db = dirPrisma()): Promise<boolean> {
+  return (await db.$queryRawUnsafe<unknown[]>(CAN_MANAGE_COMPANY_SQL, loginId, companyId)).length > 0;
+}
+
+export type ManagedCompany = { id: string; slug: string; name: string };
+
+/** The active companies this login manages: every one for a server administrator, otherwise the
+ *  ones it administers. Sorted by name. */
+export async function managedCompanies(loginId: string): Promise<ManagedCompany[]> {
+  const rows = await dirPrisma().$queryRawUnsafe<ManagedCompany[]>(
+    `SELECT c."id", c."slug", c."name" FROM yosched_dir."companies" c
+      WHERE c."status" = 'active' AND (
+        EXISTS (SELECT 1 FROM yosched_dir."logins" l WHERE l."id" = $1 AND l."isServerAdmin")
+        OR EXISTS (SELECT 1 FROM yosched_dir."company_admins" ca JOIN yosched_dir."logins" l ON l."id" = ca."loginId"
+                    WHERE ca."companyId" = c."id" AND ca."loginId" = $1))
+      ORDER BY c."name", c."slug"`, loginId);
+  return rows;
+}
+
+/** Is this login an administrator of any active company? */
+export async function isAnyCompanyAdmin(loginId: string): Promise<boolean> {
+  const rows = await dirPrisma().$queryRawUnsafe<unknown[]>(
+    `SELECT 1 FROM yosched_dir."company_admins" ca JOIN yosched_dir."companies" c ON c."id" = ca."companyId"
+      WHERE ca."loginId" = $1 AND c."status" = 'active' LIMIT 1`, loginId);
+  return rows.length > 0;
+}
+
+export type CompanyAdminRow = { companyId: string; loginId: string; email: string | null; name: string };
+
+/** Every company's administrators (their logins' email and name), for the manage page. */
+export async function listCompanyAdmins(companyIds: string[]): Promise<CompanyAdminRow[]> {
+  if (!companyIds.length) return [];
+  return dirPrisma().$queryRawUnsafe<CompanyAdminRow[]>(
+    `SELECT ca."companyId", ca."loginId", l."email", l."name" FROM yosched_dir."company_admins" ca
+       JOIN yosched_dir."logins" l ON l."id" = ca."loginId"
+      WHERE ca."companyId" = ANY($1::text[]) ORDER BY l."name", l."email"`, companyIds);
+}
+
+/** Check a new company's name and address. */
+export function checkCompanyInput(body: { name?: unknown; slug?: unknown }): { name: string; slug: string } | { error: string } {
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  const slug = typeof body.slug === "string" ? body.slug.trim().toLowerCase() : "";
+  if (!name || name.length > 100) return { error: "Give the company a name (at most 100 characters)." };
+  if (!SLUG_RE.test(slug)) return { error: "The address may use lowercase letters, digits and dashes, and starts with a letter or digit." };
+  if (RESERVED_SEGMENTS.has(slug)) return { error: "That address is reserved. Choose another." };
+  return { name, slug };
+}
+
+/** A server administrator makes a company. */
+export async function createCompany(actor: ActorClaims, input: { name: string; slug: string }): Promise<ManagedCompany> {
+  const checked = checkCompanyInput(input);
+  if ("error" in checked) throw new CompanyInputError(checked.error);
+  try {
+    return await dirWrite({ actor, requireServerAdmin: true, logins: [] }, async (tx) =>
+      tx.company.create({ data: { name: checked.name, slug: checked.slug }, select: { id: true, slug: true, name: true } }));
+  } catch (e) {
+    if ((e as { code?: string }).code === "P2002" || (e as { code?: string }).code === "23505") throw new CompanySlugTakenError();
+    throw e;
+  }
+}
+
+/** A server administrator makes an existing login (by email) an administrator of a company. */
+export async function addCompanyAdmin(actor: ActorClaims, companyId: string, email: string): Promise<{ loginId: string }> {
+  // The same lookup sign-in uses: the email exactly as stored (only the edges trimmed), never lowercased (S4 r1).
+  const target = await dirPrisma().login.findUnique({ where: { email: email.trim() }, select: { id: true } });
+  if (!target) throw new UnknownLoginError();
+  return dirWrite({ actor, requireServerAdmin: true, logins: [target.id] }, async (tx, ctx) => {
+    if (!ctx.logins.has(target.id)) throw new UnknownLoginError(); // deleted since the lookup
+    const company = await tx.company.findUnique({ where: { id: companyId }, select: { status: true } });
+    if (!company || company.status !== "active") throw new CompanyInputError("Choose a company.");
+    await tx.companyAdmin.upsert({
+      where: { companyId_loginId: { companyId, loginId: target.id } },
+      create: { companyId, loginId: target.id, createdBy: actor.loginId },
+      update: {},
+    });
+    return { loginId: target.id };
+  });
+}
+
+/** A server administrator removes a company administrator. Returns whether a role was removed. */
+export async function removeCompanyAdmin(actor: ActorClaims, companyId: string, loginId: string): Promise<boolean> {
+  return dirWrite({ actor, requireServerAdmin: true, logins: [loginId] }, async (tx) =>
+    (await tx.companyAdmin.deleteMany({ where: { companyId, loginId } })).count > 0);
+}

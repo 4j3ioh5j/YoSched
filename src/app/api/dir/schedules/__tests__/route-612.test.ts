@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-// Card #612 S3b: the New schedule and Copy schedule routes. Server administrators only; the name and
+// Card #612 S3b/S4: the New schedule and Copy schedule routes. A server administrator or (S4) an
+// administrator of the company (canManageCompany); the name and
 // address are checked; each refusal from the work below maps to its own status.
 
 const st = vi.hoisted(() => ({
@@ -8,9 +9,15 @@ const st = vi.hoisted(() => ({
   opts: [] as unknown[],
   made: [] as unknown[],
   fail: null as null | Error,
+  manage: [] as [string, string][],
+  canManage: true,
 }));
 vi.mock("@/lib/auth-guard", () => ({ getDirectorySession: async (o: unknown) => { st.opts.push(o); return st.session; } }));
 vi.mock("@/lib/write-gate", () => ({ dirRoute: (h: unknown) => h }));
+vi.mock("@/lib/directory/company-admin", () => {
+  class NotCompanyAdminError extends Error {}
+  return { NotCompanyAdminError, canManageCompany: async (l: string, c: string) => { st.manage.push([l, c]); return st.canManage; } };
+});
 vi.mock("@/lib/directory/client", () => ({
   dirPrisma: () => ({
     company: { findUnique: async ({ where }: { where: { id: string } }) => (where.id === "co1" ? { id: "co1", slug: "acme" } : null) },
@@ -36,14 +43,17 @@ const post = (h: (r: Request) => Promise<Response>, b: unknown) => h(new Request
 
 beforeEach(() => {
   st.session = { error: null, actor: { loginId: "l1", sv: 1, ep: "E" } };
-  st.opts = []; st.made = []; st.fail = null;
+  st.opts = []; st.made = []; st.fail = null; st.manage = []; st.canManage = true;
 });
 
 describe("card #612 S3b: POST /api/dir/schedules", () => {
-  it("server administrators only", async () => {
-    st.session = { error: new Response("no", { status: 403 }) };
+  it("a server administrator or an administrator of the company (S4); anyone else 403", async () => {
+    st.session = { error: new Response("no", { status: 401 }) };
+    expect((await post(NEW, { companyId: "co1", name: "B", slug: "b" })).status).toBe(401);
+    st.session = { error: null, actor: { loginId: "l1", sv: 1, ep: "E" } };
+    st.canManage = false;
     expect((await post(NEW, { companyId: "co1", name: "B", slug: "b" })).status).toBe(403);
-    expect(st.opts).toEqual([{ serverAdmin: true }]);
+    expect(st.manage).toEqual([["l1", "co1"]]);
     expect(st.made).toEqual([]);
   });
   it("makes the schedule with the creator, and answers its address", async () => {
@@ -75,6 +85,12 @@ describe("card #612 S3b: POST /api/dir/schedules/copy", () => {
       st.fail = err;
       expect((await post(COPY, { sourceScheduleId: "s1", name: "C", slug: "c" })).status).toBe(code);
     }
+  });
+  it("an administrator of another company: 403, nothing copied (S4)", async () => {
+    st.canManage = false;
+    expect((await post(COPY, { sourceScheduleId: "s1", name: "C", slug: "c" })).status).toBe(403);
+    expect(st.manage).toEqual([["l1", "co1"]]);
+    expect(st.made).toEqual([]);
   });
   it("an unknown source is a 400", async () => {
     expect((await post(COPY, { sourceScheduleId: "zz", name: "C", slug: "c" })).status).toBe(400);

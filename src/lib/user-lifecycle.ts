@@ -38,8 +38,9 @@ function toAdminUser(u: RawUser): AdminUser {
 /** Throw AdminGuardError if applying `change` would leave zero active administrators
  *  (active users with effective users:edit). Reads the current user snapshot, applies
  *  the change in-memory, and counts. */
-export async function assertUsersAdminSurvives(change: UsersAdminChange): Promise<void> {
-  const raw: RawUser[] = await prisma.user.findMany({
+export async function assertUsersAdminSurvives(change: UsersAdminChange, db: Pick<typeof prisma, "user" | "group"> = prisma): Promise<void> {
+  // Card #612 S4: db is the caller's transaction when the change is written in one (the access page).
+  const raw: RawUser[] = await db.user.findMany({
     select: { id: true, isActive: true, groupId: true, group: { select: { permissions: true } } },
   });
   const users = raw.map(toAdminUser);
@@ -53,7 +54,7 @@ export async function assertUsersAdminSurvives(change: UsersAdminChange): Promis
       const patch: Partial<Pick<AdminUser, "isActive" | "groupPermissions">> = {};
       if (change.isActive !== undefined) patch.isActive = change.isActive;
       if (change.groupId !== undefined) {
-        const g = await prisma.group.findUnique({ where: { id: change.groupId }, select: { permissions: true } });
+        const g = await db.group.findUnique({ where: { id: change.groupId }, select: { permissions: true } });
         patch.groupPermissions = g?.permissions ?? [];
       }
       after = withUserPatched(users, change.userId, patch);

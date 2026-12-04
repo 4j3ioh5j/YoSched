@@ -31,7 +31,7 @@ export const RESERVED_SEGMENTS: ReadonlySet<string> = new Set([
   "_next", "__nextjs_original-stack-frame",
 ]);
 
-const DIRECTORY_PAGES: ReadonlySet<string> = new Set(["/", "/login", "/privacy", "/robots.txt", "/sitemap.xml", "/account", "/schedules", "/go", "/setup/restore"]);
+const DIRECTORY_PAGES: ReadonlySet<string> = new Set(["/", "/login", "/privacy", "/robots.txt", "/sitemap.xml", "/account", "/schedules", "/schedules/manage", "/go", "/setup/restore"]);
 const DIRECTORY_API_PREFIXES = ["/api/auth", "/api/backup/initial", "/api/backup/directory", "/api/dir"];
 
 const under = (p: string, prefix: string) => p === prefix || p.startsWith(prefix + "/");

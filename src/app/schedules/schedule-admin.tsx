@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { BASE_PATH } from "@/lib/base-path";
 import { submitScheduleForm } from "@/lib/schedule-admin-client";
 
-// Card #612 S3b: server administrators make a new schedule in an existing company, or copy one they
+// Card #612 S3b/S4: server administrators (S4: and company administrators, in their companies) make a new schedule in an existing company, or copy one they
 // can back up (with or without who has access). One request at a time; success loads the new schedule.
 
 type Company = { id: string; name: string };
@@ -29,7 +29,7 @@ export function ScheduleAdmin({ companies, copyable }: { companies: Company[]; c
 
   return (
     <section className="space-y-6 border-t border-slate-800 pt-6" data-schedule-admin>
-      <h2 className="text-lg font-semibold text-slate-100">Server administration</h2>
+      <h2 className="text-lg font-semibold text-slate-100">Make or copy a schedule</h2>
       {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
       <form className="space-y-2" onSubmit={(e) => {
         e.preventDefault();

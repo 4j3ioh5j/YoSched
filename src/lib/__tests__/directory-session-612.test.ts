@@ -16,7 +16,7 @@ vi.mock("@/lib/directory/server-settings", () => ({ getServerSettings: async () 
 vi.mock("@/lib/directory/logins", () => ({
   getLogin: async () => ({ id: "l1", email: "user-1@example.com", name: "One", sessionVersion: 2, isServerAdmin: true, mustChangePassword: false, totpEnabled: true, passwordHash: "h", lockedUntil: null }),
   findLoginByEmail: async () => ({ id: "l1", email: "user-1@example.com", name: "One", sessionVersion: 2, isServerAdmin: true, mustChangePassword: false, totpEnabled: false, totpSecret: null, passwordHash: "h", lockedUntil: null }),
-  loginActiveAnywhere: async () => st.active,
+  loginMaySignIn: async () => st.active,
   recordFailedAttempt: async () => ({ attempts: 1, locked: false }),
   clearFailedAttempts: async () => {},
 }));

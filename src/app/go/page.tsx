@@ -2,6 +2,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { getDirectorySession } from "@/lib/auth-guard";
 import { schedulesForLogin } from "@/lib/directory/logins";
+import { isAnyCompanyAdmin } from "@/lib/directory/company-admin";
 import { goDestination, LAST_SCHEDULE_COOKIE, safeGoTarget } from "@/lib/address";
 import { NavHeader } from "../nav-header";
 
@@ -17,6 +18,8 @@ export default async function Go({ searchParams }: { searchParams: Promise<{ to?
   const last = (await cookies()).get(LAST_SCHEDULE_COOKIE)?.value;
   const d = goDestination(to, last, await schedulesForLogin(r.loginId));
   if (d.kind !== "none") redirect(d.path);
+  // Card #612 S4: an administrator (server or company) with no schedule of their own manages access.
+  if (r.isServerAdmin || (await isAnyCompanyAdmin(r.loginId))) redirect("/schedules/manage");
   return (
     <>
       <NavHeader />

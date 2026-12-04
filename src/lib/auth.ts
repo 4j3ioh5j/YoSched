@@ -8,7 +8,7 @@ import { checkRateLimit } from "./rate-limit";
 import { logLogin } from "./login-log";
 import { getEpoch } from "./auth-epoch";
 import { getServerSettings } from "./directory/server-settings";
-import { findLoginByEmail, recordFailedAttempt, clearFailedAttempts, loginActiveAnywhere } from "./directory/logins";
+import { findLoginByEmail, recordFailedAttempt, clearFailedAttempts, loginMaySignIn } from "./directory/logins";
 import type { SecondFactor } from "./require-totp";
 
 async function requireTotpOn(): Promise<boolean> {
@@ -41,7 +41,7 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
         // users row in ANY ready schedule; each schedule then checks its own row on every request.
         const login = await findLoginByEmail(email);
         if (!login) return null;
-        if (!(await loginActiveAnywhere(login.id))) return null;
+        if (!(await loginMaySignIn(login.id))) return null;
         if (login.lockedUntil && login.lockedUntil > new Date()) return null;
         if (!login.passwordHash) return null; // no password set yet
 

@@ -19,8 +19,39 @@ model Company {
   createdAt DateTime   @default(now())
   updatedAt DateTime   @updatedAt
   schedules Schedule[]
+  admins    CompanyAdmin[]
 
   @@map("companies")
+}
+
+/// Card #612 S4: a company administrator makes and copies schedules in the company and gives or
+/// takes away access to them. No data access by itself. loginId has no foreign key (the logins
+/// restore deletes and re-inserts logins); a deferred trigger on logins removes orphans at commit.
+model CompanyAdmin {
+  companyId String
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  loginId   String
+  createdAt DateTime @default(now())
+  createdBy String?
+
+  @@id([companyId, loginId])
+  @@index([loginId])
+  @@map("company_admins")
+}
+
+/// Card #612 S4: every grant and revoke made on the manage-access page.
+model AccessLog {
+  id            String   @id @default(cuid())
+  at            DateTime @default(now())
+  actorLoginId  String
+  scheduleId    String
+  targetLoginId String
+  /// grant | revoke | create-login
+  action        String
+  groupName     String?
+
+  @@index([scheduleId, at])
+  @@map("access_log")
 }
 
 model Schedule {

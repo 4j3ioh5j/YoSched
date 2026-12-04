@@ -1,7 +1,7 @@
 import { checkRateLimit } from "@/lib/rate-limit";
 import { isDeviceTrusted } from "@/lib/device-trust";
 import { logLogin } from "@/lib/login-log";
-import { findLoginByEmail, loginActiveAnywhere, recordFailedAttempt, MAX_FAILED_ATTEMPTS, LOCKOUT_MINUTES } from "@/lib/directory/logins";
+import { findLoginByEmail, loginMaySignIn, recordFailedAttempt, MAX_FAILED_ATTEMPTS, LOCKOUT_MINUTES } from "@/lib/directory/logins";
 import { NextRequest, NextResponse } from "next/server";
 import { compare } from "bcryptjs";
 import { dirRoute } from "@/lib/write-gate";
@@ -27,7 +27,7 @@ async function handlePOST(req: NextRequest) {
     return NextResponse.json({ error: "Invalid email or password" }, { status: 401 });
   }
   const loginId = login.id;
-  if (!(await loginActiveAnywhere(loginId))) {
+  if (!(await loginMaySignIn(loginId))) {
     await logLogin({ email, loginId, success: false, reason: "account_disabled" });
     return NextResponse.json({ error: "Invalid email or password" }, { status: 401 });
   }
