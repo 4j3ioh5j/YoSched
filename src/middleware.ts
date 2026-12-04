@@ -2,7 +2,7 @@ import NextAuth from "next-auth";
 import { authConfig } from "@/lib/auth.config";
 import { BASE_PATH } from "@/lib/base-path";
 import { CSP_RESPONSE_HEADER, buildCsp, generateNonce } from "@/lib/csp";
-import { NextResponse } from "next/server";
+import { NextResponse, type NextFetchEvent, type NextMiddleware, type NextRequest } from "next/server";
 import { shouldRedirectToPasswordChange, ACCOUNT_PATH, MUST_CHANGE_QUERY } from "@/lib/must-change-password";
 import { classifyAddress, SCHEDULE_HEADER, LAST_SCHEDULE_COOKIE } from "@/lib/address";
 
@@ -46,7 +46,18 @@ function isPublicPath(path: string): boolean {
   return PUBLIC_PATHS.has(path) || path.startsWith("/api/auth/");
 }
 
-export default auth((req) => {
+// Card #674: Auth.js hands the handler a COPY of the request when AUTH_URL is set (the live
+// server sets it): rebuilt from the URL text with the public origin, it has lost Next's basePath, so
+// its nextUrl.pathname still carries /yosched and a clone of it rewrites OUTSIDE the app (a 404 for
+// every signed-in page). Rewrites therefore start from the request Next gave us; redirects keep the
+// copy's public origin, as they always have.
+type Handler = (req: Parameters<Parameters<typeof auth>[0]>[0], original: NextRequest) => NextResponse;
+export default function middleware(original: NextRequest, ev: NextFetchEvent) {
+  const run = auth((req) => handle(req, original)) as unknown as (r: NextRequest, e: NextFetchEvent) => ReturnType<NextMiddleware>;
+  return run(original, ev);
+}
+
+const handle: Handler = (req, original) => {
   const csp = cspForRequest();
   const withCsp = (res: NextResponse): NextResponse => { if (csp) res.headers.set(CSP_RESPONSE_HEADER, csp.policy); return res; };
 
@@ -96,7 +107,7 @@ export default auth((req) => {
 
   if (address.kind === "schedule") {
     requestHeaders.set(SCHEDULE_HEADER, `${address.company}/${address.schedule}`);
-    const target = req.nextUrl.clone();
+    const target = original.nextUrl.clone();
     target.pathname = address.rest;
     const res = withCsp(NextResponse.rewrite(target, { request: { headers: requestHeaders } }));
     res.cookies.set(LAST_SCHEDULE_COOKIE, `${address.company}/${address.schedule}`, {
@@ -106,7 +117,7 @@ export default auth((req) => {
   }
 
   return withCsp(NextResponse.next({ request: { headers: requestHeaders } }));
-});
+};
 
 export const config = {
   // Card #612 S3a: every path, Auth.js included, so a client's schedule header is always stripped.
