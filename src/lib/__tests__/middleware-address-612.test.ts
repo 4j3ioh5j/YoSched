@@ -36,11 +36,14 @@ describe("card #612 S3a middleware", () => {
   });
 
   it("the matcher covers /api/auth now", async () => {
+    // Compiled the way Next compiles it under the basePath (card #674 lists "/" on its own too).
     const { config } = await import("@/middleware");
-    const re = new RegExp(`^${config.matcher[0]}$`);
-    expect(re.test("/api/auth/session")).toBe(true);
-    expect(re.test("/main/main/settings")).toBe(true);
-    expect(re.test("/_next/static/chunk.js")).toBe(false);
+    const info = (await import("next/dist/build/analysis/get-page-static-info")) as unknown as { getMiddlewareMatchers: (m: unknown, c: unknown) => { regexp: string }[] };
+    const res = info.getMiddlewareMatchers(config.matcher, { basePath: "/yosched", i18n: null }).map((m) => new RegExp(m.regexp));
+    const test = (p: string) => res.some((re) => re.test(p));
+    expect(test("/yosched/api/auth/session")).toBe(true);
+    expect(test("/yosched/main/main/settings")).toBe(true);
+    expect(test("/yosched/_next/static/chunk.js")).toBe(false);
   });
 
   it("a prefixed address: rewrite to the page, our header, and the last-schedule cookie", async () => {

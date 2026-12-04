@@ -53,6 +53,16 @@ describe("card #674: the middleware behind AUTH_URL", () => {
     expect(res.headers.get("x-middleware-request-x-yosched-schedule")).toBe("main/main");
   });
 
+  it("a signed-out home page passes through to the public landing page (no redirect)", async () => {
+    h.session = null;
+    for (const url of ["/yosched", "/yosched/"]) {
+      const res = await run(url);
+      expect(res.headers.get("location"), url).toBeNull();
+      expect(res.headers.get("x-middleware-rewrite"), url).toBeNull();
+      expect(res.headers.get("x-middleware-next"), url).toBe("1");
+    }
+  });
+
   it("redirects keep the public origin and the /yosched prefix", async () => {
     const home = await run("/yosched");
     expect(home.headers.get("location")).toBe(`${PUBLIC}/yosched/go`);

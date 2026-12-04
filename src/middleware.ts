@@ -121,5 +121,7 @@ const handle: Handler = (req, original) => {
 
 export const config = {
   // Card #612 S3a: every path, Auth.js included, so a client's schedule header is always stripped.
-  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
+  // Card #674: "/" is listed on its own because, under the basePath, the pattern below needs a "/"
+  // after /yosched and so never matched the home address itself (a signed-in home page was a 404).
+  matcher: ["/", "/((?!_next/static|_next/image|favicon.ico).*)"],
 };
