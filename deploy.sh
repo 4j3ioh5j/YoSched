@@ -86,9 +86,19 @@ echo "--- reconcile server security settings"
 pnpm run deploy:schedules check
 pnpm run deploy:schedules reconcile-security
 
+# Card #674 round 3: the server must run as "localhost" (IPv4 first) or Next proxies every schedule
+# rewrite to itself over https (a 500). Edits two lines of the service env file; prints nothing of it.
+echo "--- service host"
+bash scripts/ensure-service-host.sh "$HOME/YoSched/.env" || { echo "==> ABORT: could not set the service host"; exit 1; }
+
 echo "--- restart service"
 sudo -n systemctl restart yosched-app
 sleep 3
+if ! ss -ltn | grep -q '127.0.0.1:3000 '; then
+  echo "==> ABORT: the app is not listening on 127.0.0.1:3000 (the tunnel's target)"
+  ss -ltn | grep ':3000 ' || true
+  exit 1
+fi
 
 # Card #612 S3b: the old build may have made a schedule from its own (older) migrations after the pass
 # above. The old process is gone now; this pass waits for any schedule still being made (the
