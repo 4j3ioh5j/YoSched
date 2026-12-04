@@ -217,7 +217,7 @@ export function BackupPanel({ onError }: { onError: (e: string | undefined) => v
 
       <div className="border-t border-slate-700 pt-4 space-y-2">
         <h4 className="font-medium text-slate-200">Restore from a backup</h4>
-        <p className="text-xs text-slate-500">Works for both kinds: a manual backup you downloaded, or an automatic one copied from the server&apos;s backup folder. This replaces ALL of YoSched&apos;s data and settings, including logins, with the file&apos;s contents. What is here now is saved on the server first.</p>
+        <p className="text-xs text-slate-500">Works for both kinds: a manual backup you downloaded, or an automatic one copied from the server&apos;s backup folder. This replaces this schedule&apos;s data and settings with the file&apos;s contents. Sign-ins and other schedules stay as they are: sign-ins come back from a logins backup, and each other schedule from its own backup. The server&apos;s security settings stay too, except that a backup made by an older YoSched can make them stricter (two-factor required, a shorter trusted-device period), never looser. Everyone signed in to this schedule is signed out. What is here now is saved on the server first.</p>
         <div className="flex flex-wrap items-center gap-2">
           Backup file:
           <BackupFilePicker file={file} onChange={pickBackup} disabled={busy !== null} />
@@ -238,7 +238,7 @@ export function BackupPanel({ onError }: { onError: (e: string | undefined) => v
           <div className="rounded border border-slate-700 p-3 space-y-2">
             <p>Backup made {lastBackupLabel(summary.createdAt, zone)}{summary.appVersion ? ` by YoSched ${summary.appVersion}` : ""}: {total.toLocaleString()} records, including {summary.counts.staff ?? 0} staff, {summary.counts.users ?? 0} logins and {(summary.counts.assignments ?? 0).toLocaleString()} schedule cells.</p>
             <label className="flex flex-wrap items-center gap-2">
-              Type {CONFIRM_WORD} to replace everything:
+              Type {CONFIRM_WORD} to replace this schedule&apos;s data:
               <input className={`${INPUT} w-28`} value={confirm} onChange={(e) => setConfirm(e.target.value)} disabled={busy !== null} />
               <button type="button" className={BTN_DANGER} disabled={busy !== null || confirm !== CONFIRM_WORD} onClick={restore}>{busy === "restore" ? "Restoring…" : "Restore"}</button>
             </label>

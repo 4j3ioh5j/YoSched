@@ -6538,7 +6538,7 @@ function BackupRestoreSection() {
     <CollapsibleSection
       id="backup-restore"
       title="Backup and Restore"
-      description="Download one passphrase-protected file holding all of YoSched's data and settings, including logins and groups (not sign-in history). Use it to restore YoSched after a reinstall, or to go back to an earlier state."
+      description="Download one passphrase-protected file holding this schedule's data and settings, its groups included (not passwords or two-factor keys, which are in the logins backup, and not sign-in history, which is never backed up). Use it to restore this schedule after a reinstall, or to go back to an earlier state."
       status={error ? "error" : "idle"}
       error={error}
     >

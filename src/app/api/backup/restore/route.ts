@@ -5,7 +5,7 @@ import { restoreBackup } from "@/lib/backup/service";
 import { readUpload, refusal } from "../http";
 import { CONFIRM_WORD } from "@/lib/backup/reminder";
 
-// Card #314: replace everything with a backup file. The admin types REPLACE to confirm;
+// Card #314: replace this schedule's data with a backup file (card #679: one schedule, not the logins). The admin types REPLACE to confirm;
 // what is there now is saved on the server first.
 
 async function handlePOST(req: Request) {
