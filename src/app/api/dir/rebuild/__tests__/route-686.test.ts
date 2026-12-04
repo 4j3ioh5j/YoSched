@@ -129,3 +129,13 @@ describe("card #686: the manage page offers the rebuild to server administrators
     expect(page).toMatch(/manageOverview\(r\.loginId, \{ serverAdmin: r\.isServerAdmin \}\)/);
   });
 });
+
+describe("card #694: unfinished schedules show right after a rebuild", () => {
+  it("the page re-reads its data after a rebuild answer (router.refresh), so the list below has the new unfinished rows", async () => {
+    const { readFileSync } = await import("node:fs");
+    const ui = readFileSync("src/app/schedules/manage/manage-access.tsx", "utf8");
+    expect(ui).toMatch(/import \{ useRouter \} from "next\/navigation";/);
+    expect(ui).toMatch(/const r = await upload\("\/api\/dir\/rebuild", f\);\s*if \(r\) \{ setRebuilt\(r as unknown as Rebuilt\); router\.refresh\(\); \}/);
+  });
+});
+

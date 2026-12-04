@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { BASE_PATH } from "@/lib/base-path";
 import type { ManageOverview } from "@/lib/directory/manage-overview";
 
@@ -132,6 +133,7 @@ export function ManageAccess({ isServerAdmin, overview }: { isServerAdmin: boole
   type Rebuilt = { companies: number; schedules: number; skipped: { kind: string; id: string; name: string; reason: string }[]; skippedAddresses: number;
     done: string[]; unfinished: string[]; error?: string };
   const [rebuilt, setRebuilt] = useState<Rebuilt | null>(null);
+  const router = useRouter(); // card #694: re-read the page's data (the unfinished list) after a rebuild
 
   return (
     <div className="space-y-8">
@@ -336,7 +338,7 @@ export function ManageAccess({ isServerAdmin, overview }: { isServerAdmin: boole
             <form className="flex flex-wrap gap-2" onSubmit={async (e) => {
               const f = form(e);
               const r = await upload("/api/dir/rebuild", f);
-              if (r) setRebuilt(r as unknown as Rebuilt);
+              if (r) { setRebuilt(r as unknown as Rebuilt); router.refresh(); }
             }} data-rebuild-form>
               <input name="file" type="file" required accept=".yosched-backup" aria-label="Logins backup file" className="text-sm text-slate-300" />
               <input name="passphrase" type="password" required autoComplete="off" placeholder="The backup's passphrase" className={field} />
