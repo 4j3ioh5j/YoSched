@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { getDirectorySession } from "@/lib/auth-guard";
 import { dirRoute } from "@/lib/write-gate";
 import { dirPrisma } from "@/lib/directory/client";
-import { canManageCompany, NotCompanyAdminError } from "@/lib/directory/company-admin";
+import { canManageCompany, CompanyInputError, NotCompanyAdminError } from "@/lib/directory/company-admin";
+import { renameSchedule, ScheduleNotReadyError } from "@/lib/directory/rename";
 import { provisionSchedule, SlugTakenError } from "@/lib/directory/provision";
 import { checkScheduleInput } from "@/lib/directory/schedule-input";
 
@@ -31,4 +32,28 @@ async function handlePOST(req: Request) {
   }
 }
 
+/** Card #683: a server administrator, or an administrator of the schedule's company, renames a
+ *  ready schedule, optionally with a new address. The old address stays reserved for it and
+ *  forwards. The authority is checked again under the rename's locks. */
+async function handlePATCH(req: Request) {
+  const r = await getDirectorySession();
+  if (r.error) return r.error;
+  const body = await req.json().catch(() => null) as { scheduleId?: unknown; name?: unknown; slug?: unknown } | null;
+  const scheduleId = typeof body?.scheduleId === "string" ? body.scheduleId : "";
+  const row = scheduleId ? await dirPrisma().schedule.findUnique({ where: { id: scheduleId }, select: { companyId: true } }) : null;
+  if (!row) return NextResponse.json({ error: "Choose a schedule." }, { status: 400 });
+  const input = checkScheduleInput(body ?? {});
+  if ("error" in input) return NextResponse.json({ error: input.error }, { status: 400 });
+  if (!(await canManageCompany(r.actor.loginId, row.companyId))) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  try {
+    return NextResponse.json(await renameSchedule(r.actor, { scheduleId, ...input }));
+  } catch (e) {
+    if (e instanceof SlugTakenError || e instanceof ScheduleNotReadyError) return NextResponse.json({ error: e.message }, { status: 409 });
+    if (e instanceof NotCompanyAdminError) return NextResponse.json({ error: e.message }, { status: 403 });
+    if (e instanceof CompanyInputError) return NextResponse.json({ error: e.message }, { status: 400 });
+    throw e;
+  }
+}
+
 export const POST = dirRoute(handlePOST);
+export const PATCH = dirRoute(handlePATCH);

@@ -81,7 +81,7 @@ export async function resolveSchedule(): Promise<ScheduleRef> {
     const parts = value.split("/");
     if (parts.length !== 2 || !parts[0] || !parts[1]) throw new NoScheduleError("This schedule was not found");
     const row = await findScheduleBySlugs(parts[0], parts[1]);
-    if (!row) throw new NoScheduleError("This schedule was not found");
+    if (!row) throw new NoScheduleError("This schedule was not found at this address. Reload the page to continue.");
     if (row.status !== "ready") throw new ScheduleUnavailableError("This schedule isn't available right now. Try again in a minute.");
     return { id: row.id, schemaName: row.schemaName };
   }

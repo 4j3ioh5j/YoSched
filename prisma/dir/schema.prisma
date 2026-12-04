@@ -20,8 +20,37 @@ model Company {
   updatedAt DateTime   @updatedAt
   schedules Schedule[]
   admins    CompanyAdmin[]
+  addresses CompanyAddress[]
 
   @@map("companies")
+}
+
+/// Card #683: every address a company has had. The live one equals its slug; a retired one stays
+/// reserved for this company (an open tab on it never reaches another company). Kept up to date by
+/// a database trigger on companies; never deleted by the app.
+model CompanyAddress {
+  slug      String   @id
+  companyId String
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  live      Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  @@index([companyId])
+  @@map("company_addresses")
+}
+
+/// Card #683: every address (company, slug) a schedule has had, kept as company_addresses is.
+model ScheduleAddress {
+  companyId  String
+  slug       String
+  scheduleId String
+  schedule   Schedule @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+  live       Boolean  @default(true)
+  createdAt  DateTime @default(now())
+
+  @@id([companyId, slug])
+  @@index([scheduleId])
+  @@map("schedule_addresses")
 }
 
 /// Card #612 S4: a company administrator makes and copies schedules in the company and gives or
@@ -67,6 +96,7 @@ model Schedule {
   status     String   @default("provisioning")
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
+  addresses  ScheduleAddress[]
 
   @@unique([companyId, slug])
   @@map("schedules")

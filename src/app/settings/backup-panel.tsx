@@ -161,10 +161,10 @@ export function BackupPanel({ onError }: { onError: (e: string | undefined) => v
       fd.set("confirm", lconfirm);
       const res = await fetch("/api/backup/directory/restore", { method: "POST", body: fd });
       if (!res.ok) return fail(await errorOf(res));
-      const out = (await res.json()) as { logins: number; linksSet: number; unlinked: number; skippedLinks: number; skippedCompanyAdmins?: number; safetyFile: string };
+      const out = (await res.json()) as { logins: number; linksSet: number; unlinked: number; skippedLinks: number; skippedCompanyAdmins?: number; safetyFile: string; renamed?: number; keptAddresses?: number; skippedAddresses?: number; skippedEntities?: number };
       setNote({
         at: "loginsRestore",
-        text: `Restored ${out.logins} logins; ${out.linksSet} schedule rows linked to theirs, ${out.unlinked} rows left without one${out.skippedLinks ? `, ${out.skippedLinks} links to rows that no longer exist skipped` : ""}${out.skippedCompanyAdmins ? `, ${out.skippedCompanyAdmins} company administrators of companies this server doesn't have skipped` : ""}. What was here was saved on the server as "${out.safetyFile}". Everyone is signed out: taking you to sign in…`,
+        text: `Restored ${out.logins} logins; ${out.linksSet} schedule rows linked to theirs, ${out.unlinked} rows left without one${out.skippedLinks ? `, ${out.skippedLinks} links to rows that no longer exist skipped` : ""}${out.skippedCompanyAdmins ? `, ${out.skippedCompanyAdmins} company administrators of companies this server doesn't have skipped` : ""}${out.renamed ? `, ${out.renamed} company or schedule names and addresses brought back` : ""}${out.keptAddresses ? `, ${out.keptAddresses} kept their current address (another one uses the saved one here)` : ""}${out.skippedAddresses ? `, ${out.skippedAddresses} old addresses used here by another company or schedule skipped` : ""}${out.skippedEntities ? `, ${out.skippedEntities} companies or schedules this server doesn't have skipped (they are not recreated yet)` : ""}. What was here was saved on the server as "${out.safetyFile}". Everyone is signed out: taking you to sign in…`,
       });
       setTimeout(() => { window.location.href = `${BASE_PATH}/login`; }, 4000);
     } finally { setBusy(null); }
@@ -250,7 +250,7 @@ export function BackupPanel({ onError }: { onError: (e: string | undefined) => v
       {status.isServerAdmin && (
         <div className="border-t border-slate-700 pt-4 space-y-2">
           <h4 className="font-medium text-slate-200">Restore a logins backup</h4>
-          <p className="text-xs text-slate-500">Sign-ins, and which schedule rows they belong to, return to the file&apos;s state. Anyone added or changed since loses it; their schedule rows and history stay. Everyone is signed out, you included. A copy of the current state is saved on the server first, and restoring that copy undoes this.</p>
+          <p className="text-xs text-slate-500">Sign-ins, and which schedule rows they belong to, return to the file&apos;s state. Anyone added or changed since loses it; their schedule rows and history stay. Companies and schedules this server has take back the names and addresses saved in the file; every address they ever had keeps forwarding. Companies and schedules added after the file was made aren&apos;t recreated yet. Everyone is signed out, you included. A copy of the current state is saved on the server first, and restoring that copy undoes this.</p>
           <div className="flex flex-wrap items-center gap-2">
             Logins backup file:
             <BackupFilePicker file={lfile} onChange={pickLogins} disabled={busy !== null} />

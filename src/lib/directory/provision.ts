@@ -111,7 +111,7 @@ export async function dropFailedCompany(client: Client, companyId: string): Prom
 
 /** The company already has a schedule at this address. */
 export class SlugTakenError extends Error {
-  constructor() { super("This company already has a schedule at that address."); this.name = "SlugTakenError"; }
+  constructor() { super("That address is taken or was used before in this company."); this.name = "SlugTakenError"; }
 }
 
 /** A cuid-shaped id (lowercase letters and digits), so the schema name s_<id> passes SCHEMA_NAME_RE. */

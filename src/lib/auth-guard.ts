@@ -3,6 +3,7 @@ import { prisma } from "./prisma";
 import { NextResponse } from "next/server";
 import { redirect, notFound } from "next/navigation";
 import { NoScheduleError } from "./schedule-context";
+import { SCHEDULE_HEADER, REST_HEADER } from "./address";
 import { ACCOUNT_PATH, MUST_CHANGE_QUERY } from "./must-change-password";
 import { effectivePermissions } from "./permissions";
 import { getEpoch } from "./auth-epoch";
@@ -202,10 +203,33 @@ export async function getDirectorySession(opts: SessionOptions & { serverAdmin?:
  *  required two-factor setup) redirects to /account
  *  (the database decides, so this also catches a session token that doesn't know yet).
  *  Any other error is returned for the page to handle as before. */
+/** Card #683: the current address of the page this request asked for under an old address, or null. */
+async function oldAddressTarget(): Promise<string | null> {
+  const { headers } = await import("next/headers");
+  let h: Headers;
+  try { h = await headers(); } catch { return null; } // outside a request (a test, a script): nothing to forward
+  const named = h.get(SCHEDULE_HEADER);
+  const rest = h.get(REST_HEADER);
+  if (!named || rest === null) return null; // not a schedule page (an API call never forwards)
+  const [company, schedule, extra] = named.split("/");
+  if (!company || !schedule || extra !== undefined) return null;
+  const { forwardTarget } = await import("@/lib/directory/addresses");
+  return forwardTarget(company, schedule, rest);
+}
+
 export async function getPageSession(required?: Permission | Permission[]): Promise<SessionResult> {
   // Card #612 S3a (REVIEW #4055 follow-up): an address naming no schedule is the not-found page,
   // not an unhandled error.
-  const result = await getSession(required).catch((e: unknown) => { if (e instanceof NoScheduleError) notFound(); throw e; });
+  // Card #683: a page under an old address forwards (one hop) to where it is now.
+  let result: SessionResult;
+  try {
+    result = await getSession(required);
+  } catch (e) {
+    if (!(e instanceof NoScheduleError)) throw e;
+    const to = await oldAddressTarget();
+    if (to) redirect(to);
+    notFound();
+  }
   if (result.error && result.mustChangePassword) redirect(`${ACCOUNT_PATH}?${MUST_CHANGE_QUERY}=1`);
   if (result.error && result.mustSetUpTotp) redirect(`${ACCOUNT_PATH}?${SETUP_2FA_QUERY}=1`);
   return result;

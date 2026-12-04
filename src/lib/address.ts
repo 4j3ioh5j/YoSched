@@ -14,6 +14,10 @@ export const SCHEDULE_HEADER = "x-yosched-schedule";
 
 /** The cookie that remembers the last schedule visited ("<company>/<schedule>"), for /go. */
 export const LAST_SCHEDULE_COOKIE = "yosched_last";
+/** Card #683: the rest of a schedule PAGE's address (path after the schedule, plus the query), set
+ *  by the middleware for GET and HEAD only, so a page under an old address can forward there. A
+ *  client's own value is always removed. */
+export const REST_HEADER = "x-yosched-rest";
 
 /** A company or schedule slug. */
 export const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,62})$/;

@@ -2,6 +2,7 @@ import type { Client } from "pg";
 import { dirPrisma } from "./client";
 import { dirWrite, type ActorClaims, type DirTx } from "./dir-write";
 import { RESERVED_SEGMENTS, SLUG_RE } from "@/lib/address";
+import { isUniqueViolation } from "./db-errors";
 
 // Card #612 S4: companies and company administrators. A company administrator makes and copies
 // schedules in that company and gives or takes away access to them on the manage-access page. The
@@ -15,7 +16,7 @@ export class CompanyInputError extends Error {
   constructor(message: string) { super(message); this.name = "CompanyInputError"; }
 }
 export class CompanySlugTakenError extends Error {
-  constructor() { super("That address is taken."); this.name = "CompanySlugTakenError"; }
+  constructor() { super("That address is taken or was used before."); this.name = "CompanySlugTakenError"; }
 }
 export class UnknownLoginError extends Error {
   constructor() { super("A server administrator must create this login first."); this.name = "UnknownLoginError"; }
@@ -87,10 +88,10 @@ export async function createCompany(actor: ActorClaims, input: { name: string; s
   const checked = checkCompanyInput(input);
   if ("error" in checked) throw new CompanyInputError(checked.error);
   try {
-    return await dirWrite({ actor, requireServerAdmin: true, logins: [] }, async (tx) =>
+    return await dirWrite({ actor, requireServerAdmin: true, logins: [], companies: [] }, async (tx) =>
       tx.company.create({ data: { name: checked.name, slug: checked.slug }, select: { id: true, slug: true, name: true } }));
   } catch (e) {
-    if ((e as { code?: string }).code === "P2002" || (e as { code?: string }).code === "23505") throw new CompanySlugTakenError();
+    if (isUniqueViolation(e)) throw new CompanySlugTakenError();
     throw e;
   }
 }

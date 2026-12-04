@@ -18,11 +18,11 @@ export function ManageAccess({ isServerAdmin, overview }: { isServerAdmin: boole
   const mounted = useRef(true);
   useEffect(() => () => { mounted.current = false; }, []);
 
-  async function post(path: string, body: Record<string, unknown>, reload = true): Promise<Record<string, unknown> | null> {
+  async function post(path: string, body: Record<string, unknown>, reload = true, method: "POST" | "PATCH" = "POST"): Promise<Record<string, unknown> | null> {
     if (busy) return null;
     setBusy(true); setError(null);
     try {
-      const res = await fetch(`${BASE_PATH}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      const res = await fetch(`${BASE_PATH}${path}`, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
       const json = await res.json().catch(() => ({})) as Record<string, unknown>;
       if (!mounted.current) return null;
       if (!res.ok) { setError(typeof json.error === "string" ? json.error : "That didn't work. Try again."); return null; }
@@ -159,6 +159,20 @@ export function ManageAccess({ isServerAdmin, overview }: { isServerAdmin: boole
                 <button type="submit" disabled={busy} className={button}>Add administrator</button>
               </form>
             )}
+            {isServerAdmin && (
+              <details className="text-sm text-slate-300" data-rename-company={c.id}>
+                <summary className="cursor-pointer text-slate-400">Rename the company or change its address</summary>
+                <form className="mt-2 flex flex-wrap gap-2" onSubmit={(e) => { const f = form(e); void post("/api/dir/companies", { companyId: c.id, name: String(f.get("name") ?? ""), slug: String(f.get("slug") ?? "") }, true, "PATCH"); }}>
+                  <input name="name" required maxLength={100} defaultValue={c.name} aria-label="Company name" className={field} />
+                  <input name="slug" required maxLength={63} pattern="[a-z0-9][a-z0-9-]*" defaultValue={c.slug} aria-label="Company address" className={field} />
+                  <button type="submit" disabled={busy} className={button}>Save</button>
+                </form>
+                <p className="mt-1 text-xs text-slate-500">
+                  The address is the first part of every schedule address in this company. Old links and bookmarks keep working: they
+                  lead to the new address. An address used before stays with this company and can&apos;t be given to another one.
+                </p>
+              </details>
+            )}
             <details className="text-sm text-slate-300" data-export-company={c.id}>
               <summary className="cursor-pointer text-slate-400">Export the whole company for another server</summary>
               <form className="mt-2 flex flex-wrap gap-2" onSubmit={(e) => { const f = form(e); void exportCompany(c.id, f); }}>
@@ -189,6 +203,18 @@ export function ManageAccess({ isServerAdmin, overview }: { isServerAdmin: boole
           <div key={s.id} className="rounded border border-slate-700 p-3 space-y-2" data-access-schedule={s.id}>
             <h3 className="font-medium text-slate-200">{s.name} <span className="text-xs text-slate-500">
               /{overview.companies.find((c) => c.id === s.companyId)?.slug}/{s.slug}</span></h3>
+            <details className="text-sm text-slate-300" data-rename-schedule={s.id}>
+              <summary className="cursor-pointer text-slate-400">Rename the schedule or change its address</summary>
+              <form className="mt-2 flex flex-wrap gap-2" onSubmit={(e) => { const f = form(e); void post("/api/dir/schedules", { scheduleId: s.id, name: String(f.get("name") ?? ""), slug: String(f.get("slug") ?? "") }, true, "PATCH"); }}>
+                <input name="name" required maxLength={80} defaultValue={s.name} aria-label="Schedule name" className={field} />
+                <input name="slug" required maxLength={63} pattern="[a-z0-9][a-z0-9-]*" defaultValue={s.slug} aria-label="Schedule address" className={field} />
+                <button type="submit" disabled={busy} className={button}>Save</button>
+              </form>
+              <p className="mt-1 text-xs text-slate-500">
+                Old links and bookmarks keep working: they lead to the new address. Pages already open at the old address ask to be
+                reloaded before they save anything. An address used before stays with this schedule.
+              </p>
+            </details>
             <ul className="text-sm text-slate-300">
               {s.access.map((a) => (
                 <li key={a.userId} className="flex items-center justify-between">

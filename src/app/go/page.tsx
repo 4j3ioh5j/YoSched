@@ -5,6 +5,7 @@ import { schedulesForLogin } from "@/lib/directory/logins";
 import { isAnyCompanyAdmin } from "@/lib/directory/company-admin";
 import { goDestination, LAST_SCHEDULE_COOKIE, safeGoTarget } from "@/lib/address";
 import { NavHeader } from "../nav-header";
+import { currentAddress } from "@/lib/directory/addresses";
 
 export const dynamic = "force-dynamic";
 
@@ -15,7 +16,10 @@ export default async function Go({ searchParams }: { searchParams: Promise<{ to?
   if (r.error) redirect(r.mustChangePassword || r.mustSetUpTotp ? "/account" : "/login?relogin=1");
   const sp = await searchParams;
   const to = safeGoTarget(Array.isArray(sp.to) ? sp.to[0] : sp.to);
-  const last = (await cookies()).get(LAST_SCHEDULE_COOKIE)?.value;
+  // Card #683: a cookie naming an old address leads to where that schedule is now.
+  const cookie = (await cookies()).get(LAST_SCHEDULE_COOKIE)?.value;
+  const [co, sl, extra] = (cookie ?? "").split("/");
+  const last = co && sl && extra === undefined ? (await currentAddress(co, sl)) ?? cookie : cookie;
   const d = goDestination(to, last, await schedulesForLogin(r.loginId));
   if (d.kind !== "none") redirect(d.path);
   // Card #612 S4: an administrator (server or company) with no schedule of their own manages access.

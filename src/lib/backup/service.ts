@@ -211,14 +211,19 @@ export async function restoreFirstRun(bytes: Buffer, passphrase: string, keyFile
   }
   const { dirPrisma } = await import("@/lib/directory/client");
   const { validateDirectoryPayload, restoreDirectoryFirstRun, dirMigrations } = await import("./directory");
-  const logins = await withRestoreFence(() => dirPrisma().$transaction(async (tx) => {
-    const db: Db = {
-      query: <T>(sql: string, ...params: unknown[]) => tx.$queryRawUnsafe<T[]>(sql, ...params),
-      exec: (sql: string, ...params: unknown[]) => tx.$executeRawUnsafe(sql, ...params),
-    };
-    const payload = validateDirectoryPayload(decoded, await dirMigrations(db));
-    return restoreDirectoryFirstRun(db, payload, secrets);
-  }, { timeout: 60_000, maxWait: 15_000 }));
+  const { forgetScheduleList } = await import("@/lib/directory/schedules");
+  const logins = await withRestoreFence(async () => {
+    try {
+      return await dirPrisma().$transaction(async (tx) => {
+        const db: Db = {
+          query: <T>(sql: string, ...params: unknown[]) => tx.$queryRawUnsafe<T[]>(sql, ...params),
+          exec: (sql: string, ...params: unknown[]) => tx.$executeRawUnsafe(sql, ...params),
+        };
+        const payload = validateDirectoryPayload(decoded, await dirMigrations(db));
+        return restoreDirectoryFirstRun(db, payload, secrets);
+      }, { timeout: 60_000, maxWait: 15_000 });
+    } finally { forgetScheduleList(); } // card #683: before the fence opens
+  });
   return { kind: "directory", counts: { logins } };
 }
 
@@ -257,7 +262,12 @@ export async function restoreDirectory(bytes: Buffer, passphrase: string, keyFil
     }
   };
   // Card #612 S3a: the restore fence holds the directory gate and every ready schedule's gate.
-  const result = await withRestoreFence(async () => run((await freshReadySchedules()).map((s) => s.id).sort()));
+  // Card #683: the schedule list is forgotten after the commit and before the fence opens, so no
+  // request let in after the restore resolves an address the restore changed.
+  const { forgetScheduleList } = await import("@/lib/directory/schedules");
+  const result = await withRestoreFence(async () => {
+    try { return await run((await freshReadySchedules()).map((s) => s.id).sort()); } finally { forgetScheduleList(); }
+  });
   // The logins folder keeps as many safety copies as the first schedule's settings say.
   const keep = await dirPrisma().$queryRawUnsafe<{ k: number }[]>(`SELECT "keepSafety" AS k FROM public."backup_settings" WHERE "id" = 'default'`)
     .then((r) => r[0]?.k ?? 10, () => 10);

@@ -10,11 +10,12 @@ export type ScheduleRow = { id: string; companyId: string; companySlug: string; 
 export const SCHEDULE_LIST_TTL_MS = 5_000;
 
 type Loader = () => Promise<ScheduleRow[]>;
-type CacheState = { rows: ScheduleRow[] | null; at: number; inflight: Promise<ScheduleRow[]> | null; loader: Loader | null };
+/** gen (card #683): bumped by forgetScheduleList; a load stores its rows only while it is current. */
+type CacheState = { rows: ScheduleRow[] | null; at: number; inflight: Promise<ScheduleRow[]> | null; loader: Loader | null; gen: number };
 const KEY = Symbol.for("yosched.scheduleDirectory");
 function state(): CacheState {
   const g = globalThis as unknown as Record<symbol, CacheState | undefined>;
-  return (g[KEY] ??= { rows: null, at: 0, inflight: null, loader: null });
+  return (g[KEY] ??= { rows: null, at: 0, inflight: null, loader: null, gen: 0 });
 }
 
 async function loadFromDirectory(): Promise<ScheduleRow[]> {
@@ -34,11 +35,21 @@ export async function listSchedules(opts: { fresh?: boolean } = {}): Promise<Sch
   if (!opts.fresh && st.rows && Date.now() - st.at < SCHEDULE_LIST_TTL_MS) return st.rows;
   if (!opts.fresh && st.inflight) return st.inflight; // a fresh read never joins a load that began before it
   const load = st.loader ?? loadFromDirectory;
+  const gen = st.gen ?? 0;
   const p = load().then(
-    (rows) => { st.rows = rows; st.at = Date.now(); return rows; },
-  ).finally(() => { st.inflight = null; });
+    (rows) => { if ((st.gen ?? 0) === gen) { st.rows = rows; st.at = Date.now(); } return rows; },
+  ).finally(() => { if (st.inflight === p) st.inflight = null; });
   st.inflight = p;
   return p;
+}
+
+/** Card #683: a schedule's or a company's address changed (a rename, a restore). Forget the list
+ *  now, so the next request reads the directory again; a load that began before this call can
+ *  no longer store its (stale) rows. */
+export function forgetScheduleList(): void {
+  const st = state();
+  st.gen = (st.gen ?? 0) + 1;
+  st.rows = null; st.at = 0; st.inflight = null;
 }
 
 export async function readySchedules(): Promise<ScheduleRow[]> {
@@ -67,5 +78,5 @@ export async function findScheduleBySlugs(companySlug: string, slug: string): Pr
 /** Tests only: replace the directory read (null = the real directory) and forget the cache. */
 export function setScheduleLoaderForTests(loader: Loader | null): void {
   const st = state();
-  st.loader = loader; st.rows = null; st.at = 0; st.inflight = null;
+  st.loader = loader; st.rows = null; st.at = 0; st.inflight = null; st.gen = (st.gen ?? 0) + 1;
 }

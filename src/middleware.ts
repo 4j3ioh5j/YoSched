@@ -4,7 +4,7 @@ import { BASE_PATH } from "@/lib/base-path";
 import { CSP_RESPONSE_HEADER, buildCsp, generateNonce } from "@/lib/csp";
 import { NextResponse, type NextFetchEvent, type NextMiddleware, type NextRequest } from "next/server";
 import { shouldRedirectToPasswordChange, ACCOUNT_PATH, MUST_CHANGE_QUERY } from "@/lib/must-change-password";
-import { classifyAddress, SCHEDULE_HEADER, LAST_SCHEDULE_COOKIE } from "@/lib/address";
+import { classifyAddress, SCHEDULE_HEADER, LAST_SCHEDULE_COOKIE, REST_HEADER } from "@/lib/address";
 
 const { auth } = NextAuth(authConfig);
 
@@ -103,16 +103,24 @@ const handle: Handler = (req, original) => {
   // when it renders, and stamps it onto its own <script> tags. See src/lib/csp.ts.
   const requestHeaders = new Headers(req.headers);
   requestHeaders.delete(SCHEDULE_HEADER);
+  requestHeaders.delete(REST_HEADER);
   if (csp) requestHeaders.set(CSP_RESPONSE_HEADER, csp.policy);
 
   if (address.kind === "schedule") {
     requestHeaders.set(SCHEDULE_HEADER, `${address.company}/${address.schedule}`);
+    // Card #683: only a page remembers where it is (the rest, for forwarding an old address; the
+    // last-schedule cookie). An API call from a tab left open on an old address writes neither.
+    const isApi = address.rest === "/api" || address.rest.startsWith("/api/");
+    const isPage = !isApi && (req.method === "GET" || req.method === "HEAD");
+    if (isPage) requestHeaders.set(REST_HEADER, address.rest + req.nextUrl.search);
     const target = original.nextUrl.clone();
     target.pathname = address.rest;
     const res = withCsp(NextResponse.rewrite(target, { request: { headers: requestHeaders } }));
-    res.cookies.set(LAST_SCHEDULE_COOKIE, `${address.company}/${address.schedule}`, {
-      path: BASE_PATH, httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", maxAge: 400 * 24 * 60 * 60,
-    });
+    if (isPage) {
+      res.cookies.set(LAST_SCHEDULE_COOKIE, `${address.company}/${address.schedule}`, {
+        path: BASE_PATH, httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", maxAge: 400 * 24 * 60 * 60,
+      });
+    }
     return res;
   }
 

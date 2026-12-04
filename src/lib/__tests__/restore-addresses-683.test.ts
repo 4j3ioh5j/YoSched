@@ -1,0 +1,216 @@
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { startTestPg, type TestPg } from "./pg-harness";
+import type { Db } from "../backup/engine";
+import { buildDirectoryPayload, validateDirectoryPayload, dirMigrations, type DirectoryPayload } from "../backup/directory";
+import { replaceDirectory } from "../backup/directory-restore";
+import { BackupConflictError, BackupFileError } from "../backup/format";
+import { ADDRESS_INVARIANT } from "../backup/directory-meta";
+
+// Card #683: the logins backup (format 5) carries the names and addresses of the companies and
+// schedules. A restore MERGES the addresses (it never releases one, and this server's owner keeps an
+// address it holds), takes back the file's names and current addresses where it can, skips what this
+// server doesn't have, and must end with one current address per company and schedule. Real
+// migrations and triggers; two schedules; never the live database.
+
+let db: TestPg;
+const q = (sql: string, params: unknown[] = []) => db.admin.query(sql, params);
+const asDb = (): Db => ({
+  query: async <T,>(sql: string, ...params: unknown[]) => (await db.admin.query(sql, params)).rows as T[],
+  exec: async (sql: string, ...params: unknown[]) => (await db.admin.query(sql, params)).rowCount ?? 0,
+});
+const codec = { reveal: (s: string) => s.replace(/^enc:/, ""), protect: (s: string) => `enc:${s}` };
+const meta = { appVersion: "t", createdAt: "2026-12-04T00:00:00Z" };
+const MAIN = "smain0000000000000000000";
+const CO = "cmain0000000000000000000";
+const SB = "sb0000000000000000000000";
+const ready = async () => new Set((await q(`SELECT id FROM yosched_dir.schedules WHERE status = 'ready'`)).rows.map((r) => r.id as string));
+
+async function file(): Promise<DirectoryPayload> {
+  const d = asDb();
+  return structuredClone(await buildDirectoryPayload(d, await dirMigrations(d), codec, meta));
+}
+async function replace(p: DirectoryPayload) {
+  let safety: DirectoryPayload | null = null;
+  await q("BEGIN");
+  try {
+    const r = await replaceDirectory(asDb(), p, codec, {
+      gatedIds: await ready(), callerLoginId: "uadmin", meta,
+      writeSafety: async (s) => { safety = structuredClone(s); return "pre-restore-test.yosched-backup"; },
+    });
+    await q("COMMIT");
+    return { r, safety: safety as unknown as DirectoryPayload };
+  } catch (e) {
+    await q("ROLLBACK").catch(() => {});
+    throw e;
+  }
+}
+const names = async () => ({
+  companies: (await q(`SELECT id, slug, name FROM yosched_dir.companies ORDER BY id`)).rows,
+  schedules: (await q(`SELECT id, slug, name FROM yosched_dir.schedules ORDER BY id`)).rows,
+  coAddr: (await q(`SELECT slug, "companyId", live FROM yosched_dir.company_addresses ORDER BY slug`)).rows,
+  scAddr: (await q(`SELECT "companyId", slug, "scheduleId", live FROM yosched_dir.schedule_addresses ORDER BY "companyId", slug`)).rows,
+});
+const renameSb = (slug: string, name = "B") => q(`UPDATE yosched_dir.schedules SET slug = $2, name = $3 WHERE id = $1`, [SB, slug, name]);
+const renameCo = (slug: string, name = "Main") => q(`UPDATE yosched_dir.companies SET slug = $2, name = $3 WHERE id = $1`, [CO, slug, name]);
+
+beforeAll(async () => {
+  db = await startTestPg(["public", "s_b"], ["public", "s_b"], async (admin, schema) => {
+    if (schema !== "public") return;
+    await admin.query(`INSERT INTO groups (id, name, permissions, level, "updatedAt") VALUES ('gadmin', 'Administrators', ARRAY['users:view','users:edit'], 3, now())`);
+    await admin.query(`INSERT INTO users (id, email, name, "passwordHash", "groupId", "isActive", "updatedAt") VALUES
+      ('uadmin', 'user-1@example.com', 'Admin', 'hash-admin', 'gadmin', true, now())`);
+  });
+  await q(`SET search_path = public`);
+  await q(`INSERT INTO yosched_dir.schedules (id, "companyId", slug, name, "schemaName", status, "updatedAt") VALUES ($1, $2, 'b', 'B', 's_b', 'ready', now())`, [SB, CO]);
+  await q(`INSERT INTO s_b.groups (id, name, permissions, "updatedAt") VALUES ('gb', 'Staff', ARRAY['schedule:view'], now())`);
+}, 180_000);
+afterAll(async () => {
+  const { closeDirPrisma } = await import("@/lib/directory/client");
+  await closeDirPrisma();
+  await db?.stop();
+}, 60_000);
+
+describe("card #683: the logins backup carries the names and addresses (format 5)", () => {
+  it("every active company, ready schedule and address they ever had", async () => {
+    await renameSb("b2", "B two");
+    const p = await file();
+    expect(p.format).toBe(5);
+    expect(p.directory).toEqual({
+      companies: [{ id: CO, slug: "main", name: "Main" }],
+      schedules: [{ id: SB, companyId: CO, slug: "b2", name: "B two", schemaName: "s_b" }, { id: MAIN, companyId: CO, slug: "main", name: "Main", schemaName: "public" }],
+      companyAddresses: [{ slug: "main", companyId: CO, live: true }],
+      scheduleAddresses: [
+        { companyId: CO, slug: "b", scheduleId: SB, live: false },
+        { companyId: CO, slug: "b2", scheduleId: SB, live: true },
+        { companyId: CO, slug: "main", scheduleId: MAIN, live: true },
+      ],
+    });
+    await renameSb("b", "B");
+  });
+
+  it("the validator refuses a damaged or inconsistent part, and format 4 with it", async () => {
+    const good = await file();
+    const migrations = await dirMigrations(asDb());
+    expect(() => validateDirectoryPayload(structuredClone(good), migrations)).not.toThrow();
+    const bad: ((p: DirectoryPayload) => void)[] = [
+      (p) => { delete p.directory; },
+      (p) => { p.format = 4; },
+      (p) => { (p.directory as unknown as Record<string, unknown>).extra = []; },
+      (p) => { p.directory!.companies[0].name = " "; },
+      (p) => { p.directory!.companies.push({ ...p.directory!.companies[0] }); },
+      (p) => { p.directory!.schedules[0].slug = "Bad Slug"; },
+      (p) => { (p.directory!.schedules[0] as Record<string, unknown>).extra = 1; },
+      (p) => { p.directory!.schedules.find((s) => s.id === SB)!.schemaName = "public"; },
+      (p) => { p.directory!.schedules.find((s) => s.id === MAIN)!.schemaName = "s_main"; },
+      (p) => { p.directory!.schedules.find((s) => s.id === SB)!.schemaName = "pg_catalog"; },
+      (p) => { p.directory!.schedules.find((s) => s.id === SB)!.companyId = "cnone"; },
+      (p) => { p.directory!.companyAddresses.push({ slug: "other", companyId: CO, live: true }); }, // two current
+      (p) => { p.directory!.companyAddresses[0].live = false; }, // none current
+      (p) => { p.directory!.companyAddresses.push({ slug: "x", companyId: "cnone", live: false }); },
+      (p) => { p.directory!.scheduleAddresses.push({ companyId: CO, slug: "b", scheduleId: MAIN, live: false }); }, // repeated key
+      (p) => { p.directory!.scheduleAddresses.push({ companyId: CO, slug: "zz", scheduleId: "snone", live: false }); },
+      (p) => { p.directory!.scheduleAddresses.find((a) => a.scheduleId === SB)!.slug = "not-its-slug"; }, // current ≠ slug
+      (p) => { p.directory!.scheduleAddresses.find((a) => a.scheduleId === SB)!.live = "yes" as unknown as boolean; },
+    ];
+    for (const [i, f] of bad.entries()) {
+      const p = structuredClone(good);
+      f(p);
+      expect(() => validateDirectoryPayload(p, migrations), `case ${i}`).toThrow(BackupFileError);
+    }
+  });
+});
+
+describe("card #683: a restore merges the names and addresses", () => {
+  it("takes back the file's names and addresses; every address either side ever had stays reserved and forwards; the safety copy puts the names back", async () => {
+    await renameSb("front", "Front desk");
+    await renameCo("acme", "Acme");
+    const p = await file();
+    await renameSb("night", "Night");
+    await renameCo("acme-west", "Acme West");
+    const before = await names();
+    const { r, safety } = await replace(p);
+    expect(r).toMatchObject({ renamed: 2, keptAddresses: 0, skippedAddresses: 0, skippedEntities: 0 });
+    const after = await names();
+    expect(after.companies).toEqual([{ id: CO, slug: "acme", name: "Acme" }]);
+    expect(after.schedules.find((s) => s.id === SB)).toEqual({ id: SB, slug: "front", name: "Front desk" });
+    expect(after.coAddr).toEqual([
+      { slug: "acme", companyId: CO, live: true }, { slug: "acme-west", companyId: CO, live: false }, { slug: "main", companyId: CO, live: false },
+    ]);
+    expect(after.scAddr.filter((a) => a.scheduleId === SB)).toEqual([
+      { companyId: CO, slug: "b", scheduleId: SB, live: false }, { companyId: CO, slug: "b2", scheduleId: SB, live: false },
+      { companyId: CO, slug: "front", scheduleId: SB, live: true }, { companyId: CO, slug: "night", scheduleId: SB, live: false },
+    ]);
+    const { forwardTarget } = await import("@/lib/directory/addresses");
+    expect(await forwardTarget("acme-west", "night", "/staff?m=2026-12")).toBe("/acme/front/staff?m=2026-12");
+    expect(await forwardTarget("main", "b", "/")).toBe("/acme/front");
+    // The safety copy is the exact undo of the names; the addresses stay reserved (none is ever released).
+    const undo = await replace(safety);
+    expect(undo.r).toMatchObject({ renamed: 2 });
+    const back = await names();
+    expect(back.companies).toEqual(before.companies);
+    expect(back.schedules).toEqual(before.schedules);
+    expect(back.coAddr.map((a) => [a.slug, a.live])).toEqual([["acme", false], ["acme-west", true], ["main", false]]);
+    await renameSb("b", "B");
+    await renameCo("main", "Main");
+  });
+
+  it("an address this server gives another schedule stays with it: the file's row is skipped, and its schedule keeps its address", async () => {
+    const p = await file();
+    // The file's schedule B had "old" (retired) and is now at "taken"; here both belong to the first schedule.
+    p.directory!.scheduleAddresses.push({ companyId: CO, slug: "old", scheduleId: SB, live: false });
+    const sbAddr = p.directory!.scheduleAddresses.find((a) => a.scheduleId === SB && a.live)!;
+    sbAddr.live = false;
+    p.directory!.scheduleAddresses.push({ companyId: CO, slug: "taken", scheduleId: SB, live: true });
+    p.directory!.schedules.find((s) => s.id === SB)!.slug = "taken";
+    p.directory!.schedules.find((s) => s.id === SB)!.name = "B renamed";
+    await q(`INSERT INTO yosched_dir.schedule_addresses ("companyId", slug, "scheduleId", live) VALUES ($1, 'old', $2, false), ($1, 'taken', $2, false)`, [CO, MAIN]);
+    const { r } = await replace(p);
+    expect(r).toMatchObject({ renamed: 1, keptAddresses: 1, skippedAddresses: 2, skippedEntities: 0 });
+    const after = await names();
+    expect(after.schedules.find((s) => s.id === SB)).toEqual({ id: SB, slug: "b", name: "B renamed" });
+    expect(after.scAddr.filter((a) => ["old", "taken"].includes(a.slug as string)).map((a) => a.scheduleId)).toEqual([MAIN, MAIN]);
+    await q(`UPDATE yosched_dir.schedules SET name = 'B' WHERE id = $1`, [SB]);
+  });
+
+  it("a company or schedule this server doesn't have is skipped and counted; its addresses aren't added", async () => {
+    const p = await file();
+    p.directory!.companies.push({ id: "cgone00000000000000000000", slug: "gone", name: "Gone" });
+    p.directory!.companyAddresses.push({ slug: "gone", companyId: "cgone00000000000000000000", live: true });
+    p.directory!.schedules.push({ id: "sgone00000000000000000000", companyId: CO, slug: "gone", name: "Gone", schemaName: "s_gone" });
+    p.directory!.scheduleAddresses.push({ companyId: CO, slug: "gone", scheduleId: "sgone00000000000000000000", live: true });
+    const before = await names();
+    const { r } = await replace(p);
+    expect(r).toMatchObject({ renamed: 0, keptAddresses: 0, skippedAddresses: 0, skippedEntities: 2 });
+    expect(await names()).toEqual(before);
+  });
+
+  it("a format-4 file leaves the names and addresses alone", async () => {
+    const p = await file();
+    p.format = 4;
+    delete p.directory;
+    await renameSb("later", "Later");
+    const before = await names();
+    const { r } = await replace(p);
+    expect(r).toMatchObject({ renamed: 0, keptAddresses: 0, skippedAddresses: 0, skippedEntities: 0 });
+    expect(await names()).toEqual(before);
+    await renameSb("b", "B");
+  });
+
+  it("a directory that would end without one current address per schedule: refused (409), nothing changed", async () => {
+    const p = await file();
+    p.directory!.schedules.find((s) => s.id === SB)!.name = "Would change";
+    // A damaged directory here, outside what the backup reads: a schedule still being made with no
+    // current address (written around the triggers; only a test can do this).
+    await q(`SET session_replication_role = replica; INSERT INTO yosched_dir.schedules (id, "companyId", slug, name, "schemaName", status, "updatedAt")
+      VALUES ('snoaddr000000000000000000', '${CO}', 'noaddr', 'No address', 's_noaddr', 'provisioning', now()); SET session_replication_role = origin`);
+    const logins = (await q(`SELECT id, "sessionVersion" FROM yosched_dir.logins ORDER BY id`)).rows;
+    const before = await names();
+    try {
+      await expect(replace(p)).rejects.toThrow(new BackupConflictError(ADDRESS_INVARIANT));
+      expect(await names()).toEqual(before);
+      expect((await q(`SELECT id, "sessionVersion" FROM yosched_dir.logins ORDER BY id`)).rows).toEqual(logins);
+    } finally {
+      await q(`DELETE FROM yosched_dir.schedules WHERE id = 'snoaddr000000000000000000'`);
+    }
+  });
+});

@@ -19,8 +19,9 @@ import { Client } from "pg";
 import { startTestPg, type TestPg } from "./pg-harness";
 import { readCatalog, type Db } from "@/lib/backup/engine";
 import { topoOrder } from "@/lib/backup/tables";
-import { dirWritePlan, DIR_TOUCHED_TABLES } from "@/lib/directory/dir-write";
+import { dirWritePlan, DIR_TOUCHED_TABLES, SCHEDULES_SHARE_LOCK_SQL } from "@/lib/directory/dir-write";
 import { lockForDirectoryReplace } from "@/lib/backup/directory-restore";
+import { CAN_MANAGE_COMPANY_SQL } from "@/lib/directory/company-admin";
 
 type Variant = "r3" | "r4" | "r5";
 type Step = { label: string; sql: string; params?: unknown[] };
@@ -128,12 +129,27 @@ function accessChange(action: "grant" | "revoke"): Actor {
   steps.push(s("INSERT access_log", `INSERT INTO yosched_dir."access_log" ("id","actorLoginId","scheduleId","targetLoginId","action") VALUES (md5(random()::text),'lD','${sb.id}','${action === "grant" ? "lD" : "lA"}','${action}')`));
   return { name: `access ${action} (s_b, company admin)`, scheduleWriter: true, steps };
 }
+/** Card #683: renameSchedule, in the statements it runs on its own client (src/lib/directory/rename.ts):
+ *  the schedules table, the row, the schedule addresses, the actor's login with the session recheck,
+ *  the company check, then the update (its trigger writes schedule_addresses). */
+function renameScheduleActor(): Actor {
+  const sb = SCHEDULES[0];
+  return { name: "renameSchedule (s_b)", steps: [
+    s("ROW EXCLUSIVE yosched_dir.schedules", `LOCK TABLE yosched_dir."schedules" IN ROW EXCLUSIVE MODE`),
+    s("schedule row FOR UPDATE", `SELECT "companyId", "status", "slug", "name" FROM yosched_dir."schedules" WHERE "id" = '${sb.id}' FOR UPDATE`),
+    s("ROW EXCLUSIVE schedule_addresses", `LOCK TABLE yosched_dir."schedule_addresses" IN ROW EXCLUSIVE MODE`),
+    s("actor login FOR KEY SHARE", `SELECT "sessionVersion" FROM yosched_dir."logins" WHERE "id" = 'lC' FOR KEY SHARE`),
+    s("epoch", `SELECT "epoch" FROM yosched_dir."auth_state" WHERE "id" = 'default'`),
+    s("may manage the company FOR KEY SHARE", `${CAN_MANAGE_COMPANY_SQL.replace("$1", "'lC'").replace("$2", `'${COMPANY}'`)} FOR KEY SHARE OF l`),
+    s("UPDATE schedule slug (trigger → schedule_addresses)", `UPDATE yosched_dir."schedules" SET "slug" = CASE WHEN "slug" LIKE '%-x' THEN left("slug", -2) ELSE "slug" || '-x' END, "updatedAt" = now() WHERE "id" = '${sb.id}'`),
+  ] };
+}
 const lockTouched = (mode: string): Step[] =>
   SCHEDULES.flatMap((sc) => topo[sc.schema].filter((t) => DIR_TOUCHED.has(t)).map((t) => s(`${mode} ${sc.schema}.${t}`, `LOCK TABLE "${sc.schema}"."${t}" IN ${mode} MODE`)));
 const lockLogins = (ids: string[]): Step => s(`logins ${ids.join(",")} FOR UPDATE`, `SELECT 1 FROM yosched_dir."logins" WHERE "id" = ANY(ARRAY[${[...ids].sort().map((i) => `'${i}'`).join(",")}]) ORDER BY "id" FOR UPDATE`);
 
 /** A directory writer (dirWrite) in the given lock order. */
-function dirWriter(v: Variant, name: string, o: { guarded?: boolean; logins: string[]; prefs?: boolean; write: Step[] }): Actor {
+function dirWriter(v: Variant, name: string, o: { guarded?: boolean; logins: string[]; prefs?: boolean; companies?: string[]; write: Step[] }): Actor {
   const steps: Step[] = [];
   if (v === "r3") {
     if (o.guarded) steps.push(s("advisory", ADVISORY));
@@ -141,8 +157,10 @@ function dirWriter(v: Variant, name: string, o: { guarded?: boolean; logins: str
   } else if (v === "r4") {
     steps.push(...lockTouched("ROW EXCLUSIVE"), lockLogins(o.logins), s("advisory", ADVISORY));
   } else {
-    // r5: the statements the REAL dirWrite runs (src/lib/directory/dir-write.ts), not a copy.
-    steps.push(...dirWritePlan({ logins: o.logins, prefs: o.prefs, guarded: o.guarded },
+    // r5: the statements the REAL dirWrite runs (src/lib/directory/dir-write.ts), not a copy: first the
+    // SHARE lock on the directory's schedules table (planSchedules, S3b), then the plan.
+    steps.push(s("SHARE yosched_dir.schedules", SCHEDULES_SHARE_LOCK_SQL));
+    steps.push(...dirWritePlan({ logins: o.logins, prefs: o.prefs, guarded: o.guarded, companies: o.companies },
       SCHEDULES.map((sc) => ({ id: sc.id, schemaName: sc.schema, tables: [...DIR_TOUCHED_TABLES] }))));
   }
   steps.push(...o.write);
@@ -223,6 +241,16 @@ function actors(v: Variant): Actor[] {
         s("INSERT role", `INSERT INTO yosched_dir."company_admins" ("companyId","loginId","createdBy") VALUES ('${COMPANY}','lC','lC') ON CONFLICT DO NOTHING`)] }),
     dirWriter(v, "removeCompanyAdmin", { logins: ["lC", "lD"],
       write: [s("DELETE role", `DELETE FROM yosched_dir."company_admins" WHERE "companyId" = '${COMPANY}' AND "loginId" = 'lD'`)] }),
+    // Card #683: renaming (src/lib/directory/rename.ts) and making a company; the address triggers
+    // write company_addresses / schedule_addresses inside the UPDATE or INSERT.
+    ...(v !== "r5" ? [] : [
+      dirWriter(v, "renameCompany", { logins: ["lC"], companies: [COMPANY],
+        write: [s("company read", `SELECT "status", "name", "slug" FROM yosched_dir."companies" WHERE "id" = '${COMPANY}'`),
+          s("UPDATE company slug (trigger → company_addresses)", `UPDATE yosched_dir."companies" SET "slug" = CASE WHEN "slug" LIKE '%-x' THEN left("slug", -2) ELSE "slug" || '-x' END, "updatedAt" = now() WHERE "id" = '${COMPANY}'`)] }),
+      dirWriter(v, "createCompany", { logins: ["lC"], companies: [],
+        write: [s("INSERT company (trigger → company_addresses)", `INSERT INTO yosched_dir."companies" ("id","slug","name","status","updatedAt") VALUES (md5(random()::text), 'c' || md5(random()::text), 'New', 'active', now())`)] }),
+      renameScheduleActor(),
+    ]),
   ];
 }
 

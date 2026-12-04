@@ -35,6 +35,9 @@ export type DirWriteOptions = {
   prefs?: boolean;
   /** The write can remove a server administrator: take the server-admins lock last. */
   guarded?: boolean;
+  /** Card #683: the write makes or renames a company (these ids; [] to make one). Its locks come
+   *  before the logins: companies (ROW EXCLUSIVE), these rows FOR UPDATE, company_addresses. */
+  companies?: string[];
 };
 
 export type PlanStep = { label: string; sql: string; params: unknown[] };
@@ -60,6 +63,12 @@ export function dirWritePlan(o: DirWriteOptions, schedules: PlanSchedule[]): Pla
   }
   if (o.prefs && sorted.some((s) => s.schemaName === "public" && s.tables.includes("scheduling_preferences"))) {
     steps.push({ label: "public.scheduling_preferences row FOR UPDATE", sql: `SELECT 1 FROM public."scheduling_preferences" ORDER BY "id" FOR UPDATE`, params: [] });
+  }
+  if (o.companies) {
+    steps.push({ label: "ROW EXCLUSIVE companies", sql: `LOCK TABLE yosched_dir."companies" IN ROW EXCLUSIVE MODE`, params: [] });
+    const cs = [...new Set(o.companies)].sort();
+    if (cs.length) steps.push({ label: "companies rows FOR UPDATE", sql: `SELECT 1 FROM yosched_dir."companies" WHERE "id" = ANY($1::text[]) ORDER BY "id" FOR UPDATE`, params: [cs] });
+    steps.push({ label: "ROW EXCLUSIVE company_addresses", sql: `LOCK TABLE yosched_dir."company_addresses" IN ROW EXCLUSIVE MODE`, params: [] });
   }
   if (ids.length) {
     steps.push({ label: "logins FOR UPDATE", sql: `SELECT "id", "sessionVersion", "isServerAdmin" FROM yosched_dir."logins" WHERE "id" = ANY($1::text[]) ORDER BY "id" FOR UPDATE`, params: [ids] });

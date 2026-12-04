@@ -7,9 +7,11 @@ import path from "node:path";
 // any schedule finishes first), writes the safety copy in the logins folder, and prunes old
 // safety copies there, never the one just made.
 const st = vi.hoisted(() => ({ held: [] as string[], replaced: 0, kind: "directory" }));
+// Card #683: the schedule list is forgotten after the restore.
+const forgets = vi.hoisted(() => ({ n: 0 }));
 vi.mock("@/lib/directory/schedules", () => {
   const ready = async () => [{ id: "sb", schemaName: "s_b", status: "ready" }, { id: "sa", schemaName: "public", status: "ready" }];
-  return { readySchedules: ready, freshReadySchedules: ready };
+  return { readySchedules: ready, freshReadySchedules: ready, forgetScheduleList: () => { forgets.n++; } };
 });
 vi.mock("@/lib/backup/format", async (orig) => ({ ...(await orig<object>()), decodeBackup: async () => ({ kind: st.kind }), encodeBackup: async () => Buffer.from("safety") }));
 vi.mock("@/lib/directory/client", () => ({
@@ -59,6 +61,7 @@ describe("restoreDirectory", () => {
     const r = await restore;
     expect(st.replaced).toBe(1);
     expect(st.held).toEqual(["sa", "sb"]);
+    expect(forgets.n).toBeGreaterThan(0);
     const files = readdirSync(path.join(root, "directory"));
     expect(files).toEqual([r.safetyFile]); // keep 1: the old copy and the half-written one are gone
     expect(r.safetyFile).toMatch(/^pre-restore-.*\.yosched-backup$/);

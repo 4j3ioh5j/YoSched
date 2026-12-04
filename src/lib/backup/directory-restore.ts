@@ -14,10 +14,12 @@ import type { Db, SecretCodec } from "./engine";
 import { BackupConflictError } from "./format";
 import { buildDirectoryPayload, dirMigrations, readyScheduleSchemas, restoreServerSecurity, restoreCompanyAdmins, validateDirectoryPayload, type DirectoryPayload } from "./directory";
 import { MIRROR_OFF, MIRROR_ON, rebuildCredentialMirror } from "./logins-restore";
+import { lockAddresses, lockDirectoryMeta, restoreDirectoryMeta, type MetaRestoreResult } from "./directory-meta";
 import { ROTATE_DIR_EPOCH_SQL, isServerAdminGuardViolation, newEpochValue } from "../directory/logins";
 
 /** skippedCompanyAdmins (card #612 S4): roles in a format-4 file for companies this server doesn't have. */
-export type DirectoryRestoreResult = { logins: number; linksSet: number; unlinked: number; skippedLinks: number; skippedCompanyAdmins: number; safetyFile: string };
+/** Card #683: plus the names and addresses a format-5 file changed or couldn't apply (MetaRestoreResult). */
+export type DirectoryRestoreResult = { logins: number; linksSet: number; unlinked: number; skippedLinks: number; skippedCompanyAdmins: number; safetyFile: string } & MetaRestoreResult;
 
 export const NO_USABLE_ADMIN = "Restoring this logins backup would leave no server administrator who can sign in. Nothing was changed.";
 export const CALLER_LOCKED_OUT = "After this restore you could not manage sign-ins yourself, so it wasn't done. Nothing was changed.";
@@ -27,6 +29,7 @@ export const CALLER_LOCKED_OUT = "After this restore you could not manage sign-i
  *  mode: it stops row locks (FOR UPDATE) before any is taken, while plain reads still run. Then
  *  the logins table, ACCESS EXCLUSIVE. The server-admins lock comes last, from the final assert. */
 export async function lockForDirectoryReplace(db: Db, schedules: { id: string; schemaName: string }[]): Promise<void> {
+  await lockDirectoryMeta(db); // card #683: the directory's schedules and companies come first
   for (const s of [...schedules].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
     const schema = assertSchemaName(s.schemaName);
     const present = new Set((await db.query<{ t: string }>(
@@ -35,6 +38,7 @@ export async function lockForDirectoryReplace(db: Db, schedules: { id: string; s
       if (present.has(t)) await db.exec(`LOCK TABLE "${schema}"."${t}" IN EXCLUSIVE MODE`);
     }
   }
+  await lockAddresses(db); // card #683
   await db.exec(`LOCK TABLE yosched_dir."logins" IN ACCESS EXCLUSIVE MODE`);
 }
 
@@ -104,6 +108,8 @@ export async function replaceDirectory(db: Db, payload: DirectoryPayload, secret
   await restoreServerSecurity(db, payload);
   // Card #612 S4: a format-4 file also sets the company administrators.
   const { skipped: skippedCompanyAdmins } = await restoreCompanyAdmins(db, payload);
+  // Card #683: a format-5 file also merges the companies' and schedules' names and addresses.
+  const meta = await restoreDirectoryMeta(db, payload);
   // Every session and trusted device on the server ends, the caller's included.
   await db.exec(ROTATE_DIR_EPOCH_SQL, newEpochValue());
 
@@ -120,5 +126,5 @@ export async function replaceDirectory(db: Db, payload: DirectoryPayload, secret
     opts.callerLoginId);
   if (!ok) throw new BackupConflictError(CALLER_LOCKED_OUT);
 
-  return { logins: rows.length, linksSet, unlinked, skippedLinks, skippedCompanyAdmins, safetyFile };
+  return { logins: rows.length, linksSet, unlinked, skippedLinks, skippedCompanyAdmins, safetyFile, ...meta };
 }
