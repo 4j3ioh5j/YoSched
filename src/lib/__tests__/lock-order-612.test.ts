@@ -51,6 +51,8 @@ const LOGINS = [
   { id: "lC", email: "user-2@example.com", admin: true },
   { id: "lD", email: "user-3@example.com", admin: false },
 ];
+/** The company that owns both schedules (the directory migration's main company). */
+const COMPANY = "cmain0000000000000000000";
 const ROWS: Record<string, { id: string; login: string; group: string }[]> = {
   public: [{ id: "puA", login: "lA", group: "pGa" }, { id: "puC", login: "lC", group: "pGc" }, { id: "puD", login: "lD", group: "pGb" }],
   s_b: [{ id: "buA", login: "lA", group: "bGa" }, { id: "buC", login: "lC", group: "bGc" }],
@@ -74,6 +76,10 @@ function resetSql(): string {
   out.push(`DELETE FROM yosched_dir."logins"`);
   for (const l of LOGINS) out.push(`INSERT INTO yosched_dir."logins" ("id","email","name","passwordHash","isServerAdmin") VALUES ('${l.id}','${l.email}','${l.id}','h1',${l.admin})`);
   out.push(`DELETE FROM yosched_dir."server_settings"`, `INSERT INTO yosched_dir."server_settings" ("id") VALUES ('default')`);
+  // Card #671: lD (not a server administrator) and lA administer the company that owns s_b, so the
+  // access actors run as a company administrator and deleteLogin's role cleanup has a row to remove.
+  out.push(`DELETE FROM yosched_dir."company_admins"`, `DELETE FROM yosched_dir."access_log"`,
+    `INSERT INTO yosched_dir."company_admins" ("companyId","loginId") VALUES ('${COMPANY}','lD'), ('${COMPANY}','lA')`);
   out.push(`SET session_replication_role = origin`);
   return out.join(";\n");
 }
@@ -92,6 +98,36 @@ const usersCheck = (v: Variant, schema: string): Step[] => v !== "r5" ? [] : [
   s(`SHARE ROW EXCLUSIVE ${schema}.users (card #670)`, `LOCK TABLE "${schema}"."users" IN SHARE ROW EXCLUSIVE MODE`),
   s(`admin check read ${schema}`, `SELECT u."id", u."isActive", g."permissions" FROM "${schema}"."users" u JOIN "${schema}"."groups" g ON g."id" = u."groupId"`),
 ];
+/** Card #671: a manage-access change on s_b by the company administrator lD, in the statements
+ *  changeAccess runs (src/lib/directory/access.ts): the users lock, the actor's login FOR SHARE, the
+ *  epoch, the company role FOR SHARE, then the write and its access_log row. */
+function accessChange(action: "grant" | "revoke"): Actor {
+  const sb = SCHEDULES[0];
+  const steps: Step[] = [
+    s(`SHARE ROW EXCLUSIVE ${sb.schema}.users`, `LOCK TABLE "${sb.schema}"."users" IN SHARE ROW EXCLUSIVE MODE`),
+    s("actor login FOR SHARE", `SELECT "sessionVersion", "isServerAdmin" FROM yosched_dir."logins" WHERE "id" = 'lD' FOR SHARE`),
+    s("epoch", `SELECT "epoch" FROM yosched_dir."auth_state" WHERE "id" = 'default'`),
+    s("company role FOR SHARE", `SELECT 1 FROM yosched_dir."company_admins" ca JOIN yosched_dir."companies" c ON c."id" = ca."companyId"
+      JOIN yosched_dir."schedules" sc ON sc."companyId" = c."id" WHERE sc."id" = '${sb.id}' AND ca."loginId" = 'lD' AND c."status" = 'active' FOR SHARE OF ca`),
+  ];
+  if (action === "revoke") {
+    steps.push(
+      s("target row", `SELECT "id", "isActive", "groupId" FROM "${sb.schema}"."users" WHERE "loginId" = 'lA' LIMIT 1`),
+      s(`admin check read ${sb.schema}`, `SELECT u."id", u."isActive", g."permissions" FROM "${sb.schema}"."users" u JOIN "${sb.schema}"."groups" g ON g."id" = u."groupId"`),
+      s("UPDATE users row inactive (deferred row check)", `UPDATE "${sb.schema}"."users" SET "isActive" = false, "updatedAt" = now() WHERE "id" = 'buA'`));
+  } else {
+    steps.push(
+      s("target row", `SELECT "id", "isActive", "groupId" FROM "${sb.schema}"."users" WHERE "loginId" = 'lD' LIMIT 1`),
+      s("target login FOR KEY SHARE", `SELECT "id", "name" FROM yosched_dir."logins" WHERE "id" = 'lD' FOR KEY SHARE`),
+      s("group read", `SELECT "id", "name" FROM "${sb.schema}"."groups" WHERE "id" = 'bGb'`),
+      // changeAccess inserts when the target row read found nothing and updates it otherwise; both
+      // branches in one statement, so a second grant that waited on the users lock takes the update.
+      s("INSERT or UPDATE users row (deferred row check)", `WITH upd AS (UPDATE "${sb.schema}"."users" SET "isActive" = true, "updatedAt" = now() WHERE "loginId" = 'lD' RETURNING 1)
+        INSERT INTO "${sb.schema}"."users" ("id","name","groupId","loginId","isActive","updatedAt") SELECT 'buD','buD','bGb','lD',true,now() WHERE NOT EXISTS (SELECT 1 FROM upd)`));
+  }
+  steps.push(s("INSERT access_log", `INSERT INTO yosched_dir."access_log" ("id","actorLoginId","scheduleId","targetLoginId","action") VALUES (md5(random()::text),'lD','${sb.id}','${action === "grant" ? "lD" : "lA"}','${action}')`));
+  return { name: `access ${action} (s_b, company admin)`, scheduleWriter: true, steps };
+}
 const lockTouched = (mode: string): Step[] =>
   SCHEDULES.flatMap((sc) => topo[sc.schema].filter((t) => DIR_TOUCHED.has(t)).map((t) => s(`${mode} ${sc.schema}.${t}`, `LOCK TABLE "${sc.schema}"."${t}" IN ${mode} MODE`)));
 const lockLogins = (ids: string[]): Step => s(`logins ${ids.join(",")} FOR UPDATE`, `SELECT 1 FROM yosched_dir."logins" WHERE "id" = ANY(ARRAY[${[...ids].sort().map((i) => `'${i}'`).join(",")}]) ORDER BY "id" FOR UPDATE`);
@@ -161,7 +197,8 @@ function actors(v: Variant): Actor[] {
         s("UPDATE login (deferred revoke check)", `UPDATE yosched_dir."logins" SET "isServerAdmin" = false WHERE "id" = 'lA'`)] }),
     dirWriter(v, "deleteLogin", { guarded: true, logins: ["lA", "lC"],
       write: [s("count others", `SELECT count(*) FROM yosched_dir."logins" WHERE "isServerAdmin" AND "id" <> 'lA'`),
-        s("DELETE login (mirror → users; deferred delete check)", `DELETE FROM yosched_dir."logins" WHERE "id" = 'lA'`)] }),
+        s("DELETE company roles of lA", `DELETE FROM yosched_dir."company_admins" WHERE "loginId" = 'lA'`),
+        s("DELETE login (mirror → users; deferred delete check; deferred role cleanup)", `DELETE FROM yosched_dir."logins" WHERE "id" = 'lA'`)] }),
     // enrollOwnTotp, disableOwnTotp, adminSetPassword, adminResetTotp and clearFailedAttempts have
     // setOwnPassword's shape (one login's mirrored columns); these two have their own.
     dirWriter(v, "setServerAdmin(true)", { logins: ["lC", "lD"],
@@ -178,6 +215,14 @@ function actors(v: Variant): Actor[] {
       s("scheduling_preferences FOR UPDATE", `SELECT 1 FROM public."scheduling_preferences" ORDER BY "id" LIMIT 1 FOR UPDATE`),
       s("UPDATE timeZone", `UPDATE public."scheduling_preferences" SET "timeZone" = 'UTC'`)] },
     { name: "old build: security columns (public)", scheduleWriter: true, steps: [s("UPDATE scheduling_preferences (mirror → server_settings)", `UPDATE public."scheduling_preferences" SET "requireTotp" = NOT "requireTotp"`)] },
+    // Card #671: the manage-access page and the company-administrator role (src/lib/directory/company-admin.ts).
+    accessChange("grant"),
+    accessChange("revoke"),
+    dirWriter(v, "addCompanyAdmin", { logins: ["lC", "lD"],
+      write: [s("company read", `SELECT "status" FROM yosched_dir."companies" WHERE "id" = '${COMPANY}'`),
+        s("INSERT role", `INSERT INTO yosched_dir."company_admins" ("companyId","loginId","createdBy") VALUES ('${COMPANY}','lC','lC') ON CONFLICT DO NOTHING`)] }),
+    dirWriter(v, "removeCompanyAdmin", { logins: ["lC", "lD"],
+      write: [s("DELETE role", `DELETE FROM yosched_dir."company_admins" WHERE "companyId" = '${COMPANY}' AND "loginId" = 'lD'`)] }),
   ];
 }
 
@@ -306,6 +351,37 @@ describe("card #612 S3a: lock order, every pair at every pause point", () => {
     console.log(`r4 (users edit × recordFailedAttempt):\n${findings.map(describeFinding).join("\n")}`);
     expect(findings.some((f) => f.code === "40P01" && pairIs(f, "users edit: a server admin's group", "recordFailedAttempt"))).toBe(true);
   }, 120_000);
+
+  // What makes the removal wait is the grant's users table lock: the removal's dirWrite takes users ROW
+  // EXCLUSIVE before anything else. (The role row FOR SHARE is not enough alone: a removal that got past
+  // the users lock would hold the target login FOR UPDATE and the grant's FOR KEY SHARE on it would deadlock.)
+  it("card #671: a grant holding its company-role lock, then a role removal: the removal waits on the users lock, then both commit", async () => {
+    const list = actors("r5");
+    const grant = list.find((a) => a.name.startsWith("access grant"))!;
+    const removal = list.find((a) => a.name === "removeCompanyAdmin")!;
+    const held = grant.steps.findIndex((x) => x.label === "company role FOR SHARE") + 1;
+    expect(held).toBeGreaterThan(0);
+    await pg.admin.query(resetSql());
+    const [ca, cb] = conns;
+    expect(await runTx(ca, grant.steps, 0, held, true, false)).toBeNull();
+    let bDone = false;
+    const bRun = runTx(cb, removal.steps, 0, removal.steps.length, true, true).then((r) => { bDone = true; return r; });
+    let waited = false;
+    for (let t = 0; t < 400 && !bDone && !waited; t++) {
+      const { rows } = await pg.admin.query(`SELECT wait_event_type FROM pg_stat_activity WHERE pid = $1`, [bPid]);
+      waited = rows[0]?.wait_event_type === "Lock";
+      if (!waited) await sleep(2);
+    }
+    expect(waited).toBe(true); // the removal can't take the role away under a grant that is using it
+    expect(bDone).toBe(false);
+    const { rows: waits } = await pg.admin.query(`SELECT l."locktype", l."relation"::regclass::text AS rel FROM pg_locks l WHERE l."pid" = $1 AND NOT l."granted"`, [bPid]);
+    expect(waits).toEqual([{ locktype: "relation", rel: "s_b.users" }]);
+    expect(await runTx(ca, grant.steps, held, grant.steps.length, false, true)).toBeNull();
+    expect(await bRun).toBeNull();
+    // The grant was made while lD still held the role; the removal then went through.
+    expect((await pg.admin.query(`SELECT "isActive" FROM s_b."users" WHERE "id" = 'buD'`)).rows).toEqual([{ isActive: true }]);
+    expect((await pg.admin.query(`SELECT 1 FROM yosched_dir."company_admins" WHERE "loginId" = 'lD'`)).rowCount).toBe(0);
+  }, 60_000);
 
   it("r5's order: no deadlock, timeout or error for any ordered pair at any pause point", async () => {
     const started = Date.now();
