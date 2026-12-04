@@ -35,8 +35,9 @@ export type DirWriteOptions = {
   prefs?: boolean;
   /** The write can remove a server administrator: take the server-admins lock last. */
   guarded?: boolean;
-  /** Card #683: the write makes or renames a company (these ids; [] to make one). Its locks come
-   *  before the logins: companies (ROW EXCLUSIVE), these rows FOR UPDATE, company_addresses. */
+  /** Card #683: the write makes or renames a company (these ids; [] to make one), or (card #690) adds a
+   *  company administrator (its foreign-key check holds the company row). Its locks come before the
+   *  logins: companies (ROW EXCLUSIVE), these rows FOR UPDATE, company_addresses. */
   companies?: string[];
 };
 

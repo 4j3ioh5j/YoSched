@@ -9,7 +9,7 @@ import type { Db, SecretCodec } from "./engine";
 import { BackupFileError } from "./format";
 import { COMPANY_PACKAGE_REFUSAL, SCHEDULE_PACKAGE_REFUSAL } from "./tables";
 import { SCHEMA_NAME_RE } from "../directory/db-url";
-import { lockAddresses, lockDirectoryMeta, readDirectoryMeta, restoreDirectoryMeta, validateDirectoryMeta, type DirectoryMeta } from "./directory-meta";
+import { lockAddresses, lockDirectoryMeta, readDirectoryMeta, restoreDirectoryMeta, validateDirectoryMeta, type DirectoryMeta, type MetaRestoreResult } from "./directory-meta";
 export type { DirectoryMeta } from "./directory-meta";
 
 /** Every column of yosched_dir.logins (prisma/dir/schema.prisma, model Login). */
@@ -250,7 +250,7 @@ function validateLinks(p: DirectoryPayload, loginIds: Set<string>): void {
 
 /** First-run recovery only: an empty directory takes the backup's logins. Runs in the caller's
  *  transaction; the caller has validated the payload. */
-export async function restoreDirectoryFirstRun(db: Db, payload: DirectoryPayload, secrets: SecretCodec): Promise<number> {
+export async function restoreDirectoryFirstRun(db: Db, payload: DirectoryPayload, secrets: SecretCodec): Promise<{ logins: number } & MetaRestoreResult> {
   // Card #683: the global lock order (directory schedules and companies, the addresses, then the logins).
   await lockDirectoryMeta(db);
   await lockAddresses(db);
@@ -260,13 +260,13 @@ export async function restoreDirectoryFirstRun(db: Db, payload: DirectoryPayload
   await restoreServerSecurity(db, payload); // card #612 S3a: format 3 only
   // Card #683: a format-5 file also brings back the names and addresses of the companies and
   // schedules this server has (on a fresh server: the first company and schedule).
-  await restoreDirectoryMeta(db, payload);
+  const meta = await restoreDirectoryMeta(db, payload); // card #690: its counts go to the setup page
   const rows = payload.tables.logins.map((l) => (typeof l.totpSecret === "string" && l.totpSecret ? { ...l, totpSecret: secrets.protect(l.totpSecret) } : l));
-  if (!rows.length) return 0;
+  if (!rows.length) return { logins: 0, ...meta };
   const cols = Object.keys(rows[0]).map((c) => `"${c.replace(/"/g, "")}"`).join(", ");
   for (let i = 0; i < rows.length; i += 500) {
     await db.exec(`INSERT INTO yosched_dir."logins" (${cols}) SELECT ${cols} FROM json_populate_recordset(NULL::yosched_dir."logins", $1::json)`, JSON.stringify(rows.slice(i, i + 500)));
   }
   await restoreCompanyAdmins(db, payload); // card #612 S4: format 4 only
-  return rows.length;
+  return { logins: rows.length, ...meta };
 }

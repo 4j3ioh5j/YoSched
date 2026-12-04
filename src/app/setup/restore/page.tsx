@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { KeyFilePicker, BackupFilePicker } from "@/app/settings/key-file-picker";
+import { firstRunLoginsText } from "@/lib/backup/first-run-text";
 
 // Card #314: first-run restore on an empty install. Needs the one-time setup code that
 // YoSched wrote on the server; the person doing the reinstall passes it on.
@@ -17,7 +18,8 @@ export default function FirstRunRestorePage() {
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
   // Card #612 S2a r1: the logins backup comes first; then the schedule's backup, same setup code.
-  const [logins, setLogins] = useState<number | null>(null);
+  // Card #690: what the logins restore did (its counts, in words), shown until the schedule's backup.
+  const [logins, setLogins] = useState<string | null>(null);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -37,7 +39,7 @@ export default function FirstRunRestorePage() {
       }
       const body = (await res.json().catch(() => null)) as { kind?: string; counts?: Record<string, number> } | null;
       if (body?.kind === "directory") {
-        setLogins(body.counts?.logins ?? 0);
+        setLogins(firstRunLoginsText(body.counts));
         setFile(null); setKeyFile(null); setPass("");
         return;
       }
@@ -60,7 +62,7 @@ export default function FirstRunRestorePage() {
             {logins === null ? (
               <p className="text-slate-400">This YoSched has no data yet. Restore the logins backup first (it holds the sign-in details), then the schedule&apos;s backup. Choose a file, enter its passphrase and the setup code from the server.</p>
             ) : (
-              <p className="text-emerald-400">{logins} logins restored. Now choose the schedule&apos;s backup file. The setup code stays the same.</p>
+              <p className="text-emerald-400">{logins}</p>
             )}
             <div className="space-y-1 text-slate-400">Backup file:
               <BackupFilePicker file={file} onChange={setFile} disabled={busy} />

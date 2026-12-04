@@ -236,7 +236,7 @@ function actors(v: Variant): Actor[] {
     // Card #671: the manage-access page and the company-administrator role (src/lib/directory/company-admin.ts).
     accessChange("grant"),
     accessChange("revoke"),
-    dirWriter(v, "addCompanyAdmin", { logins: ["lC", "lD"],
+    dirWriter(v, "addCompanyAdmin", { logins: ["lC", "lD"], companies: [COMPANY],
       write: [s("company read", `SELECT "status" FROM yosched_dir."companies" WHERE "id" = '${COMPANY}'`),
         s("INSERT role", `INSERT INTO yosched_dir."company_admins" ("companyId","loginId","createdBy") VALUES ('${COMPANY}','lC','lC') ON CONFLICT DO NOTHING`)] }),
     dirWriter(v, "removeCompanyAdmin", { logins: ["lC", "lD"],

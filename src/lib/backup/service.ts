@@ -212,7 +212,7 @@ export async function restoreFirstRun(bytes: Buffer, passphrase: string, keyFile
   const { dirPrisma } = await import("@/lib/directory/client");
   const { validateDirectoryPayload, restoreDirectoryFirstRun, dirMigrations } = await import("./directory");
   const { forgetScheduleList } = await import("@/lib/directory/schedules");
-  const logins = await withRestoreFence(async () => {
+  const counts = await withRestoreFence(async () => {
     try {
       return await dirPrisma().$transaction(async (tx) => {
         const db: Db = {
@@ -224,7 +224,7 @@ export async function restoreFirstRun(bytes: Buffer, passphrase: string, keyFile
       }, { timeout: 60_000, maxWait: 15_000 });
     } finally { forgetScheduleList(); } // card #683: before the fence opens
   });
-  return { kind: "directory", counts: { logins } };
+  return { kind: "directory", counts };
 }
 
 /** Card #612 S2c: a signed-in server administrator replaces every login, and the links of the

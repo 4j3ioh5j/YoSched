@@ -101,7 +101,9 @@ export async function addCompanyAdmin(actor: ActorClaims, companyId: string, ema
   // The same lookup sign-in uses: the email exactly as stored (only the edges trimmed), never lowercased (S4 r1).
   const target = await dirPrisma().login.findUnique({ where: { email: email.trim() }, select: { id: true } });
   if (!target) throw new UnknownLoginError();
-  return dirWrite({ actor, requireServerAdmin: true, logins: [target.id] }, async (tx, ctx) => {
+  // Card #690: the company row is locked before the logins (companies: [id]), as renameCompany does. The
+  // role insert's foreign-key check holds that row too; taken after the logins, it deadlocked with a rename.
+  return dirWrite({ actor, requireServerAdmin: true, logins: [target.id], companies: [companyId] }, async (tx, ctx) => {
     if (!ctx.logins.has(target.id)) throw new UnknownLoginError(); // deleted since the lookup
     const company = await tx.company.findUnique({ where: { id: companyId }, select: { status: true } });
     if (!company || company.status !== "active") throw new CompanyInputError("Choose a company.");

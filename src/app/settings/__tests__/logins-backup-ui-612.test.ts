@@ -23,6 +23,8 @@ describe("the logins backup in the UI", () => {
   it("first-run setup moves on to the schedule's file after the logins file", () => {
     const page = src("app/setup/restore/page.tsx");
     expect(page).toMatch(/body\?\.kind === "directory"/);
-    expect(page).toMatch(/Now choose the schedule&apos;s backup file/);
+    // Card #690: the page shows firstRunLoginsText(counts), which ends with this prompt.
+    expect(page).toMatch(/firstRunLoginsText\(body\.counts\)/);
+    expect(src("lib/backup/first-run-text.ts")).toMatch(/Now choose the schedule's backup file/);
   });
 });
