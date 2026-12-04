@@ -29,6 +29,15 @@ export class AccessError extends Error {
   constructor(message: string, readonly status: number) { super(message); this.name = "AccessError"; }
 }
 
+/** Card #612 S5a: may this existing login be given access to a schedule by someone who manages its company?
+ *  Manage access and Import (schedule-package.ts) both ask this one rule, so a condition added here holds on
+ *  both paths. Today every existing login may: sign-in details are a server administrator's alone (owner
+ *  decision #87), so access gives no power over the login itself. */
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+export function loginMayBeGranted(login: { id: string }): boolean {
+  return true;
+}
+
 export type AccessChange = { scheduleId: string; action: "grant" | "revoke"; targetLoginId: string; groupId?: string };
 
 export async function changeAccess(actor: ActorClaims, c: AccessChange): Promise<{ userId: string; groupName: string | null }> {
@@ -64,6 +73,7 @@ export async function changeAccess(actor: ActorClaims, c: AccessChange): Promise
         const target = (await tx.$queryRawUnsafe<{ id: string; name: string }[]>(
           `SELECT "id", "name" FROM yosched_dir."logins" WHERE "id" = $1 FOR KEY SHARE`, c.targetLoginId))[0];
         if (!target) throw new AccessError("That login no longer exists.", 409);
+        if (!loginMayBeGranted(target)) throw new AccessError("That login can't be given access to this schedule.", 403);
         const group = c.groupId ? await tx.group.findUnique({ where: { id: c.groupId }, select: { id: true, name: true } }) : null;
         if (!group) throw new AccessError("Choose a group.", 400);
         let userId: string;

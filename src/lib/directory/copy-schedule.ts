@@ -23,19 +23,25 @@ export class CopySourceVersionError extends Error {
 
 const secrets: SecretCodec = { reveal: decrypt, protect: encrypt };
 
-export async function copySchedule(o: {
-  sourceScheduleId: string; companyId: string; name: string; slug: string; withAccess: boolean; creator: { loginId: string; name: string };
-}): Promise<{ id: string; schemaName: string }> {
-  const payload: BackupPayload = await runInScheduleId(o.sourceScheduleId, async () => {
-    // A server administrator has no data access of its own: copying reads everything, so it needs
-    // what a backup of the source needs.
-    const me = await prisma.user.findFirst({ where: { loginId: o.creator.loginId, isActive: true }, select: { group: { select: { permissions: true } } } });
+/** Card #612 S3b/S5a: everything in a schedule, read as a backup reads it (its gate held exclusively, one
+ *  consistent snapshot), for Copy and for a schedule package. A server administrator has no data access of
+ *  its own: this reads everything, so the actor needs what a backup of the schedule needs (an active row
+ *  whose group has data:backup). The schedule must be at this build's migrations. */
+export async function readSourceSnapshot(scheduleId: string, loginId: string): Promise<BackupPayload> {
+  return runInScheduleId(scheduleId, async () => {
+    const me = await prisma.user.findFirst({ where: { loginId, isActive: true }, select: { group: { select: { permissions: true } } } });
     if (!me?.group.permissions.includes("data:backup")) throw new CopyNotAllowedError();
     const applied = await prisma.$transaction((tx) => appliedMigrations(asDbOf(tx)));
     const want = SCHEDULE_MIGRATIONS.map((m) => m.name);
     if (applied.length !== want.length || applied.some((n, i) => n !== want[i])) throw new CopySourceVersionError();
     return writeGate.exclusive(() => snapshotPayload());
   });
+}
+
+export async function copySchedule(o: {
+  sourceScheduleId: string; companyId: string; name: string; slug: string; withAccess: boolean; creator: { loginId: string; name: string };
+}): Promise<{ id: string; schemaName: string }> {
+  const payload = await readSourceSnapshot(o.sourceScheduleId, o.creator.loginId);
 
   return provisionSchedule({ companyId: o.companyId, name: o.name, slug: o.slug, creator: o.creator }, {
     keepGroups: true,

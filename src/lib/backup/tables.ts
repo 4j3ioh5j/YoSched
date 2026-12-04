@@ -48,6 +48,8 @@ export function topoOrder(catalog: Catalog): string[] {
 // What YoSched itself guarantees of every database (src/lib/user-admin-safety.ts): an active
 // login whose group can manage users. Asking more would refuse backups of allowed setups.
 const REQUIRED_ADMIN = [ADMIN_PERMISSION];
+/** Card #612 S5a: a schedule package is never restored over a schedule; it becomes a new one. */
+export const SCHEDULE_PACKAGE_REFUSAL = "This is a schedule package, not a backup. Import it as a new schedule on the Companies and access page.";
 const fail = (m: string): never => { throw new BackupFileError(m); };
 const tupleKey = (row: Record<string, unknown>, cols: string[]) => {
   const vals = cols.map((c) => row[c]);
@@ -59,8 +61,9 @@ const tupleKey = (row: Record<string, unknown>, cols: string[]) => {
 export function validatePayload(raw: unknown, catalog: Catalog, appliedMigrations: string[]): Record<string, number> {
   const p = raw as BackupPayload;
   if (p && typeof p === "object" && "kind" in p) {
-    fail((p as { kind?: unknown }).kind === "directory"
-      ? "This is a logins backup, not a schedule backup. Restore it as the logins backup."
+    const kind = (p as { kind?: unknown }).kind;
+    fail(kind === "directory" ? "This is a logins backup, not a schedule backup. Restore it as the logins backup."
+      : kind === "schedule-package" ? SCHEDULE_PACKAGE_REFUSAL // card #612 S5a
       : "The backup file's contents are not in the expected shape");
   }
   if (!p || typeof p !== "object" || (p.format !== 1 && p.format !== 2) || typeof p.tables !== "object" || !p.tables || !Array.isArray(p.migrations) || typeof p.counts !== "object" || !p.counts) {

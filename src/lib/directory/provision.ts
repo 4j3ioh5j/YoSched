@@ -122,6 +122,10 @@ export type ProvisionHooks = {
   beforeFlip?: (client: Client, schema: string) => Promise<void>;
   /** Copy keeps the source's groups as copied; a new, empty schedule gets today's defaults. */
   keepGroups?: boolean;
+  /** Card #612 S5a: runs INSIDE the ready flip's transaction (search_path = the new schema), after links to
+   *  deleted logins were cleared and before status = ready: Import records who it gave access here. A
+   *  failure rolls the whole flip back. */
+  inFlip?: (client: Client, scheduleId: string) => Promise<void>;
 };
 
 /** Make a schedule: its directory row (provisioning), its schema from this build's migrations, then the
@@ -154,7 +158,7 @@ export async function provisionSchedule(
       exec: async (sql: string, ...p: unknown[]) => (await client.query(sql, p)).rowCount ?? 0,
     });
     if (hooks.beforeFlip) await hooks.beforeFlip(client, schema);
-    await readyFlip(client, id, schema, { companyId: o.companyId, creator: o.creator, defaultGroups: !hooks.keepGroups });
+    await readyFlip(client, id, schema, { companyId: o.companyId, creator: o.creator, defaultGroups: !hooks.keepGroups, inFlip: hooks.inFlip });
     return { id, schemaName: schema };
   } catch (e) {
     console.error(`[schedules] making schedule ${id} ("${o.slug}") failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -177,7 +181,7 @@ export async function provisionSchedule(
  *  the SHARE lock every directory write takes first), then the row, then the logins the new schedule's
  *  users name (KEY SHARE: none can be deleted until commit). Links to a login that no longer exists are
  *  cleared. Then the default groups, the creator's access and status = ready. */
-async function readyFlip(client: Client, id: string, schema: string, o: { companyId: string; creator: { loginId: string; name: string }; defaultGroups: boolean }): Promise<void> {
+async function readyFlip(client: Client, id: string, schema: string, o: { companyId: string; creator: { loginId: string; name: string }; defaultGroups: boolean; inFlip?: ProvisionHooks["inFlip"] }): Promise<void> {
   await client.query("BEGIN");
   try {
     await client.query(`LOCK TABLE yosched_dir."schedules" IN ROW EXCLUSIVE MODE`);
@@ -207,6 +211,7 @@ async function readyFlip(client: Client, id: string, schema: string, o: { compan
     }
     const live = (await client.query<{ id: string }>(`SELECT "id" FROM yosched_dir."logins" WHERE "id" IN (SELECT "loginId" FROM "users" WHERE "loginId" IS NOT NULL) ORDER BY "id" FOR KEY SHARE`)).rows.map((r) => r.id);
     await client.query(`UPDATE "users" SET "loginId" = NULL, "isActive" = false, "updatedAt" = now() WHERE "loginId" IS NOT NULL AND NOT ("loginId" = ANY($1::text[]))`, [live]);
+    if (o.inFlip) await o.inFlip(client, id);
     await client.query(`UPDATE yosched_dir."schedules" SET "status" = 'ready', "updatedAt" = now() WHERE "id" = $1`, [id]);
     await client.query("COMMIT");
   } catch (e) {
