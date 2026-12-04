@@ -544,4 +544,33 @@ describe("card #612 S5b: who writes company_admins (source)", () => {
     expect(readFileSync("src/lib/directory/company-admin.ts", "utf8")).toMatch(/export async function insertCompanyAdminsInFlip\(/);
     expect(readFileSync("src/lib/directory/company-package.ts", "utf8")).toMatch(/insertCompanyAdminsInFlip\(/);
   });
+
+  it("card #686: a company import is refused while first-run setup is open (between the two first-run restores)", async () => {
+    const bytes = await companyBytes();
+    let others: string[] = [];
+    // After the import filled its schedules, first-run setup opens: the first schedule is empty and the
+    // server's only ready one (as between the logins restore and the first schedule's restore).
+    const open = async () => {
+      others = (await q(`SELECT id FROM yosched_dir.schedules WHERE status = 'ready' AND "schemaName" <> 'public'`)).rows.map((r) => r.id as string);
+      await q(`UPDATE yosched_dir.schedules SET status = 'archived' WHERE id = ANY($1)`, [others]);
+      await q(`SET session_replication_role = replica;
+        CREATE TABLE public.x686_users AS SELECT * FROM public.users; DELETE FROM public.users;
+        CREATE TABLE public.x686_staff AS SELECT * FROM public.staff; DELETE FROM public.staff;
+        CREATE TABLE public.x686_asg AS SELECT * FROM public.assignments; DELETE FROM public.assignments;
+        SET session_replication_role = origin;`);
+    };
+    try {
+      const { FirstRunOpenError } = await import("@/lib/directory/provision");
+      await expect(impC(bytes, { slug: "firstrun686" }, { beforeFinal: open })).rejects.toBeInstanceOf(FirstRunOpenError);
+      expect(await n(`SELECT count(*)::int n FROM yosched_dir.companies WHERE slug = 'firstrun686'`)).toBe(0);
+      expect(await n(`SELECT count(*)::int n FROM yosched_dir.schedules WHERE status IN ('ready', 'provisioning') AND "schemaName" <> 'public'`)).toBe(0);
+    } finally {
+      await q(`SET session_replication_role = replica;
+        INSERT INTO public.users SELECT * FROM public.x686_users; DROP TABLE public.x686_users;
+        INSERT INTO public.staff SELECT * FROM public.x686_staff; DROP TABLE public.x686_staff;
+        INSERT INTO public.assignments SELECT * FROM public.x686_asg; DROP TABLE public.x686_asg;
+        SET session_replication_role = origin;`);
+      await q(`UPDATE yosched_dir.schedules SET status = 'ready' WHERE id = ANY($1)`, [others]);
+    }
+  });
 });

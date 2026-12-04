@@ -22,6 +22,8 @@ import { topoOrder } from "@/lib/backup/tables";
 import { dirWritePlan, DIR_TOUCHED_TABLES, SCHEDULES_SHARE_LOCK_SQL } from "@/lib/directory/dir-write";
 import { lockForDirectoryReplace } from "@/lib/backup/directory-restore";
 import { CAN_MANAGE_COMPANY_SQL } from "@/lib/directory/company-admin";
+import { REBUILD_TX1_LOCKS } from "@/lib/directory/rebuild";
+import { FIRST_RUN_TABLES, FIRST_SCHEDULE_COUNT_SQL, FIRST_SCHEDULE_LOCK_SQL } from "@/lib/directory/provision";
 
 type Variant = "r3" | "r4" | "r5";
 type Step = { label: string; sql: string; params?: unknown[] };
@@ -144,6 +146,62 @@ function renameScheduleActor(): Actor {
     s("UPDATE schedule slug (trigger → schedule_addresses)", `UPDATE yosched_dir."schedules" SET "slug" = CASE WHEN "slug" LIKE '%-x' THEN left("slug", -2) ELSE "slug" || '-x' END, "updatedAt" = now() WHERE "id" = '${sb.id}'`),
   ] };
 }
+/** Card #686: two schedules a rebuild left 'rebuilding' (their storage areas don't exist): one the flip
+ *  actor finishes, one the discard actor removes (and puts back, so every run finds it). */
+const REBUILD_FLIP = "srf0000000000000000000ff";
+const REBUILD_DISCARD = "srd0000000000000000000dd";
+const recheckAdmin = (login: string): Step[] => [
+  s("actor login FOR KEY SHARE (recheck)", `SELECT "sessionVersion", "isServerAdmin", "name", "email" FROM yosched_dir."logins" WHERE "id" = '${login}' FOR KEY SHARE`),
+  s("epoch", `SELECT "epoch" FROM yosched_dir."auth_state" WHERE "id" = 'default'`),
+];
+const readyRead = s("first-run: ready schedules", `SELECT "schemaName" FROM yosched_dir."schedules" WHERE "status" = 'ready'`);
+/** Card #686: rebuild Tx1 (src/lib/directory/rebuild.ts insertMissing): its exported lock list, the
+ *  first-run read, the actor's recheck, the reads, then the inserts (their triggers claim addresses),
+ *  a recreated company's administrator, and the address invariant. */
+function rebuildTx1Actor(): Actor {
+  return { name: "rebuild Tx1", steps: [
+    ...REBUILD_TX1_LOCKS.map((l) => s(l.label, l.sql)),
+    readyRead,
+    ...recheckAdmin("lC"),
+    s("reads", `SELECT (SELECT count(*) FROM yosched_dir."companies") + (SELECT count(*) FROM yosched_dir."company_addresses")
+      + (SELECT count(*) FROM yosched_dir."schedules") + (SELECT count(*) FROM yosched_dir."schedule_addresses") + (SELECT count(*) FROM pg_namespace)`),
+    s("INSERT company (trigger → company_addresses)", `INSERT INTO yosched_dir."companies" ("id","slug","name","status","updatedAt") VALUES (md5(random()::text), 'r' || md5(random()::text), 'Rebuilt', 'active', now())`),
+    s("INSERT schedule rebuilding (trigger → schedule_addresses)", `INSERT INTO yosched_dir."schedules" ("id","companyId","slug","name","schemaName","status","updatedAt")
+      SELECT x, '${COMPANY}', 'r' || x, 'Rebuilt', 's_' || x, 'rebuilding', now() FROM (SELECT substr(md5(random()::text), 1, 24) AS x) t`),
+    s("INSERT retired schedule address", `INSERT INTO yosched_dir."schedule_addresses" ("companyId","slug","scheduleId","live") VALUES ('${COMPANY}', 'old-' || md5(random()::text), '${REBUILD_FLIP}', false)`),
+    s("company admins' logins FOR KEY SHARE", `SELECT "id" FROM yosched_dir."logins" WHERE "id" = ANY(ARRAY['lD']) ORDER BY "id" FOR KEY SHARE`),
+    s("INSERT company admin", `INSERT INTO yosched_dir."company_admins" ("companyId","loginId","createdBy") SELECT "id", 'lD', 'lC' FROM yosched_dir."companies" WHERE "name" = 'Rebuilt' ON CONFLICT DO NOTHING`),
+    s("address invariant", `SELECT count(*) FROM yosched_dir."companies" c WHERE NOT EXISTS (SELECT 1 FROM yosched_dir."company_addresses" a WHERE a."companyId" = c."id" AND a."live")`),
+  ] };
+}
+/** Card #686: the ready flip of a rebuilt schedule (provision.ts readyFlip with expected 'rebuilding'
+ *  and the server-admin recheck). Its writes into the new schedule's own tables touch nothing shared;
+ *  the status stays (so every run finds the row) while the row is written. */
+function rebuildFlipActor(): Actor {
+  return { name: "rebuild flip", steps: [
+    ...FIRST_SCHEDULE_LOCK_SQL.map((sql, i) => s(`ACCESS SHARE public.${FIRST_RUN_TABLES[i]}`, sql)),
+    s("first schedule count", FIRST_SCHEDULE_COUNT_SQL),
+    s("ROW EXCLUSIVE yosched_dir.schedules", `LOCK TABLE yosched_dir."schedules" IN ROW EXCLUSIVE MODE`),
+    s("row FOR UPDATE", `SELECT "status" FROM yosched_dir."schedules" WHERE "id" = '${REBUILD_FLIP}' FOR UPDATE`),
+    readyRead,
+    ...recheckAdmin("lC"),
+    s("may manage the company FOR KEY SHARE", `${CAN_MANAGE_COMPANY_SQL.replace("$1", "'lC'").replace("$2", `'${COMPANY}'`)} FOR KEY SHARE OF l`),
+    s("linked logins FOR KEY SHARE", `SELECT "id" FROM yosched_dir."logins" WHERE "id" = ANY(ARRAY['lC']) ORDER BY "id" FOR KEY SHARE`),
+    s("UPDATE row (the flip)", `UPDATE yosched_dir."schedules" SET "updatedAt" = now() WHERE "id" = '${REBUILD_FLIP}'`),
+  ] };
+}
+/** Card #686: discardRebuilding: the schedules lock, the row, the recheck, the storage area, then the
+ *  row (its addresses go by cascade). Put back in the same transaction so every run finds it. */
+function rebuildDiscardActor(): Actor {
+  return { name: "rebuild discard", steps: [
+    s("ROW EXCLUSIVE yosched_dir.schedules", `LOCK TABLE yosched_dir."schedules" IN ROW EXCLUSIVE MODE`),
+    s("row FOR UPDATE", `SELECT "status", "schemaName" FROM yosched_dir."schedules" WHERE "id" = '${REBUILD_DISCARD}' FOR UPDATE`),
+    ...recheckAdmin("lC"),
+    s("DROP SCHEMA", `DROP SCHEMA IF EXISTS "s_${REBUILD_DISCARD}" CASCADE`),
+    s("DELETE row (cascade → schedule_addresses)", `DELETE FROM yosched_dir."schedules" WHERE "id" = '${REBUILD_DISCARD}'`),
+    s("INSERT row back (trigger → schedule_addresses)", `INSERT INTO yosched_dir."schedules" ("id","companyId","slug","name","schemaName","status","updatedAt") VALUES ('${REBUILD_DISCARD}','${COMPANY}','rd','RD','s_${REBUILD_DISCARD}','rebuilding',now())`),
+  ] };
+}
 const lockTouched = (mode: string): Step[] =>
   SCHEDULES.flatMap((sc) => topo[sc.schema].filter((t) => DIR_TOUCHED.has(t)).map((t) => s(`${mode} ${sc.schema}.${t}`, `LOCK TABLE "${sc.schema}"."${t}" IN ${mode} MODE`)));
 const lockLogins = (ids: string[]): Step => s(`logins ${ids.join(",")} FOR UPDATE`, `SELECT 1 FROM yosched_dir."logins" WHERE "id" = ANY(ARRAY[${[...ids].sort().map((i) => `'${i}'`).join(",")}]) ORDER BY "id" FOR UPDATE`);
@@ -250,6 +308,10 @@ function actors(v: Variant): Actor[] {
       dirWriter(v, "createCompany", { logins: ["lC"], companies: [],
         write: [s("INSERT company (trigger → company_addresses)", `INSERT INTO yosched_dir."companies" ("id","slug","name","status","updatedAt") VALUES (md5(random()::text), 'c' || md5(random()::text), 'New', 'active', now())`)] }),
       renameScheduleActor(),
+      // Card #686: rebuilding from a logins backup.
+      rebuildTx1Actor(),
+      rebuildFlipActor(),
+      rebuildDiscardActor(),
     ]),
   ];
 }
@@ -321,6 +383,10 @@ const pairIs = (f: Finding, x: string, y: string) => (f.a.startsWith(x) && f.b.s
 beforeAll(async () => {
   pg = await startTestPg(["public", "s_b"]);
   await pg.admin.query(`INSERT INTO yosched_dir."schedules" ("id","companyId","slug","name","schemaName","status","updatedAt") VALUES ($1,'cmain0000000000000000000','b','B','s_b','ready',now())`, [SCHEDULES[0].id]);
+  // Card #686: the rebuilt schedules the flip and discard actors work on.
+  await pg.admin.query(`INSERT INTO yosched_dir."schedules" ("id","companyId","slug","name","schemaName","status","updatedAt") VALUES
+    ($1,'cmain0000000000000000000','rf','RF',$3,'rebuilding',now()), ($2,'cmain0000000000000000000','rd','RD',$4,'rebuilding',now())`,
+    [REBUILD_FLIP, REBUILD_DISCARD, `s_${REBUILD_FLIP}`, `s_${REBUILD_DISCARD}`]);
   // The real migrations: the directory's server_settings and its mirror, and the first schedule's
   // reverse mirror (prisma/migrations/20261226000000_server_settings_612, via pg-harness).
   const { rows } = await pg.admin.query(`SELECT to_regclass('yosched_dir.server_settings') AS t,

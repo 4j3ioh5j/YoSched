@@ -23,6 +23,7 @@ const meta = { appVersion: "t", createdAt: "2026-12-04T00:00:00Z" };
 const MAIN = "smain0000000000000000000";
 const CO = "cmain0000000000000000000";
 const SB = "sb0000000000000000000000";
+const SB_SCHEMA = `s_${SB}`; // card #686: the storage name is exactly s_<id>
 const ready = async () => new Set((await q(`SELECT id FROM yosched_dir.schedules WHERE status = 'ready'`)).rows.map((r) => r.id as string));
 
 async function file(): Promise<DirectoryPayload> {
@@ -54,15 +55,15 @@ const renameSb = (slug: string, name = "B") => q(`UPDATE yosched_dir.schedules S
 const renameCo = (slug: string, name = "Main") => q(`UPDATE yosched_dir.companies SET slug = $2, name = $3 WHERE id = $1`, [CO, slug, name]);
 
 beforeAll(async () => {
-  db = await startTestPg(["public", "s_b"], ["public", "s_b"], async (admin, schema) => {
+  db = await startTestPg(["public", SB_SCHEMA], ["public", SB_SCHEMA], async (admin, schema) => {
     if (schema !== "public") return;
     await admin.query(`INSERT INTO groups (id, name, permissions, level, "updatedAt") VALUES ('gadmin', 'Administrators', ARRAY['users:view','users:edit'], 3, now())`);
     await admin.query(`INSERT INTO users (id, email, name, "passwordHash", "groupId", "isActive", "updatedAt") VALUES
       ('uadmin', 'user-1@example.com', 'Admin', 'hash-admin', 'gadmin', true, now())`);
   });
   await q(`SET search_path = public`);
-  await q(`INSERT INTO yosched_dir.schedules (id, "companyId", slug, name, "schemaName", status, "updatedAt") VALUES ($1, $2, 'b', 'B', 's_b', 'ready', now())`, [SB, CO]);
-  await q(`INSERT INTO s_b.groups (id, name, permissions, "updatedAt") VALUES ('gb', 'Staff', ARRAY['schedule:view'], now())`);
+  await q(`INSERT INTO yosched_dir.schedules (id, "companyId", slug, name, "schemaName", status, "updatedAt") VALUES ($1, $2, 'b', 'B', $3, 'ready', now())`, [SB, CO, SB_SCHEMA]);
+  await q(`INSERT INTO ${SB_SCHEMA}.groups (id, name, permissions, "updatedAt") VALUES ('gb', 'Staff', ARRAY['schedule:view'], now())`);
 }, 180_000);
 afterAll(async () => {
   const { closeDirPrisma } = await import("@/lib/directory/client");
@@ -77,7 +78,7 @@ describe("card #683: the logins backup carries the names and addresses (format 5
     expect(p.format).toBe(5);
     expect(p.directory).toEqual({
       companies: [{ id: CO, slug: "main", name: "Main" }],
-      schedules: [{ id: SB, companyId: CO, slug: "b2", name: "B two", schemaName: "s_b" }, { id: MAIN, companyId: CO, slug: "main", name: "Main", schemaName: "public" }],
+      schedules: [{ id: SB, companyId: CO, slug: "b2", name: "B two", schemaName: SB_SCHEMA }, { id: MAIN, companyId: CO, slug: "main", name: "Main", schemaName: "public" }],
       companyAddresses: [{ slug: "main", companyId: CO, live: true }],
       scheduleAddresses: [
         { companyId: CO, slug: "b", scheduleId: SB, live: false },
@@ -103,6 +104,14 @@ describe("card #683: the logins backup carries the names and addresses (format 5
       (p) => { p.directory!.schedules.find((s) => s.id === SB)!.schemaName = "public"; },
       (p) => { p.directory!.schedules.find((s) => s.id === MAIN)!.schemaName = "s_main"; },
       (p) => { p.directory!.schedules.find((s) => s.id === SB)!.schemaName = "pg_catalog"; },
+      // Card #686: the storage name is exactly s_<id> (a rebuild makes that schema), and an id is
+      // short lowercase letters and digits only.
+      (p) => { p.directory!.schedules.find((s) => s.id === SB)!.schemaName = "s_b"; },
+      (p) => { p.directory!.schedules.find((s) => s.id === SB)!.schemaName = `s_${SB}x`; },
+      (p) => { const s = p.directory!.schedules.find((x) => x.id === SB)!; s.id = "sb-1"; s.schemaName = "s_sb-1";
+        for (const a of p.directory!.scheduleAddresses) if (a.scheduleId === SB) a.scheduleId = "sb-1"; },
+      (p) => { const id = "s" + "b".repeat(38); const s = p.directory!.schedules.find((x) => x.id === SB)!; s.id = id; s.schemaName = `s_${id}`;
+        for (const a of p.directory!.scheduleAddresses) if (a.scheduleId === SB) a.scheduleId = id; },
       (p) => { p.directory!.schedules.find((s) => s.id === SB)!.companyId = "cnone"; },
       (p) => { p.directory!.companyAddresses.push({ slug: "other", companyId: CO, live: true }); }, // two current
       (p) => { p.directory!.companyAddresses[0].live = false; }, // none current
@@ -176,7 +185,7 @@ describe("card #683: a restore merges the names and addresses", () => {
     const p = await file();
     p.directory!.companies.push({ id: "cgone00000000000000000000", slug: "gone", name: "Gone" });
     p.directory!.companyAddresses.push({ slug: "gone", companyId: "cgone00000000000000000000", live: true });
-    p.directory!.schedules.push({ id: "sgone00000000000000000000", companyId: CO, slug: "gone", name: "Gone", schemaName: "s_gone" });
+    p.directory!.schedules.push({ id: "sgone00000000000000000000", companyId: CO, slug: "gone", name: "Gone", schemaName: "s_sgone00000000000000000000" });
     p.directory!.scheduleAddresses.push({ companyId: CO, slug: "gone", scheduleId: "sgone00000000000000000000", live: true });
     const before = await names();
     const { r } = await replace(p);

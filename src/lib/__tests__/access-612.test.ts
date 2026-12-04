@@ -167,7 +167,7 @@ describe("card #612 S4: a role removal and a grant at the same moment (PLAN test
 });
 
 describe("card #612 S4: who writes company_admins (source)", () => {
-  it("only company-admin.ts, deleteLogin and the logins restore", async () => {
+  it("only company-admin.ts, deleteLogin, the logins restore and (card #686) the rebuild", async () => {
     const { readFileSync, readdirSync, statSync } = await import("node:fs");
     const path = await import("node:path");
     const hits: string[] = [];
@@ -181,6 +181,6 @@ describe("card #612 S4: who writes company_admins (source)", () => {
       }
     };
     walk("src");
-    expect(hits.sort()).toEqual(["src/lib/backup/directory.ts", "src/lib/directory/company-admin.ts", "src/lib/directory/logins.ts"]);
+    expect(hits.sort()).toEqual(["src/lib/backup/directory.ts", "src/lib/directory/company-admin.ts", "src/lib/directory/logins.ts", "src/lib/directory/rebuild.ts"]); // card #686: a rebuild re-applies the file's company administrators
   });
 });

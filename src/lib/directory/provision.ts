@@ -10,6 +10,7 @@ import { listSchedules } from "./schedules";
 import { CAN_MANAGE_COMPANY_SQL, NotCompanyAdminError } from "./company-admin";
 import { SCHEDULE_MIGRATIONS, type ScheduleMigration } from "./schedule-migrations.generated";
 import { grantManualView, lockProvisioning, tryLockProvisioning, unlockProvisioning } from "./provision-lock";
+import { NotServerAdminError, SessionEndedError, type ActorClaims } from "./dir-write";
 
 // The deploy tool runs before the build writes the generated migrations, so what it shares with
 // provisioning lives in provision-lock.ts, which never imports them.
@@ -191,27 +192,86 @@ export async function makeScheduleSchema(client: Client, o: { id: string; compan
     throw e;
   }
   onRow?.();
+  await buildScheduleSchema(client, schema);
+  return schema;
+}
+
+/** Card #686: create a new schedule's schema (which must not exist), migrate it and grant the manual
+ *  view. Leaves search_path at the new schema. */
+export async function buildScheduleSchema(client: Client, schema: string): Promise<void> {
+  assertNewScheduleSchema(schema);
   await client.query(`CREATE SCHEMA "${schema}"`);
   await applyScheduleMigrations(client, schema);
   await grantManualView({
     query: async <T,>(sql: string, ...p: unknown[]) => (await client.query(sql, p)).rows as T[],
     exec: async (sql: string, ...p: unknown[]) => (await client.query(sql, p)).rowCount ?? 0,
   });
-  return schema;
 }
 
-export type FlipOptions = { companyId: string; creator: { loginId: string; name: string }; defaultGroups: boolean; inFlip?: ProvisionHooks["inFlip"] };
+// --- Card #686: no schedule becomes ready while first-run setup is open ---
 
-/** The ready flip, one transaction. The schedules table lock comes FIRST (ROW EXCLUSIVE conflicts with
- *  the SHARE lock every directory write takes first), then the row, then the logins the new schedule's
- *  users name (KEY SHARE: none can be deleted until commit). Links to a login that no longer exists are
- *  cleared. Then the default groups, the creator's access and status = ready. */
-async function readyFlip(client: Client, id: string, schema: string, o: FlipOptions): Promise<void> {
+/** First-run setup is still open: the first schedule is empty and the server's only ready one. */
+export class FirstRunOpenError extends Error {
+  constructor() { super("Finish setting up this server first: restore the first schedule's backup, then try again."); this.name = "FirstRunOpenError"; }
+}
+
+/** Step 1 of the first-run guard, INSIDE the caller's transaction and BEFORE its lock on the directory's
+ *  schedules table: the first schedule's users, staff and assignments (ACCESS SHARE, held to commit, so a
+ *  first-run restore of that schedule, which takes ACCESS EXCLUSIVE on them, waits for this transaction or
+ *  this read waits for it). True when the first schedule is empty. */
+/** The tables the guard reads, in the order a schedule restore locks them (topoOrder: parents first,
+ *  then by name; checked by test). Each is locked on its own, in this order: a restore that holds some
+ *  of them never waits on a guard that holds a later one (the deadlock the lock-order harness found). */
+export const FIRST_RUN_TABLES = ["staff", "assignments", "users"] as const;
+export const FIRST_SCHEDULE_LOCK_SQL = FIRST_RUN_TABLES.map((t) => `LOCK TABLE public."${t}" IN ACCESS SHARE MODE`);
+export const FIRST_SCHEDULE_COUNT_SQL = `SELECT ((SELECT count(*) FROM public."users") + (SELECT count(*) FROM public."staff") + (SELECT count(*) FROM public."assignments"))::int AS n`;
+export async function firstScheduleEmpty(client: Pick<Client, "query">): Promise<boolean> {
+  for (const sql of FIRST_SCHEDULE_LOCK_SQL) await client.query(sql);
+  const r = await client.query<{ n: number }>(FIRST_SCHEDULE_COUNT_SQL);
+  return r.rows[0].n === 0;
+}
+
+/** Step 2, AFTER the schedules table lock: refuse while the first schedule is empty and is the only
+ *  ready schedule (first-run setup is open: its restores would close it). */
+export async function assertFirstRunClosed(client: Pick<Client, "query">, firstEmpty: boolean): Promise<void> {
+  if (!firstEmpty) return;
+  const ready = (await client.query<{ schemaName: string }>(`SELECT "schemaName" FROM yosched_dir."schedules" WHERE "status" = 'ready'`)).rows;
+  if (ready.length === 1 && ready[0].schemaName === "public") throw new FirstRunOpenError();
+}
+
+/** Card #686: the actor's session still holds and the actor is still a server administrator. Inside the
+ *  caller's transaction, after its directory locks: the login row is held (KEY SHARE) until commit. */
+export async function recheckServerAdmin(client: Pick<Client, "query">, actor: ActorClaims): Promise<{ name: string }> {
+  const me = (await client.query<{ sessionVersion: number; isServerAdmin: boolean; name: string | null; email: string | null }>(
+    `SELECT "sessionVersion", "isServerAdmin", "name", "email" FROM yosched_dir."logins" WHERE "id" = $1 FOR KEY SHARE`, [actor.loginId])).rows[0];
+  const epoch = (await client.query<{ epoch: string }>(`SELECT "epoch" FROM yosched_dir."auth_state" WHERE "id" = 'default'`)).rows[0]?.epoch;
+  if (!me || me.sessionVersion !== actor.sv || !epoch || epoch !== actor.ep) throw new SessionEndedError();
+  if (!me.isServerAdmin) throw new NotServerAdminError();
+  return { name: me.name || me.email || "Administrator" };
+}
+
+export type FlipOptions = {
+  companyId: string; creator: { loginId: string; name: string }; defaultGroups: boolean; inFlip?: ProvisionHooks["inFlip"];
+  /** Card #686: the status the row must still have ('rebuilding' for a rebuilt schedule). */
+  expected?: "provisioning" | "rebuilding";
+  /** Card #686: recheck this session and server-administrator role inside the flip (Resume, rebuild). */
+  serverAdmin?: ActorClaims;
+};
+
+/** The ready flip, one transaction. The first-run guard reads the first schedule's tables first; then the
+ *  schedules table lock (ROW EXCLUSIVE conflicts with the SHARE lock every directory write takes first),
+ *  then the row, then the logins the new schedule's users name (KEY SHARE: none can be deleted until
+ *  commit). Links to a login that no longer exists are cleared. Then the default groups, the creator's
+ *  access and status = ready. */
+export async function readyFlip(client: Client, id: string, schema: string, o: FlipOptions): Promise<void> {
   await client.query("BEGIN");
   try {
+    const firstEmpty = await firstScheduleEmpty(client); // card #686: before the schedules lock
     await client.query(`LOCK TABLE yosched_dir."schedules" IN ROW EXCLUSIVE MODE`);
     const row = (await client.query<{ status: string }>(`SELECT "status" FROM yosched_dir."schedules" WHERE "id" = $1 FOR UPDATE`, [id])).rows[0];
-    if (row?.status !== "provisioning") throw new Error(`schedule ${id} is no longer being made`);
+    if (row?.status !== (o.expected ?? "provisioning")) throw new Error(`schedule ${id} is no longer being made`);
+    await assertFirstRunClosed(client, firstEmpty);
+    if (o.serverAdmin) await recheckServerAdmin(client, o.serverAdmin);
     await flipStepsFor(client, id, schema, o);
     await client.query(`UPDATE yosched_dir."schedules" SET "status" = 'ready', "updatedAt" = now() WHERE "id" = $1`, [id]);
     await client.query("COMMIT");

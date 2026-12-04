@@ -16,7 +16,7 @@ import { findLoginByEmail } from "./logins";
 import { CopyNotAllowedError, CopySourceVersionError, readSourceSnapshot } from "./copy-schedule";
 import { CompanySlugTakenError, insertCompanyAdminsInFlip } from "./company-admin";
 import {
-  dropFailedCompany, dropFailedProvisioning, flipStepsFor, lockProvisioning, makeScheduleSchema, newScheduleId,
+  assertFirstRunClosed, dropFailedCompany, dropFailedProvisioning, firstScheduleEmpty, flipStepsFor, lockProvisioning, makeScheduleSchema, newScheduleId,
   provisioningClient, unlockProvisioning, PROVISION_TIMEOUT_MS,
 } from "./provision";
 import { listSchedules } from "./schedules";
@@ -304,8 +304,11 @@ export async function importCompanyPackage(
     let notAdmins: string[] = [];
     await client.query("BEGIN");
     try {
+      // Card #686: the first-run guard reads the first schedule's tables before the schedules lock.
+      const firstEmpty = await firstScheduleEmpty(client);
       // The same first lock as every ready flip: a directory write (SHARE first) waits for this commit.
       await client.query(`LOCK TABLE yosched_dir."schedules" IN ROW EXCLUSIVE MODE`);
+      await assertFirstRunClosed(client, firstEmpty);
       const ids = made.map((m) => m.id);
       const rows = (await client.query<{ id: string; status: string }>(`SELECT "id", "status" FROM yosched_dir."schedules" WHERE "id" = ANY($1::text[]) ORDER BY "id" FOR UPDATE`, [ids])).rows;
       if (rows.length !== ids.length || rows.some((r) => r.status !== "provisioning")) throw new Error(`company ${companyId} is no longer being imported`);

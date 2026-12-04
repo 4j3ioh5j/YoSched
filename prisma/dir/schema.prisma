@@ -92,7 +92,7 @@ model Schedule {
   /// The Postgres schema holding this schedule's tables: "public" for the first one,
   /// s_<id> for the others. Local to this server; packages never carry it.
   schemaName String   @unique
-  /// provisioning | ready | failed | archived
+  /// provisioning | rebuilding | ready | failed | archived
   status     String   @default("provisioning")
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt

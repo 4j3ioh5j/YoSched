@@ -4,7 +4,8 @@ import { SCHEMA_NAME_RE } from "./db-url";
 // Card #612: the list of schedules on this server, read from the directory and kept for a few
 // seconds (every database call resolves its schedule, so the list must be cheap to consult).
 
-export type ScheduleStatus = "provisioning" | "ready" | "failed" | "archived";
+/** Card #686: "rebuilding" is a schedule a rebuild from a logins backup made and has not finished (Resume or Discard). */
+export type ScheduleStatus = "provisioning" | "rebuilding" | "ready" | "failed" | "archived";
 export type ScheduleRow = { id: string; companyId: string; companySlug: string; slug: string; name: string; schemaName: string; status: ScheduleStatus };
 
 export const SCHEDULE_LIST_TTL_MS = 5_000;

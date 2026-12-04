@@ -28,3 +28,13 @@ describe("the logins backup in the UI", () => {
     expect(src("lib/backup/first-run-text.ts")).toMatch(/Now choose the schedule's backup file/);
   });
 });
+
+describe("card #686: the logins restore text points to the rebuild", () => {
+  it("skipped companies and schedules: a server administrator can rebuild them on the Companies and access page", async () => {
+    const { readFileSync } = await import("node:fs");
+    const ui = readFileSync("src/app/settings/backup-panel.tsx", "utf8");
+    expect(ui).not.toMatch(/recreated yet/);
+    expect(ui).toContain("companies or schedules this server doesn't have skipped (a server administrator can rebuild them on the Companies and access page)");
+    expect(ui).toContain("a server administrator can rebuild them on the Companies and access page.</p>");
+  });
+});

@@ -81,10 +81,10 @@ export function validateDirectoryMeta(p: DirectoryPayload): void {
     if (schedules.has(id) || scheduleKeys.has(key) || schemas.has(s.schemaName as string)) fail("The backup repeats a schedule");
     if (!companies.has(s.companyId as string)) fail("The backup names a schedule of a company it doesn't have");
     if (!SLUG_RE.test(s.slug as string) || !(s.name as string).trim()) fail("The backup's schedules are damaged");
-    // Only the first schedule's tables are in public; every other one's in an s_ schema. (Carried for
-    // card #686, which rebuilds missing schedules; this slice never uses it.)
+    // Only the first schedule's tables are in public; every other one's in s_<its id> (card #686 rebuilds
+    // a missing schedule under exactly that name).
     const sn = s.schemaName as string;
-    if (!/^(public|s_[a-z0-9]{1,40})$/.test(sn) || (sn === "public") !== (id === FIRST_SCHEDULE_ID)) fail("The backup's schedules are damaged (a schedule's storage name)");
+    if (!/^[a-z0-9]{1,38}$/.test(id) || sn !== (id === FIRST_SCHEDULE_ID ? "public" : `s_${id}`)) fail("The backup's schedules are damaged (a schedule's storage name)");
     schedules.set(id, { companyId: s.companyId as string, slug: s.slug as string }); scheduleKeys.add(key); schemas.add(s.schemaName as string);
   }
   const liveCompany = new Map<string, string>();

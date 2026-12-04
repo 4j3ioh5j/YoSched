@@ -12,7 +12,12 @@ const q = (sql: string, p: unknown[] = []) => pg.admin.query(sql, p);
 const sorted = (a: string[]) => [...a].sort();
 
 beforeAll(async () => {
-  pg = await startTestPg(["public"]);
+  pg = await startTestPg(["public"], ["public"], async (admin, schema) => {
+    // Card #686: the first schedule has a user, so first-run setup is closed and new schedules may become ready.
+    if (schema !== "public") return;
+    await admin.query(`INSERT INTO groups (id, name, permissions, level, "updatedAt") VALUES ('gfirst', 'Administrators', ARRAY['users:view'], 3, now())`);
+    await admin.query(`INSERT INTO users (id, email, name, "passwordHash", "groupId", "isActive", "updatedAt") VALUES ('ufirst', 'user-9@example.com', 'First', 'hash-9', 'gfirst', true, now())`);
+  });
   company = (await q(`SELECT "companyId" FROM yosched_dir.schedules WHERE "schemaName" = 'public'`)).rows[0].companyId;
   await q(`INSERT INTO yosched_dir.logins (id, email, name, "isServerAdmin", "updatedAt") VALUES
     ('ladmin', 'user-1@example.com', 'Server Admin', true, now()),

@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
 export default async function Manage() {
   const r = await getDirectorySession();
   if (r.error) redirect(r.mustChangePassword || r.mustSetUpTotp ? "/account" : "/login?relogin=1");
-  const o = await manageOverview(r.loginId);
+  const o = await manageOverview(r.loginId, { serverAdmin: r.isServerAdmin });
   if (!o.companies.length) redirect("/go");
   return (
     <>

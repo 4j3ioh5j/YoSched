@@ -18,7 +18,7 @@ export function ManageAccess({ isServerAdmin, overview }: { isServerAdmin: boole
   const mounted = useRef(true);
   useEffect(() => () => { mounted.current = false; }, []);
 
-  async function post(path: string, body: Record<string, unknown>, reload = true, method: "POST" | "PATCH" = "POST"): Promise<Record<string, unknown> | null> {
+  async function post(path: string, body: Record<string, unknown>, reload = true, method: "POST" | "PATCH" | "DELETE" = "POST"): Promise<Record<string, unknown> | null> {
     if (busy) return null;
     setBusy(true); setError(null);
     try {
@@ -127,6 +127,11 @@ export function ManageAccess({ isServerAdmin, overview }: { isServerAdmin: boole
     if (name && !name.value) name.value = c.source.scheduleName;
     if (slug && !slug.value) slug.value = c.source.scheduleSlug;
   }
+
+  // Card #686: rebuild, from a logins backup, the companies and schedules this server doesn't have.
+  type Rebuilt = { companies: number; schedules: number; skipped: { kind: string; id: string; name: string; reason: string }[]; skippedAddresses: number;
+    done: string[]; unfinished: string[]; error?: string };
+  const [rebuilt, setRebuilt] = useState<Rebuilt | null>(null);
 
   return (
     <div className="space-y-8">
@@ -301,6 +306,66 @@ export function ManageAccess({ isServerAdmin, overview }: { isServerAdmin: boole
           </form>
         )}
       </section>
+
+      {isServerAdmin && (
+        <section className="space-y-3" data-rebuild>
+          <h2 className="text-lg font-semibold text-slate-100">Rebuild from a logins backup</h2>
+          <p className="text-sm text-slate-400">
+            Makes again the companies and schedules a logins backup lists that this server doesn&apos;t have, with the same names and addresses
+            (old addresses still lead to them). Each schedule is made empty, with you in its Admin group: then open it and restore its own
+            backup on its Backup page. Nothing that exists here is changed, and no login is changed.
+          </p>
+          {rebuilt ? (
+            <div role="status" className="rounded border border-emerald-700 p-3 text-sm text-slate-200 space-y-2" data-rebuilt>
+              <p>{rebuilt.companies} companies and {rebuilt.schedules} schedules made again; {rebuilt.done.length} schedules ready for their backups.</p>
+              {rebuilt.error && (
+                <p className="text-red-400">
+                  {rebuilt.unfinished.length} schedules were not finished ({rebuilt.error}). They are listed below: finish or remove each one.
+                </p>
+              )}
+              {rebuilt.skipped.length > 0 && (
+                <>
+                  <p>Not made again:</p>
+                  <ul className="list-disc pl-5">{rebuilt.skipped.map((x) => <li key={`${x.kind}:${x.id}`}>{x.name} · {x.reason}</li>)}</ul>
+                </>
+              )}
+              {rebuilt.skippedAddresses > 0 && <p>{rebuilt.skippedAddresses} old addresses are used here by another company or schedule, so they stay with that one.</p>}
+              <button type="button" className="underline" onClick={() => window.location.reload()}>Done</button>
+            </div>
+          ) : (
+            <form className="flex flex-wrap gap-2" onSubmit={async (e) => {
+              const f = form(e);
+              const r = await upload("/api/dir/rebuild", f);
+              if (r) setRebuilt(r as unknown as Rebuilt);
+            }} data-rebuild-form>
+              <input name="file" type="file" required accept=".yosched-backup" aria-label="Logins backup file" className="text-sm text-slate-300" />
+              <input name="passphrase" type="password" required autoComplete="off" placeholder="The backup's passphrase" className={field} />
+              <label className="text-sm text-slate-400">Key file (automatic backups only)
+                <input name="keyfile" type="file" className="ml-2 text-sm text-slate-300" />
+              </label>
+              <button type="submit" disabled={busy} className={button}>Rebuild</button>
+            </form>
+          )}
+          {overview.rebuilding.length > 0 && (
+            <div className="space-y-2">
+              <p className="text-sm text-slate-300">Schedules a rebuild did not finish (their addresses stay reserved until you finish or remove them):</p>
+              <ul className="text-sm text-slate-300">
+                {overview.rebuilding.map((s) => (
+                  <li key={s.id} className="flex items-center justify-between" data-rebuilding={s.id}>
+                    <span>{s.name} <span className="text-slate-500">{s.companyName} /{s.slug}</span></span>
+                    <span className="flex gap-3">
+                      <button type="button" disabled={busy} className="text-blue-400 hover:underline"
+                        onClick={() => void post(`/api/dir/rebuild/${encodeURIComponent(s.id)}/resume`, {})}>Finish</button>
+                      <button type="button" disabled={busy} className="text-red-400 hover:underline"
+                        onClick={() => { if (window.confirm(`Remove the unfinished schedule ${s.name}? Its address becomes free again.`)) void post(`/api/dir/rebuild/${encodeURIComponent(s.id)}`, {}, true, "DELETE"); }}>Remove</button>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </section>
+      )}
 
       {isServerAdmin && (
         <section className="space-y-3" data-import-company>

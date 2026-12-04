@@ -48,7 +48,7 @@ async function replace(p: DirectoryPayload, caller = "uadmin") {
 async function state() {
   const logins = (await q(`SELECT id, email, name, "passwordHash", "totpSecret", "totpEnabled", "failedAttempts", "lockedUntil",
     "mustChangePassword", "isServerAdmin", "createdAt" FROM yosched_dir.logins ORDER BY id`)).rows;
-  const links = (await q(`SELECT 'public' AS s, id, "loginId" FROM public.users UNION ALL SELECT 's_b', id, "loginId" FROM s_b.users ORDER BY 1, 2`)).rows;
+  const links = (await q(`SELECT 'public' AS s, id, "loginId" FROM public.users UNION ALL SELECT 's_sb0000000000000000000000', id, "loginId" FROM s_sb0000000000000000000000.users ORDER BY 1, 2`)).rows;
   const mirror = (await q(`SELECT id, email, "passwordHash", "totpSecret" FROM public.users ORDER BY id`)).rows;
   const epoch = (await q(`SELECT epoch FROM yosched_dir.auth_state`)).rows[0]?.epoch ?? null;
   return { logins, links, mirror, epoch };
@@ -68,7 +68,7 @@ const dropLogin = (p: DirectoryPayload, id: string) => {
 const MAIN = "smain0000000000000000000";
 
 beforeAll(async () => {
-  db = await startTestPg(["public", "s_b"], ["public", "s_b"], async (admin, schema) => {
+  db = await startTestPg(["public", "s_sb0000000000000000000000"], ["public", "s_sb0000000000000000000000"], async (admin, schema) => {
     if (schema !== "public") return;
     // The first schedule: the server administrator, R1 and R2 (each its own login), a shell.
     await admin.query(`INSERT INTO groups (id, name, permissions, level, "updatedAt") VALUES
@@ -83,9 +83,9 @@ beforeAll(async () => {
   await q(`SET search_path = public`);
   // A detached login (B), with two-factor sign-in; and a second ready schedule.
   await q(`INSERT INTO yosched_dir.logins (id, email, name, "passwordHash", "totpSecret", "totpEnabled", "updatedAt") VALUES ('lb', 'user-3@example.com', 'B', 'hash-b', 'enc:KEYB', true, now())`);
-  await q(`INSERT INTO yosched_dir.schedules (id, "companyId", slug, name, "schemaName", status, "updatedAt") VALUES ($1, 'cmain0000000000000000000', 'b', 'B', 's_b', 'ready', now())`, [SB]);
-  await q(`INSERT INTO s_b.groups (id, name, permissions, "updatedAt") VALUES ('gb', 'Staff', ARRAY['schedule:view'], now())`);
-  await q(`INSERT INTO s_b.users (id, name, "groupId", "isActive", "loginId", "updatedAt") VALUES
+  await q(`INSERT INTO yosched_dir.schedules (id, "companyId", slug, name, "schemaName", status, "updatedAt") VALUES ($1, 'cmain0000000000000000000', 'b', 'B', 's_sb0000000000000000000000', 'ready', now())`, [SB]);
+  await q(`INSERT INTO s_sb0000000000000000000000.groups (id, name, permissions, "updatedAt") VALUES ('gb', 'Staff', ARRAY['schedule:view'], now())`);
+  await q(`INSERT INTO s_sb0000000000000000000000.users (id, name, "groupId", "isActive", "loginId", "updatedAt") VALUES
     ('sb1', 'R One here', 'gb', true, 'ur1', now()), ('sb2', 'Shell here', 'gb', true, NULL, now())`);
 }, 180_000);
 afterAll(async () => { await db?.stop(); }, 60_000);
@@ -99,11 +99,11 @@ describe("card #612 S3a: the schedules a login may open (runs first: the seeded 
     expect((await schedulesForLogin("ur1")).map((s) => s.id).sort()).toEqual([MAIN, SB].sort());
     expect((await schedulesForLogin("uadmin")).map((s) => s.id)).toEqual([MAIN]);
     expect(await schedulesForLogin("nobody")).toEqual([]);
-    await q(`UPDATE s_b.users SET "isActive" = false WHERE id = 'sb1'`);
+    await q(`UPDATE s_sb0000000000000000000000.users SET "isActive" = false WHERE id = 'sb1'`);
     try {
       expect((await schedulesForLogin("ur1")).map((s) => s.id)).toEqual([MAIN]);
     } finally {
-      await q(`UPDATE s_b.users SET "isActive" = true WHERE id = 'sb1'`);
+      await q(`UPDATE s_sb0000000000000000000000.users SET "isActive" = true WHERE id = 'sb1'`);
     }
     } finally {
       sched.setScheduleLoaderForTests(async () => [{ id: MAIN, companyId: "cmain0000000000000000000", companySlug: "main", slug: "main", name: "Main", schemaName: "public", status: "ready" }]);
@@ -148,7 +148,7 @@ describe("replacing the logins directory (a signed-in server administrator)", ()
     setLinks(f, MAIN, [["uadmin", "uadmin"], ["ur2", "ur2"], ["ur1", "lb"]]);
     const { r, safety } = await replace(f);
     expect(await link("public", "ur1")).toBe("lb");
-    expect(await link("s_b", "sb1")).toBeNull();
+    expect(await link("s_sb0000000000000000000000", "sb1")).toBeNull();
     expect(await login("ur1")).toBeUndefined();
     expect((await q(`SELECT email FROM public.users WHERE id = 'ur1'`)).rows[0].email).toBe("user-3@example.com");
     expect(r.safetyFile).toBe("pre-restore-test.yosched-backup");
@@ -163,21 +163,21 @@ describe("replacing the logins directory (a signed-in server administrator)", ()
     const f = await file();
     setLinks(f, SB, [["sb1", "ur1"], ["sb2", "lb"]]);
     const { safety } = await replace(f);
-    expect(await link("s_b", "sb2")).toBe("lb");
+    expect(await link("s_sb0000000000000000000000", "sb2")).toBe("lb");
     await replace(safety);
-    expect(await link("s_b", "sb2")).toBeNull();
-    expect(await link("s_b", "sb1")).toBe("ur1");
+    expect(await link("s_sb0000000000000000000000", "sb2")).toBeNull();
+    expect(await link("s_sb0000000000000000000000", "sb1")).toBe("ur1");
   });
 
   it("3. a removed login comes back with its rows' links in both schedules", async () => {
     const f = await file();
     dropLogin(f, "ur1");
     const { r, safety } = await replace(f);
-    expect([await link("public", "ur1"), await link("s_b", "sb1")]).toEqual([null, null]);
+    expect([await link("public", "ur1"), await link("s_sb0000000000000000000000", "sb1")]).toEqual([null, null]);
     expect(r.unlinked).toBe(2);
     expect((await q(`SELECT email, "passwordHash" FROM public.users WHERE id = 'ur1'`)).rows[0]).toEqual({ email: null, passwordHash: null });
     await replace(safety);
-    expect([await link("public", "ur1"), await link("s_b", "sb1")]).toEqual(["ur1", "ur1"]);
+    expect([await link("public", "ur1"), await link("s_sb0000000000000000000000", "sb1")]).toEqual(["ur1", "ur1"]);
     expect((await q(`SELECT email FROM public.users WHERE id = 'ur1'`)).rows[0].email).toBe("user-1@example.com");
   });
 
@@ -214,14 +214,14 @@ describe("replacing the logins directory (a signed-in server administrator)", ()
     f.schedules = [MAIN];
     f.links = f.links!.filter((l) => l.scheduleId === MAIN);
     f.counts.links = f.links.length;
-    await q(`UPDATE s_b.users SET "loginId" = 'lb' WHERE id = 'sb2'`);
+    await q(`UPDATE s_sb0000000000000000000000.users SET "loginId" = 'lb' WHERE id = 'sb2'`);
     dropLogin(f, "lb");
     const { safety } = await replace(f);
-    expect(await link("s_b", "sb1")).toBe("ur1"); // survives: not covered, login still there
-    expect(await link("s_b", "sb2")).toBeNull(); // its login is gone
+    expect(await link("s_sb0000000000000000000000", "sb1")).toBe("ur1"); // survives: not covered, login still there
+    expect(await link("s_sb0000000000000000000000", "sb2")).toBeNull(); // its login is gone
     await replace(safety);
-    expect(await link("s_b", "sb2")).toBe("lb");
-    await q(`UPDATE s_b.users SET "loginId" = NULL WHERE id = 'sb2'`);
+    expect(await link("s_sb0000000000000000000000", "sb2")).toBe("lb");
+    await q(`UPDATE s_sb0000000000000000000000.users SET "loginId" = NULL WHERE id = 'sb2'`);
   });
 
   it("7. a 0.670.0 file (no links) covers no schedule: surviving links stay, links to removed logins go", async () => {
@@ -230,7 +230,7 @@ describe("replacing the logins directory (a signed-in server administrator)", ()
     dropLogin(f, "ur2");
     delete f.links; delete f.counts.links;
     const { safety } = await replace(f);
-    expect([await link("public", "ur1"), await link("s_b", "sb1"), await link("public", "ur2")]).toEqual(["ur1", "ur1", null]);
+    expect([await link("public", "ur1"), await link("s_sb0000000000000000000000", "sb1"), await link("public", "ur2")]).toEqual(["ur1", "ur1", null]);
     await replace(safety);
     expect(await link("public", "ur2")).toBe("ur2");
   });
@@ -373,7 +373,7 @@ describe("card #612 S3a: the logins backup carries the server's security setting
       try {
         // An empty directory, in this transaction only (rolled back below).
         await q(`SET LOCAL session_replication_role = replica`);
-        await q(`UPDATE public.users SET "loginId" = NULL; UPDATE s_b.users SET "loginId" = NULL; DELETE FROM yosched_dir.logins`);
+        await q(`UPDATE public.users SET "loginId" = NULL; UPDATE s_sb0000000000000000000000.users SET "loginId" = NULL; DELETE FROM yosched_dir.logins`);
         await q(`SET LOCAL session_replication_role = origin`);
         await restoreDirectoryFirstRun(asDb(), p, codec);
         expect(await settings()).toEqual(want);
