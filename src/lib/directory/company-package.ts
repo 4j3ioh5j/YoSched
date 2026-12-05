@@ -20,6 +20,7 @@ import {
   provisioningClient, unlockProvisioning, PROVISION_TIMEOUT_MS,
 } from "./provision";
 import { listSchedules } from "./schedules";
+import { COMPANY_DELETED } from "./deleted-errors";
 import {
   checkPackageBackup, checkPackageLogins, fillFromPackage, mapPackageLogins, recordGrants,
   type NotLinked, type PackageLogin, type PackageWords,
@@ -83,9 +84,11 @@ export type CompanyExportHooks = {
  *  Schedules are read one after another (each a consistent snapshot of its own; the package is not one
  *  point in time across schedules). */
 export async function buildCompanyPackage(o: { companyId: string; actorLoginId: string }, hooks: CompanyExportHooks = {}): Promise<CompanyPackage> {
-  const company = await dirPrisma().company.findUnique({ where: { id: o.companyId }, select: { slug: true, name: true, status: true } });
+  const company = await dirPrisma().company.findUnique({ where: { id: o.companyId }, select: { slug: true, name: true, status: true, deletedAt: true } });
   if (!company || company.status !== "active") throw new CompanyExportError("Choose a company to export.", 400);
-  const rows = await dirPrisma().schedule.findMany({ where: { companyId: o.companyId }, select: { id: true, slug: true, name: true, status: true }, orderBy: { slug: "asc" } });
+  if (company.deletedAt) throw new CompanyExportError(COMPANY_DELETED, 410); // card #719: restore it first
+  // Card #719: a deleted schedule is not part of the export (nor counted in the limit below).
+  const rows = await dirPrisma().schedule.findMany({ where: { companyId: o.companyId, deletedAt: null }, select: { id: true, slug: true, name: true, status: true }, orderBy: { slug: "asc" } });
   // The importer's limit, before anything is copied.
   if (rows.length > MAX_COMPANY_SCHEDULES) throw new CompanyExportError(TOO_MANY, 422);
   // Only 'ready' schedules exist in a complete company; anything else refuses (no silent gaps).

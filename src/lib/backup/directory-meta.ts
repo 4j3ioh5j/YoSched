@@ -16,9 +16,11 @@ import type { Db } from "./engine";
 import { BackupConflictError, BackupFileError } from "./format";
 import type { DirectoryPayload } from "./directory";
 
+/** Card #719 (format 6): deletedAt (ISO, or null) on every company and schedule, deletedWithCompany on
+ *  every schedule. Absent in format 5 (an older file: nothing is deleted). */
 export type DirectoryMeta = {
-  companies: { id: string; slug: string; name: string }[];
-  schedules: { id: string; companyId: string; slug: string; name: string; schemaName: string }[];
+  companies: { id: string; slug: string; name: string; deletedAt?: string | null }[];
+  schedules: { id: string; companyId: string; slug: string; name: string; schemaName: string; deletedAt?: string | null; deletedWithCompany?: boolean }[];
   companyAddresses: { slug: string; companyId: string; live: boolean }[];
   scheduleAddresses: { companyId: string; slug: string; scheduleId: string; live: boolean }[];
 };
@@ -32,10 +34,16 @@ const fail = (m: string): never => { throw new BackupFileError(m); };
 export async function readDirectoryMeta(db: Db): Promise<DirectoryMeta | null> {
   const [{ t }] = await db.query<{ t: string | null }>(`SELECT to_regclass('yosched_dir."schedule_addresses"')::text AS t`);
   if (!t) return null;
+  // Card #719: deleted companies and schedules are in the file too (status unchanged), with their flags.
+  const iso = (d: unknown): string | null => (d === null || d === undefined ? null : (d instanceof Date ? d : new Date(String(d))).toISOString());
+  const companies = await db.query<{ id: string; slug: string; name: string; deletedAt: unknown }>(
+    `SELECT "id", "slug", "name", "deletedAt" FROM yosched_dir."companies" WHERE "status" = 'active' ORDER BY "id"`);
+  const schedules = await db.query<{ id: string; companyId: string; slug: string; name: string; schemaName: string; deletedAt: unknown; deletedWithCompany: boolean }>(
+    `SELECT s."id", s."companyId", s."slug", s."name", s."schemaName", s."deletedAt", s."deletedWithCompany" FROM yosched_dir."schedules" s
+      JOIN yosched_dir."companies" c ON c."id" = s."companyId" AND c."status" = 'active' WHERE s."status" = 'ready' ORDER BY s."id"`);
   return {
-    companies: await db.query(`SELECT "id", "slug", "name" FROM yosched_dir."companies" WHERE "status" = 'active' ORDER BY "id"`),
-    schedules: await db.query(`SELECT s."id", s."companyId", s."slug", s."name", s."schemaName" FROM yosched_dir."schedules" s
-      JOIN yosched_dir."companies" c ON c."id" = s."companyId" AND c."status" = 'active' WHERE s."status" = 'ready' ORDER BY s."id"`),
+    companies: companies.map((c) => ({ id: c.id, slug: c.slug, name: c.name, deletedAt: iso(c.deletedAt) })),
+    schedules: schedules.map((x) => ({ id: x.id, companyId: x.companyId, slug: x.slug, name: x.name, schemaName: x.schemaName, deletedAt: iso(x.deletedAt), deletedWithCompany: x.deletedWithCompany === true })),
     companyAddresses: await db.query(`SELECT a."slug", a."companyId", a."live" FROM yosched_dir."company_addresses" a
       JOIN yosched_dir."companies" c ON c."id" = a."companyId" AND c."status" = 'active' ORDER BY a."slug"`),
     scheduleAddresses: await db.query(`SELECT a."companyId", a."slug", a."scheduleId", a."live" FROM yosched_dir."schedule_addresses" a
@@ -45,15 +53,22 @@ export async function readDirectoryMeta(db: Db): Promise<DirectoryMeta | null> {
 }
 
 const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
-function exactKeys(x: unknown, keys: Record<string, "string" | "boolean">, what: string): Record<string, unknown> {
+/** "time": an ISO timestamp or null (card #719's deletedAt). */
+function exactKeys(x: unknown, keys: Record<string, "string" | "boolean" | "time">, what: string): Record<string, unknown> {
   if (!isObj(x)) fail(`The backup's ${what} are damaged`);
   const o = x as Record<string, unknown>;
   const ks = Object.keys(o);
-  if (ks.length !== Object.keys(keys).length || ks.some((k) => typeof o[k] !== keys[k])) fail(`The backup's ${what} are damaged`);
+  const ok = (k: string) => keys[k] === "time"
+    ? o[k] === null || (typeof o[k] === "string" && ISO_RE.test(o[k] as string) && !Number.isNaN(Date.parse(o[k] as string)))
+    : typeof o[k] === keys[k];
+  if (ks.length !== Object.keys(keys).length || ks.some((k) => !(k in keys) || !ok(k))) fail(`The backup's ${what} are damaged`);
   return o;
 }
+const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$/;
 
-/** Format 5 must carry the names and addresses, whole and consistent; earlier formats must not. */
+/** Format 5 must carry the names and addresses, whole and consistent; earlier formats must not. Card #719:
+ *  format 6 also carries the deleted flags (and 5 must not); a schedule deleted with its company needs its
+ *  company deleted and itself deleted. */
 export function validateDirectoryMeta(p: DirectoryPayload): void {
   const has = Object.prototype.hasOwnProperty.call(p, "directory") && p.directory !== undefined;
   if (p.format < 5) {
@@ -65,8 +80,11 @@ export function validateDirectoryMeta(p: DirectoryPayload): void {
     || Object.keys(d).length !== 4) fail("The backup's companies and schedules are missing");
   const companies = new Map<string, string>(); // id → slug
   const companySlugs = new Set<string>();
+  const flags = p.format >= 6;
+  const deletedCompanies = new Set<string>();
   for (const x of d!.companies) {
-    const c = exactKeys(x, { id: "string", slug: "string", name: "string" }, "companies");
+    const c = exactKeys(x, flags ? { id: "string", slug: "string", name: "string", deletedAt: "time" } : { id: "string", slug: "string", name: "string" }, "companies");
+    if (c.deletedAt) deletedCompanies.add(c.id as string);
     if (companies.has(c.id as string) || companySlugs.has(c.slug as string)) fail("The backup repeats a company");
     if (!SLUG_RE.test(c.slug as string) || !(c.name as string).trim()) fail("The backup's companies are damaged");
     companies.set(c.id as string, c.slug as string); companySlugs.add(c.slug as string);
@@ -75,7 +93,10 @@ export function validateDirectoryMeta(p: DirectoryPayload): void {
   const scheduleKeys = new Set<string>();
   const schemas = new Set<string>();
   for (const x of d!.schedules) {
-    const s = exactKeys(x, { id: "string", companyId: "string", slug: "string", name: "string", schemaName: "string" }, "schedules");
+    const s = exactKeys(x, flags
+      ? { id: "string", companyId: "string", slug: "string", name: "string", schemaName: "string", deletedAt: "time", deletedWithCompany: "boolean" }
+      : { id: "string", companyId: "string", slug: "string", name: "string", schemaName: "string" }, "schedules");
+    if (s.deletedWithCompany === true && (!s.deletedAt || !deletedCompanies.has(s.companyId as string))) fail("The backup's schedules are damaged (deleted with a company that isn't)");
     const id = s.id as string;
     const key = JSON.stringify([s.companyId, s.slug]);
     if (schedules.has(id) || scheduleKeys.has(key) || schemas.has(s.schemaName as string)) fail("The backup repeats a schedule");
@@ -132,7 +153,8 @@ export type MetaRestoreResult = {
 
 export const ADDRESS_INVARIANT = "After this restore a company or schedule would not have exactly one current address. Nothing was changed.";
 
-/** Merge the file's names and addresses (format 5; earlier formats change nothing). In the
+/** Merge the file's names and addresses (format 5 and 6; earlier formats change nothing), and (card #719)
+ *  set the deleted flags (format 6; format 5: none deleted). In the
  *  caller's transaction, which holds the directory locks (lockDirectoryMeta, then the address tables). */
 export async function restoreDirectoryMeta(db: Db, payload: DirectoryPayload): Promise<MetaRestoreResult> {
   const out: MetaRestoreResult = { renamed: 0, keptAddresses: 0, skippedAddresses: 0, skippedEntities: 0 };
@@ -185,6 +207,30 @@ export async function restoreDirectoryMeta(db: Db, payload: DirectoryPayload): P
       out.renamed++;
     }
   }
+
+  // Card #719: the deleted flags of each file company and schedule here (format 5: nothing is deleted).
+  // Never on the first schedule or its company: they can't be deleted (the database refuses it too).
+  const first = (await db.query<{ id: string; companyId: string }>(`SELECT "id", "companyId" FROM yosched_dir."schedules" WHERE "schemaName" = 'public'`))[0];
+  for (const c of d.companies) {
+    if (!coHere.has(c.id) || c.id === first?.companyId) continue;
+    await db.exec(`UPDATE yosched_dir."companies" SET "deletedAt" = $2::timestamptz, "updatedAt" = now() WHERE "id" = $1 AND "deletedAt" IS DISTINCT FROM $2::timestamptz`,
+      c.id, c.deletedAt ?? null);
+  }
+  for (const s of d.schedules) {
+    if (!scHere.has(s.id) || s.id === first?.id) continue;
+    await db.exec(`UPDATE yosched_dir."schedules" SET "deletedAt" = $2::timestamptz, "deletedWithCompany" = $3, "updatedAt" = now()
+      WHERE "id" = $1 AND ("deletedAt" IS DISTINCT FROM $2::timestamptz OR "deletedWithCompany" IS DISTINCT FROM $3)`,
+      s.id, s.deletedAt ?? null, s.deletedWithCompany === true && !!s.deletedAt);
+  }
+  // Codex r1 (#4690): schedules here that the file doesn't name keep their own flags, so the merge can leave
+  // a mix no backup accepts. Make it whole, as a delete would have: (a) "deleted with its company" under a
+  // company that isn't deleted: still deleted, now on its own (it shows in the Deleted list); (b) a schedule
+  // that isn't deleted, under a deleted company: deleted with it (the company's Restore brings it back).
+  await db.exec(`UPDATE yosched_dir."schedules" s SET "deletedWithCompany" = false, "updatedAt" = now()
+    WHERE s."deletedWithCompany" AND NOT EXISTS (SELECT 1 FROM yosched_dir."companies" c WHERE c."id" = s."companyId" AND c."deletedAt" IS NOT NULL)`);
+  await db.exec(`UPDATE yosched_dir."schedules" s SET "deletedAt" = c."deletedAt", "deletedWithCompany" = true, "updatedAt" = now()
+    FROM yosched_dir."companies" c
+    WHERE c."id" = s."companyId" AND c."deletedAt" IS NOT NULL AND s."deletedAt" IS NULL AND s."schemaName" <> 'public'`);
 
   // 4. Every company and schedule: exactly one live address, equal to its slug.
   await assertAddressInvariant(db);

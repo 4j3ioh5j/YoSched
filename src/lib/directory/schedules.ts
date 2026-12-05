@@ -6,7 +6,10 @@ import { SCHEMA_NAME_RE } from "./db-url";
 
 /** Card #686: "rebuilding" is a schedule a rebuild from a logins backup made and has not finished (Resume or Discard). */
 export type ScheduleStatus = "provisioning" | "rebuilding" | "ready" | "failed" | "archived";
-export type ScheduleRow = { id: string; companyId: string; companySlug: string; slug: string; name: string; schemaName: string; status: ScheduleStatus };
+/** deleted (card #719): the schedule or its company is deleted. Its status is unchanged underneath, so the
+ *  readers that must still see it (migrations, directory writes, backups, first-run counts) do; every
+ *  reader that shows or opens schedules skips it. Absent = not deleted. */
+export type ScheduleRow = { id: string; companyId: string; companySlug: string; slug: string; name: string; schemaName: string; status: ScheduleStatus; deleted?: boolean };
 
 export const SCHEDULE_LIST_TTL_MS = 5_000;
 
@@ -21,13 +24,13 @@ function state(): CacheState {
 
 async function loadFromDirectory(): Promise<ScheduleRow[]> {
   const rows = await dirPrisma().schedule.findMany({
-    select: { id: true, companyId: true, slug: true, name: true, schemaName: true, status: true, company: { select: { slug: true } } },
+    select: { id: true, companyId: true, slug: true, name: true, schemaName: true, status: true, deletedAt: true, company: { select: { slug: true, deletedAt: true } } },
     orderBy: { createdAt: "asc" },
   });
   // A row whose schema name breaks the rule is never used (it would reach SQL unquoted).
   return rows
     .filter((r) => SCHEMA_NAME_RE.test(r.schemaName) && r.schemaName !== "yosched_dir")
-    .map(({ company, ...r }) => ({ ...r, companySlug: company.slug })) as ScheduleRow[];
+    .map(({ company, deletedAt, ...r }) => ({ ...r, companySlug: company.slug, deleted: deletedAt !== null || company.deletedAt !== null })) as ScheduleRow[];
 }
 
 /** Every schedule on this server, any status. */
@@ -61,6 +64,23 @@ export async function readySchedules(): Promise<ScheduleRow[]> {
  *  for every caller that decides what a restore or a write reaches. */
 export async function freshReadySchedules(): Promise<ScheduleRow[]> {
   return (await listSchedules({ fresh: true })).filter((s) => s.status === "ready");
+}
+
+/** Card #719: is this schedule (or its company) deleted right now? A fresh read of the directory (never
+ *  the cache): the write gate asks it AFTER a request has waited for the gate, so a request that waited
+ *  while its schedule was deleted never runs. Under a test's schedule list, that list answers. */
+export async function scheduleDeletedNow(id: string): Promise<boolean> {
+  const st = state();
+  if (st.loader) return (await st.loader()).find((s) => s.id === id)?.deleted === true;
+  const rows = await dirPrisma().$queryRawUnsafe<{ d: boolean }[]>(
+    `SELECT (s."deletedAt" IS NOT NULL OR c."deletedAt" IS NOT NULL) AS d
+       FROM yosched_dir."schedules" s JOIN yosched_dir."companies" c ON c."id" = s."companyId" WHERE s."id" = $1`, id);
+  return rows[0]?.d === true;
+}
+
+/** Card #719: true while a test's schedule list stands in for the directory (no database to ask). */
+export function scheduleListStubbed(): boolean {
+  return state().loader !== null;
 }
 
 /** One schedule by id; a miss rereads the directory once (a schedule made a moment ago). */

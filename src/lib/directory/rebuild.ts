@@ -1,7 +1,7 @@
-// Card #686: a server administrator rebuilds, from a logins backup (format 5), the companies and
+// Card #686: a server administrator rebuilds, from a logins backup (format 5 or 6), the companies and
 // schedules it names that this server doesn't have: the same ids, names and addresses (the retired
 // ones stay reserved for them), each schedule empty with the administrator in its Admin group, ready
-// for that schedule's own backup to be restored into it.
+// for that schedule's own backup to be restored into it. Card #719: deleted ones (format 6) come back deleted.
 //
 // One run at a time (the provisioning lock, held by ONE connection for the whole run: the session
 // lock survives COMMIT, so the run never waits on itself):
@@ -118,7 +118,8 @@ async function insertMissing(client: Client, actor: ActorClaims, payload: Direct
       const st = coHere.get(c.id);
       if (st === "active") continue; // this server has it
       if (st !== undefined) { out.skipped.push({ kind: "company", id: c.id, name: c.name, reason: "it is here but not in use" }); continue; }
-      if (coSlug.has(c.slug) || !(await tryInsert(client, `INSERT INTO yosched_dir."companies" ("id", "slug", "name", "status", "updatedAt") VALUES ($1, $2, $3, 'active', now())`, [c.id, c.slug, c.name]))) {
+      // Card #719: a company deleted in the file comes back deleted.
+      if (coSlug.has(c.slug) || !(await tryInsert(client, `INSERT INTO yosched_dir."companies" ("id", "slug", "name", "status", "deletedAt", "updatedAt") VALUES ($1, $2, $3, 'active', $4::timestamptz, now())`, [c.id, c.slug, c.name, c.deletedAt ?? null]))) {
         out.skipped.push({ kind: "company", id: c.id, name: c.name, reason: "its address is taken here" });
         continue;
       }
@@ -133,6 +134,8 @@ async function insertMissing(client: Client, actor: ActorClaims, payload: Direct
     }
 
     const toBuild: { id: string; companyId: string }[] = [];
+    // Card #719: which companies are deleted after the inserts above (here, or recreated deleted).
+    const coDeleted = new Set((await client.query<{ id: string }>(`SELECT "id" FROM yosched_dir."companies" WHERE "deletedAt" IS NOT NULL`)).rows.map((r) => r.id));
     for (const s of [...d.schedules].sort(byId)) {
       if (scHere.has(s.id)) continue; // this server has it
       const skip = (reason: string) => { out.skipped.push({ kind: "schedule", id: s.id, name: s.name, reason }); };
@@ -141,8 +144,9 @@ async function insertMissing(client: Client, actor: ActorClaims, payload: Direct
       if (!recreated.has(s.companyId) && co !== "active") { skip(co === undefined ? "its company was not rebuilt" : "its company is here but not in use"); continue; }
       if (schemas.has(s.schemaName)) { skip("its storage area already exists here"); continue; }
       if (scKey.has(key(s.companyId, s.slug)) || !(await tryInsert(client,
-        `INSERT INTO yosched_dir."schedules" ("id", "companyId", "slug", "name", "schemaName", "status", "updatedAt") VALUES ($1, $2, $3, $4, $5, 'rebuilding', now())`,
-        [s.id, s.companyId, s.slug, s.name, assertNewScheduleSchema(`s_${s.id}`)]))) { skip("its address is taken here"); continue; }
+        `INSERT INTO yosched_dir."schedules" ("id", "companyId", "slug", "name", "schemaName", "status", "deletedAt", "deletedWithCompany", "updatedAt") VALUES ($1, $2, $3, $4, $5, 'rebuilding', $6::timestamptz, $7, now())`,
+        // Card #719: a schedule deleted in the file comes back deleted ("with its company" only while that company is deleted here).
+        [s.id, s.companyId, s.slug, s.name, assertNewScheduleSchema(`s_${s.id}`), s.deletedAt ?? null, !!s.deletedAt && s.deletedWithCompany === true && coDeleted.has(s.companyId)]))) { skip("its address is taken here"); continue; }
       out.schedules++; toBuild.push({ id: s.id, companyId: s.companyId }); scKey.set(key(s.companyId, s.slug), s.id);
       for (const a of d.scheduleAddresses) {
         if (a.scheduleId !== s.id || a.live) continue;
@@ -227,7 +231,7 @@ async function withRunClient<T>(limitMs: number, fn: (client: Client) => Promise
 /** Rebuild what the logins backup names and this server doesn't have. Refused (nothing changed) when
  *  the actor's session ended, the actor isn't a server administrator, or first-run setup is open. */
 export async function rebuildFromLoginsBackup(actor: ActorClaims, payload: DirectoryPayload, hooks: RebuildHooks = {}): Promise<RebuildResult> {
-  if (payload.format !== 5 || !payload.directory) throw new BackupFileError("This logins backup is from an older YoSched: it doesn't list the companies and schedules. Make a new logins backup on the old server.");
+  if (payload.format < 5 || !payload.directory) throw new BackupFileError("This logins backup is from an older YoSched: it doesn't list the companies and schedules. Make a new logins backup on the old server.");
   validateDirectoryMeta(payload);
   const out: RebuildResult = { companies: 0, schedules: 0, skipped: [], skippedAddresses: 0, done: [], unfinished: [] };
   return withRunClient(PROVISION_TIMEOUT_MS * Math.max(1, payload.directory.schedules.length), async (client) => {

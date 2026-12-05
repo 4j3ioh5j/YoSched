@@ -6,6 +6,7 @@ import { canManageCompany } from "@/lib/directory/company-admin";
 import { CompanyExportError, exportCompanyPackage } from "@/lib/directory/company-package";
 import { MIN_PASSPHRASE } from "@/lib/backup/format";
 import { refusal } from "@/app/api/backup/http";
+import { COMPANY_DELETED } from "@/lib/directory/deleted-errors";
 
 // Card #612 S5b: download a whole company (every schedule and its administrators) as one package, to import
 // it on another server. Someone who manages the company AND can back up every one of its schedules.
@@ -15,8 +16,9 @@ async function handlePOST(req: Request) {
   if (r.error) return r.error;
   const body = await req.json().catch(() => null) as { companyId?: unknown; passphrase?: unknown } | null;
   const companyId = typeof body?.companyId === "string" ? body.companyId : "";
-  const c = companyId ? await dirPrisma().company.findUnique({ where: { id: companyId }, select: { status: true } }) : null;
+  const c = companyId ? await dirPrisma().company.findUnique({ where: { id: companyId }, select: { status: true, deletedAt: true } }) : null;
   if (!c || c.status !== "active") return NextResponse.json({ error: "Choose a company to export." }, { status: 400 });
+  if (c.deletedAt) return NextResponse.json({ error: COMPANY_DELETED }, { status: 410 }); // card #719 (before the authority: nobody manages it)
   if (!(await canManageCompany(r.actor.loginId, companyId))) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   const passphrase = typeof body?.passphrase === "string" ? body.passphrase : "";
   if (passphrase.length < MIN_PASSPHRASE) return NextResponse.json({ error: `The passphrase must be at least ${MIN_PASSPHRASE} characters` }, { status: 400 });

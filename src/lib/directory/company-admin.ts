@@ -21,6 +21,9 @@ export class CompanySlugTakenError extends Error {
 export class UnknownLoginError extends Error {
   constructor() { super("A server administrator must create this login first."); this.name = "UnknownLoginError"; }
 }
+import { CompanyDeletedError } from "./deleted-errors";
+export { CompanyDeletedError };
+
 export class NotCompanyAdminError extends Error {
   constructor() { super("You are no longer an administrator of this company."); this.name = "NotCompanyAdminError"; }
 }
@@ -29,8 +32,16 @@ type Db = Pick<DirTx, "$queryRawUnsafe">;
 
 /** The SQL that says whether login $1 may manage company $2 while it is active: a server administrator, or
  *  an administrator of that company. Card #612 S5b: a company that isn't active (one being imported) is
- *  managed by nobody, server administrators included, so nothing can be made in it from outside the import. */
-export const CAN_MANAGE_COMPANY_SQL = `SELECT 1 FROM yosched_dir."logins" l JOIN yosched_dir."companies" c ON c."id" = $2 AND c."status" = 'active'
+ *  managed by nobody, server administrators included, so nothing can be made in it from outside the import.
+ *  Card #719: nor a deleted company (until a server administrator restores it). */
+export const CAN_MANAGE_COMPANY_SQL = `SELECT 1 FROM yosched_dir."logins" l JOIN yosched_dir."companies" c ON c."id" = $2 AND c."status" = 'active' AND c."deletedAt" IS NULL
+  WHERE l."id" = $1 AND (l."isServerAdmin" OR EXISTS (
+  SELECT 1 FROM yosched_dir."company_admins" ca WHERE ca."companyId" = c."id" AND ca."loginId" = l."id"))`;
+
+/** Card #719: CAN_MANAGE_COMPANY_SQL for a company deleted or not. Only the ready flip of a schedule a
+ *  rebuild recreates (a server administrator, rechecked in the flip) uses it: a rebuild brings deleted
+ *  companies back deleted, and their schedules must still be made. */
+export const CAN_MANAGE_COMPANY_ANY_SQL = `SELECT 1 FROM yosched_dir."logins" l JOIN yosched_dir."companies" c ON c."id" = $2 AND c."status" = 'active'
   WHERE l."id" = $1 AND (l."isServerAdmin" OR EXISTS (
   SELECT 1 FROM yosched_dir."company_admins" ca WHERE ca."companyId" = c."id" AND ca."loginId" = l."id"))`;
 
@@ -42,11 +53,11 @@ export async function canManageCompany(loginId: string, companyId: string, db: D
 export type ManagedCompany = { id: string; slug: string; name: string };
 
 /** The active companies this login manages: every one for a server administrator, otherwise the
- *  ones it administers. Sorted by name. */
+ *  ones it administers. Sorted by name. Card #719: never a deleted one. */
 export async function managedCompanies(loginId: string): Promise<ManagedCompany[]> {
   const rows = await dirPrisma().$queryRawUnsafe<ManagedCompany[]>(
     `SELECT c."id", c."slug", c."name" FROM yosched_dir."companies" c
-      WHERE c."status" = 'active' AND (
+      WHERE c."status" = 'active' AND c."deletedAt" IS NULL AND (
         EXISTS (SELECT 1 FROM yosched_dir."logins" l WHERE l."id" = $1 AND l."isServerAdmin")
         OR EXISTS (SELECT 1 FROM yosched_dir."company_admins" ca JOIN yosched_dir."logins" l ON l."id" = ca."loginId"
                     WHERE ca."companyId" = c."id" AND ca."loginId" = $1))
@@ -54,11 +65,11 @@ export async function managedCompanies(loginId: string): Promise<ManagedCompany[
   return rows;
 }
 
-/** Is this login an administrator of any active company? */
+/** Is this login an administrator of any active company (card #719: not a deleted one)? */
 export async function isAnyCompanyAdmin(loginId: string): Promise<boolean> {
   const rows = await dirPrisma().$queryRawUnsafe<unknown[]>(
     `SELECT 1 FROM yosched_dir."company_admins" ca JOIN yosched_dir."companies" c ON c."id" = ca."companyId"
-      WHERE ca."loginId" = $1 AND c."status" = 'active' LIMIT 1`, loginId);
+      WHERE ca."loginId" = $1 AND c."status" = 'active' AND c."deletedAt" IS NULL LIMIT 1`, loginId);
   return rows.length > 0;
 }
 
@@ -105,8 +116,9 @@ export async function addCompanyAdmin(actor: ActorClaims, companyId: string, ema
   // role insert's foreign-key check holds that row too; taken after the logins, it deadlocked with a rename.
   return dirWrite({ actor, requireServerAdmin: true, logins: [target.id], companies: [companyId] }, async (tx, ctx) => {
     if (!ctx.logins.has(target.id)) throw new UnknownLoginError(); // deleted since the lookup
-    const company = await tx.company.findUnique({ where: { id: companyId }, select: { status: true } });
+    const company = await tx.company.findUnique({ where: { id: companyId }, select: { status: true, deletedAt: true } });
     if (!company || company.status !== "active") throw new CompanyInputError("Choose a company.");
+    if (company.deletedAt) throw new CompanyDeletedError(); // card #719
     await tx.companyAdmin.upsert({
       where: { companyId_loginId: { companyId, loginId: target.id } },
       create: { companyId, loginId: target.id, createdBy: actor.loginId },

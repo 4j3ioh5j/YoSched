@@ -43,14 +43,15 @@ async function file(): Promise<DirectoryPayload> {
   m.scheduleAddresses = m.scheduleAddresses.filter((a) => !mine.has(a.scheduleId));
   p.companyAdmins = (p.companyAdmins ?? []).filter((a) => !mine.has(a.companyId));
   p.companyAdmins.push({ companyId: NORTH, companySlug: "north", loginId: "lco" });
-  m.companies.push({ id: NORTH, slug: "north", name: "North" }, { id: SOUTH, slug: "south", name: "South" });
+  // Card #719: format 6 carries the deleted flags (none deleted here).
+  m.companies.push({ id: NORTH, slug: "north", name: "North", deletedAt: null }, { id: SOUTH, slug: "south", name: "South", deletedAt: null });
   m.companyAddresses.push(
     { slug: "north", companyId: NORTH, live: true }, { slug: "north-old", companyId: NORTH, live: false },
     { slug: "south", companyId: SOUTH, live: true });
   m.schedules.push(
-    { id: SA, companyId: NORTH, slug: "a", name: "Alpha", schemaName: `s_${SA}` },
-    { id: SB, companyId: NORTH, slug: "b", name: "Bravo", schemaName: `s_${SB}` },
-    { id: SC, companyId: SOUTH, slug: "c", name: "Charlie", schemaName: `s_${SC}` });
+    { id: SA, companyId: NORTH, slug: "a", name: "Alpha", schemaName: `s_${SA}`, deletedAt: null, deletedWithCompany: false },
+    { id: SB, companyId: NORTH, slug: "b", name: "Bravo", schemaName: `s_${SB}`, deletedAt: null, deletedWithCompany: false },
+    { id: SC, companyId: SOUTH, slug: "c", name: "Charlie", schemaName: `s_${SC}`, deletedAt: null, deletedWithCompany: false });
   m.scheduleAddresses.push(
     { companyId: NORTH, slug: "a", scheduleId: SA, live: true }, { companyId: NORTH, slug: "a-old", scheduleId: SA, live: false },
     { companyId: NORTH, slug: "b", scheduleId: SB, live: true },

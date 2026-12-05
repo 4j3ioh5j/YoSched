@@ -6,6 +6,7 @@ import { canManageCompany, NotCompanyAdminError } from "@/lib/directory/company-
 import { SlugTakenError } from "@/lib/directory/provision";
 import { copySchedule, CopyNotAllowedError, CopySourceVersionError } from "@/lib/directory/copy-schedule";
 import { checkScheduleInput } from "@/lib/directory/schedule-input";
+import { SCHEDULE_DELETED, ScheduleDeletedError, CompanyDeletedError } from "@/lib/directory/deleted-errors";
 
 // Card #612 S3b/S4: a server administrator (or, S4, an administrator of the company) who can back up a schedule copies it into the same company,
 // with or without who has access. The copy never carries the source's backup key.
@@ -17,8 +18,9 @@ async function handlePOST(req: Request) {
   const input = checkScheduleInput(body ?? {});
   if ("error" in input) return NextResponse.json({ error: input.error }, { status: 400 });
   const sourceId = typeof body?.sourceScheduleId === "string" ? body.sourceScheduleId : "";
-  const source = sourceId ? await dirPrisma().schedule.findUnique({ where: { id: sourceId }, select: { id: true, companyId: true, status: true, company: { select: { slug: true } } } }) : null;
+  const source = sourceId ? await dirPrisma().schedule.findUnique({ where: { id: sourceId }, select: { id: true, companyId: true, status: true, deletedAt: true, company: { select: { slug: true, deletedAt: true } } } }) : null;
   if (!source || source.status !== "ready") return NextResponse.json({ error: "Choose a schedule to copy." }, { status: 400 });
+  if (source.deletedAt || source.company?.deletedAt) return NextResponse.json({ error: SCHEDULE_DELETED }, { status: 410 }); // card #719
   // Card #612 S4: a server administrator, or an administrator of this company (checked again in the ready flip).
   if (!(await canManageCompany(r.actor.loginId, source.companyId))) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   const me = await dirPrisma().login.findUnique({ where: { id: r.actor.loginId }, select: { name: true } });
@@ -31,6 +33,7 @@ async function handlePOST(req: Request) {
     if (e instanceof NotCompanyAdminError) return NextResponse.json({ error: e.message }, { status: 403 });
     if (e instanceof CopyNotAllowedError) return NextResponse.json({ error: e.message }, { status: 403 });
     if (e instanceof CopySourceVersionError) return NextResponse.json({ error: e.message }, { status: 503 });
+    if (e instanceof ScheduleDeletedError || e instanceof CompanyDeletedError) return NextResponse.json({ error: e.message }, { status: 410 }); // card #719
     throw e;
   }
 }

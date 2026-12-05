@@ -21,7 +21,8 @@ import { readCatalog, type Db } from "@/lib/backup/engine";
 import { topoOrder } from "@/lib/backup/tables";
 import { dirWritePlan, DIR_TOUCHED_TABLES, SCHEDULES_SHARE_LOCK_SQL } from "@/lib/directory/dir-write";
 import { lockForDirectoryReplace } from "@/lib/backup/directory-restore";
-import { CAN_MANAGE_COMPANY_SQL } from "@/lib/directory/company-admin";
+import { CAN_MANAGE_COMPANY_SQL, CAN_MANAGE_COMPANY_ANY_SQL } from "@/lib/directory/company-admin";
+import { DELETE_SQL } from "@/lib/directory/delete";
 import { REBUILD_TX1_LOCKS } from "@/lib/directory/rebuild";
 import { FIRST_RUN_TABLES, FIRST_SCHEDULE_COUNT_SQL, FIRST_SCHEDULE_LOCK_SQL } from "@/lib/directory/provision";
 
@@ -83,6 +84,9 @@ function resetSql(): string {
   // access actors run as a company administrator and deleteLogin's role cleanup has a row to remove.
   out.push(`DELETE FROM yosched_dir."company_admins"`, `DELETE FROM yosched_dir."access_log"`,
     `INSERT INTO yosched_dir."company_admins" ("companyId","loginId") VALUES ('${COMPANY}','lD'), ('${COMPANY}','lA')`);
+  // Card #719: nothing deleted at the start of a run.
+  out.push(`UPDATE yosched_dir."schedules" SET "deletedAt" = NULL, "deletedWithCompany" = false WHERE "deletedAt" IS NOT NULL OR "deletedWithCompany"`,
+    `UPDATE yosched_dir."companies" SET "deletedAt" = NULL WHERE "deletedAt" IS NOT NULL`);
   out.push(`SET session_replication_role = origin`);
   return out.join(";\n");
 }
@@ -110,6 +114,8 @@ function accessChange(action: "grant" | "revoke"): Actor {
     s(`SHARE ROW EXCLUSIVE ${sb.schema}.users`, `LOCK TABLE "${sb.schema}"."users" IN SHARE ROW EXCLUSIVE MODE`),
     s("actor login FOR SHARE", `SELECT "sessionVersion", "isServerAdmin" FROM yosched_dir."logins" WHERE "id" = 'lD' FOR SHARE`),
     s("epoch", `SELECT "epoch" FROM yosched_dir."auth_state" WHERE "id" = 'default'`),
+    s("deleted? (card #719)", `SELECT (sc."deletedAt" IS NOT NULL OR c."deletedAt" IS NOT NULL) AS d FROM yosched_dir."schedules" sc
+      JOIN yosched_dir."companies" c ON c."id" = sc."companyId" WHERE sc."id" = '${sb.id}'`),
     s("company role FOR SHARE", `SELECT 1 FROM yosched_dir."company_admins" ca JOIN yosched_dir."companies" c ON c."id" = ca."companyId"
       JOIN yosched_dir."schedules" sc ON sc."companyId" = c."id" WHERE sc."id" = '${sb.id}' AND ca."loginId" = 'lD' AND c."status" = 'active' FOR SHARE OF ca`),
   ];
@@ -185,7 +191,7 @@ function rebuildFlipActor(): Actor {
     s("row FOR UPDATE", `SELECT "status" FROM yosched_dir."schedules" WHERE "id" = '${REBUILD_FLIP}' FOR UPDATE`),
     readyRead,
     ...recheckAdmin("lC"),
-    s("may manage the company FOR KEY SHARE", `${CAN_MANAGE_COMPANY_SQL.replace("$1", "'lC'").replace("$2", `'${COMPANY}'`)} FOR KEY SHARE OF l`),
+    s("may manage the company FOR KEY SHARE", `${CAN_MANAGE_COMPANY_ANY_SQL.replace("$1", "'lC'").replace("$2", `'${COMPANY}'`)} FOR KEY SHARE OF l`),
     s("linked logins FOR KEY SHARE", `SELECT "id" FROM yosched_dir."logins" WHERE "id" = ANY(ARRAY['lC']) ORDER BY "id" FOR KEY SHARE`),
     s("UPDATE row (the flip)", `UPDATE yosched_dir."schedules" SET "updatedAt" = now() WHERE "id" = '${REBUILD_FLIP}'`),
   ] };
@@ -200,6 +206,70 @@ function rebuildDiscardActor(): Actor {
     s("DROP SCHEMA", `DROP SCHEMA IF EXISTS "s_${REBUILD_DISCARD}" CASCADE`),
     s("DELETE row (cascade → schedule_addresses)", `DELETE FROM yosched_dir."schedules" WHERE "id" = '${REBUILD_DISCARD}'`),
     s("INSERT row back (trigger → schedule_addresses)", `INSERT INTO yosched_dir."schedules" ("id","companyId","slug","name","schemaName","status","updatedAt") VALUES ('${REBUILD_DISCARD}','${COMPANY}','rd','RD','s_${REBUILD_DISCARD}','rebuilding',now())`),
+  ] };
+}
+/** Card #719: a second company with one ready schedule (no storage area), for the company delete and
+ *  restore actors; and the statements of src/lib/directory/delete.ts (its exported SQL), with the
+ *  parameters filled in. */
+const DEL_COMPANY = "cdel000000000000000000cc";
+const DEL_SCHEDULE = "sdel000000000000000000dd";
+const fill = (sql: string, ...p: string[]) => p.reduce((q, v, i) => q.split(`$${i + 1}`).join(`'${v}'`), sql);
+/** Step 4 of a delete: ACCESS SHARE on the checked tables of every ready schedule, in id order (the
+ *  schedules without a storage area have none), each schedule's in DIR_TOUCHED_TABLES order. */
+const deleteCheckedTables = (): Step[] => [
+  s("ready schedules", DELETE_SQL.readySchedules),
+  ...SCHEDULES.flatMap((sc) => DIR_TOUCHED_TABLES.map((t) => s(`ACCESS SHARE ${sc.schema}.${t}`, `LOCK TABLE "${sc.schema}"."${t}" IN ACCESS SHARE MODE`))),
+];
+const deleteRecheck = (login: string): Step[] => [
+  s("actor login FOR KEY SHARE", fill(DELETE_SQL.actorLogin, login)),
+  s("epoch", DELETE_SQL.epoch),
+];
+const deleteAssert: Step[] = [s("advisory", ADVISORY), s("assert", DELETE_SQL.assert)];
+function deleteScheduleActor(): Actor {
+  const sb = SCHEDULES[0];
+  return { name: "deleteSchedule (s_b)", scheduleWriter: true, steps: [
+    s("ROW EXCLUSIVE yosched_dir.schedules", DELETE_SQL.lockSchedules),
+    s("schedule row FOR UPDATE", fill(DELETE_SQL.scheduleForUpdate, sb.id)),
+    ...deleteCheckedTables(),
+    ...deleteRecheck("lC"),
+    s("may manage the company FOR KEY SHARE", `${CAN_MANAGE_COMPANY_SQL.replace("$1", "'lC'").replace("$2", `'${COMPANY}'`)} FOR KEY SHARE OF l`),
+    s("company deleted?", `SELECT "deletedAt" IS NOT NULL AS d FROM yosched_dir."companies" WHERE "id" = '${COMPANY}'`),
+    s("UPDATE schedule deletedAt (trigger reads companies)", fill(DELETE_SQL.deleteSchedule, sb.id)),
+    ...deleteAssert,
+  ] };
+}
+function restoreScheduleActor(): Actor {
+  const sb = SCHEDULES[0];
+  return { name: "restoreSchedule (s_b)", steps: [
+    s("ROW EXCLUSIVE yosched_dir.schedules", DELETE_SQL.lockSchedules),
+    s("company row FOR SHARE", fill(DELETE_SQL.companyForShare, COMPANY)),
+    s("schedule row FOR UPDATE", fill(DELETE_SQL.scheduleForUpdate, sb.id)),
+    ...deleteRecheck("lC"),
+    s("UPDATE schedule restored", fill(DELETE_SQL.restoreSchedule, sb.id)),
+  ] };
+}
+function deleteCompanyActor(): Actor {
+  return { name: "deleteCompany (cdel)", scheduleWriter: true, steps: [
+    s("ROW EXCLUSIVE yosched_dir.schedules", DELETE_SQL.lockSchedules),
+    s("ROW EXCLUSIVE yosched_dir.companies", DELETE_SQL.lockCompanies),
+    s("company row FOR UPDATE", fill(DELETE_SQL.companyForUpdate, DEL_COMPANY)),
+    s("its schedule rows FOR UPDATE", fill(DELETE_SQL.companySchedulesForUpdate, DEL_COMPANY)),
+    ...deleteCheckedTables(),
+    ...deleteRecheck("lC"),
+    s("UPDATE company deletedAt (trigger)", fill(DELETE_SQL.deleteCompany, DEL_COMPANY)),
+    s("UPDATE its schedules deletedAt (trigger)", fill(DELETE_SQL.deleteCompanySchedules, DEL_COMPANY)),
+    ...deleteAssert,
+  ] };
+}
+function restoreCompanyActor(): Actor {
+  return { name: "restoreCompany (cdel)", steps: [
+    s("ROW EXCLUSIVE yosched_dir.schedules", DELETE_SQL.lockSchedules),
+    s("ROW EXCLUSIVE yosched_dir.companies", DELETE_SQL.lockCompanies),
+    s("company row FOR UPDATE", fill(DELETE_SQL.companyForUpdate, DEL_COMPANY)),
+    s("its schedule rows FOR UPDATE", fill(DELETE_SQL.companySchedulesForUpdate, DEL_COMPANY)),
+    ...deleteRecheck("lC"),
+    s("UPDATE company restored", fill(DELETE_SQL.restoreCompany, DEL_COMPANY)),
+    s("UPDATE its schedules restored", fill(DELETE_SQL.restoreCompanySchedules, DEL_COMPANY)),
   ] };
 }
 const lockTouched = (mode: string): Step[] =>
@@ -312,6 +382,11 @@ function actors(v: Variant): Actor[] {
       rebuildTx1Actor(),
       rebuildFlipActor(),
       rebuildDiscardActor(),
+      // Card #719: delete and restore.
+      deleteScheduleActor(),
+      restoreScheduleActor(),
+      deleteCompanyActor(),
+      restoreCompanyActor(),
     ]),
   ];
 }
@@ -387,6 +462,10 @@ beforeAll(async () => {
   await pg.admin.query(`INSERT INTO yosched_dir."schedules" ("id","companyId","slug","name","schemaName","status","updatedAt") VALUES
     ($1,'cmain0000000000000000000','rf','RF',$3,'rebuilding',now()), ($2,'cmain0000000000000000000','rd','RD',$4,'rebuilding',now())`,
     [REBUILD_FLIP, REBUILD_DISCARD, `s_${REBUILD_FLIP}`, `s_${REBUILD_DISCARD}`]);
+  // Card #719: the company the delete and restore actors work on, with one ready schedule (no storage area).
+  await pg.admin.query(`INSERT INTO yosched_dir."companies" ("id","slug","name","status","updatedAt") VALUES ($1,'del','Del','active',now())`, [DEL_COMPANY]);
+  await pg.admin.query(`INSERT INTO yosched_dir."schedules" ("id","companyId","slug","name","schemaName","status","updatedAt") VALUES ($1,$2,'d','D',$3,'ready',now())`,
+    [DEL_SCHEDULE, DEL_COMPANY, `s_${DEL_SCHEDULE}`]);
   // The real migrations: the directory's server_settings and its mirror, and the first schedule's
   // reverse mirror (prisma/migrations/20261226000000_server_settings_612, via pg-harness).
   const { rows } = await pg.admin.query(`SELECT to_regclass('yosched_dir.server_settings') AS t,

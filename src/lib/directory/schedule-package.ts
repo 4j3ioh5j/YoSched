@@ -19,6 +19,7 @@ import { loginMayBeGranted } from "./access";
 import { readSourceSnapshot } from "./copy-schedule";
 import { provisionSchedule } from "./provision";
 import { SCHEDULE_MIGRATIONS } from "./schedule-migrations.generated";
+import { ScheduleDeletedError } from "./deleted-errors";
 
 export const PACKAGE_KIND = "schedule-package";
 export type PackageLogin = { id: string; email: string | null; name: string };
@@ -52,8 +53,9 @@ export class PackageSourceError extends Error {
  *  caller checks the company authority. Links to a login deleted since the snapshot are cleared in the
  *  package (the row stays, unlinked), and the SMTP password stays on this server. */
 export async function buildPackage(o: { scheduleId: string; actorLoginId: string }, hooks: { afterSnapshot?: () => Promise<void> } = {}): Promise<SchedulePackage> {
-  const s = await dirPrisma().schedule.findUnique({ where: { id: o.scheduleId }, select: { slug: true, name: true, status: true, company: { select: { slug: true, name: true } } } });
+  const s = await dirPrisma().schedule.findUnique({ where: { id: o.scheduleId }, select: { slug: true, name: true, status: true, deletedAt: true, company: { select: { slug: true, name: true, deletedAt: true } } } });
   if (!s || s.status !== "ready") throw new PackageSourceError();
+  if (s.deletedAt || s.company.deletedAt) throw new ScheduleDeletedError(); // card #719: restore it first
   const backup = await readSourceSnapshot(o.scheduleId, o.actorLoginId);
   await hooks.afterSnapshot?.();
 

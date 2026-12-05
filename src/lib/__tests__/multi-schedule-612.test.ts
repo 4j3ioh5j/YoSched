@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -53,7 +53,10 @@ beforeAll(async () => {
   delete env.DATABASE_URL;
   const tablesSql = execFileSync("npx", ["prisma", "migrate", "diff", "--from-empty", "--to-schema", "prisma/schema.prisma", "--script"], { cwd: ROOT, env, encoding: "utf8" })
     .replace(/^CREATE SCHEMA IF NOT EXISTS "public";$/m, "");
-  const dirSql = readFileSync(path.join(ROOT, "prisma/dir/migrations/20261203000000_directory_612/migration.sql"), "utf8");
+  // Every directory migration, in order (card #719: the schedule list reads the deleted flags).
+  const dirDir = path.join(ROOT, "prisma/dir/migrations");
+  const dirSql = readdirSync(dirDir).filter((d) => /^\d{14}_/.test(d)).sort()
+    .map((d) => readFileSync(path.join(dirDir, d, "migration.sql"), "utf8")).join(";\n");
   const { REQUIRED_MIGRATION } = await import("@/lib/schema-version");
 
   admin = pg.getPgClient("ys");

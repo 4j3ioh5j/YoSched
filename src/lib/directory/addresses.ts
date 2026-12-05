@@ -7,18 +7,35 @@ import { dirPrisma } from "./client";
 // never land in a schedule it wasn't sent to.
 
 /** The current "<company>/<schedule>" of the ready schedule this address belongs to (live or
- *  retired), or null when it names none. A live address returns itself. */
+ *  retired), or null when it names none (card #719: or the schedule or its company is deleted). A live
+ *  address returns itself. */
 export async function currentAddress(company: string, schedule: string): Promise<string | null> {
   if (!company || !schedule) return null;
   const rows = await dirPrisma().$queryRawUnsafe<{ co: string; sl: string }[]>(
     `SELECT c."slug" AS co, s."slug" AS sl
        FROM yosched_dir."company_addresses" ca
        JOIN yosched_dir."schedule_addresses" sa ON sa."companyId" = ca."companyId" AND sa."slug" = $2
-       JOIN yosched_dir."schedules" s ON s."id" = sa."scheduleId" AND s."status" = 'ready'
-       JOIN yosched_dir."companies" c ON c."id" = s."companyId" AND c."status" = 'active'
+       JOIN yosched_dir."schedules" s ON s."id" = sa."scheduleId" AND s."status" = 'ready' AND s."deletedAt" IS NULL
+       JOIN yosched_dir."companies" c ON c."id" = s."companyId" AND c."status" = 'active' AND c."deletedAt" IS NULL
       WHERE ca."slug" = $1
       LIMIT 1`, company, schedule);
   return rows[0] ? `${rows[0].co}/${rows[0].sl}` : null;
+}
+
+/** Card #719: does this address (live or retired) belong to a deleted schedule, or to a schedule of a
+ *  deleted company? Asked only where it would otherwise be "not found", so a page or a call there says
+ *  "This schedule was deleted" instead. */
+export async function deletedAddress(company: string, schedule: string): Promise<boolean> {
+  if (!company || !schedule) return false;
+  const rows = await dirPrisma().$queryRawUnsafe<unknown[]>(
+    `SELECT 1
+       FROM yosched_dir."company_addresses" ca
+       JOIN yosched_dir."schedule_addresses" sa ON sa."companyId" = ca."companyId" AND sa."slug" = $2
+       JOIN yosched_dir."schedules" s ON s."id" = sa."scheduleId"
+       JOIN yosched_dir."companies" c ON c."id" = s."companyId"
+      WHERE ca."slug" = $1 AND (s."deletedAt" IS NOT NULL OR c."deletedAt" IS NOT NULL)
+      LIMIT 1`, company, schedule);
+  return rows.length > 0;
 }
 
 /** The page address an old one forwards to: the current address plus the rest of the path (and

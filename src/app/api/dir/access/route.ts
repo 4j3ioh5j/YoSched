@@ -9,6 +9,7 @@ import { canManageCompany, NotCompanyAdminError, UnknownLoginError } from "@/lib
 import { dirPrisma } from "@/lib/directory/client";
 import { AdminGuardError } from "@/lib/user-lifecycle";
 import { generatePassword } from "@/lib/generate-password";
+import { SCHEDULE_DELETED } from "@/lib/directory/deleted-errors";
 
 // Card #612 S4: the manage-access page gives or takes away a login's access to one schedule. A server
 // administrator or an administrator of the schedule's company. Sign-in details are never changed
@@ -23,8 +24,10 @@ async function handlePOST(req: Request) {
   const action = body?.action === "grant" || body?.action === "revoke" ? body.action : null;
   const email = typeof body?.email === "string" ? body.email.trim() : ""; // as sign-in matches it: never lowercased (S4 r1)
   if (!scheduleId || !action || !email) return NextResponse.json({ error: "Choose a schedule, an action and a login." }, { status: 400 });
-  const schedule = await dirPrisma().schedule.findUnique({ where: { id: scheduleId }, select: { companyId: true, status: true } });
+  const schedule = await dirPrisma().schedule.findUnique({ where: { id: scheduleId }, select: { companyId: true, status: true, deletedAt: true, company: { select: { deletedAt: true } } } });
   if (!schedule || schedule.status !== "ready") return NextResponse.json({ error: "No such schedule." }, { status: 404 });
+  // Card #719 (checked again in changeAccess, under the schedule's gate and lock).
+  if (schedule.deletedAt || schedule.company?.deletedAt) return NextResponse.json({ error: SCHEDULE_DELETED }, { status: 410 });
   if (!(await canManageCompany(r.actor.loginId, schedule.companyId))) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
   let login = await findLoginByEmail(email);

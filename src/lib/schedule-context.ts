@@ -1,12 +1,16 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { getSchedule, findScheduleBySlugs, type ScheduleRow } from "@/lib/directory/schedules";
+import { getSchedule, findScheduleBySlugs, scheduleListStubbed, type ScheduleRow } from "@/lib/directory/schedules";
 import { SCHEDULE_HEADER } from "@/lib/address";
+import { ScheduleDeletedError } from "@/lib/directory/deleted-errors";
+export { ScheduleDeletedError } from "@/lib/directory/deleted-errors";
 
 // Card #612: which schedule a piece of work belongs to. Every database call resolves it:
 //   1. the schedule this async context runs in (runInSchedule: a gated request, a backup job);
 //   2. the schedule the request's address names: the middleware turns /<company>/<schedule>/…
 //      into the x-yosched-schedule header (it deletes any header a client sent);
 //   3. otherwise NoScheduleError: never a guess (S3a removed S1's "the only ready schedule").
+// Card #719: a deleted schedule (or one of a deleted company), at its live address or a retired one,
+// is ScheduleDeletedError (410; a page shows the deleted notice).
 // A request resolves once, when it takes the write gate (src/lib/write-gate.ts), and then runs
 // inside runInSchedule, so all its statements and transactions use the same schedule.
 
@@ -40,6 +44,7 @@ export function runInSchedule<T>(ref: ScheduleRef, fn: () => T): T {
 export async function runInScheduleId<T>(id: string, fn: () => Promise<T>): Promise<T> {
   const row = await getSchedule(id);
   if (!row) throw new NoScheduleError(`No schedule ${id}`);
+  if (row.deleted) throw new ScheduleDeletedError();
   if (row.status !== "ready") throw new ScheduleUnavailableError(`Schedule ${row.slug} is ${row.status}`);
   return runInSchedule(row, fn);
 }
@@ -81,7 +86,15 @@ export async function resolveSchedule(): Promise<ScheduleRef> {
     const parts = value.split("/");
     if (parts.length !== 2 || !parts[0] || !parts[1]) throw new NoScheduleError("This schedule was not found");
     const row = await findScheduleBySlugs(parts[0], parts[1]);
-    if (!row) throw new NoScheduleError("This schedule was not found at this address. Reload the page to continue.");
+    if (!row) {
+      // Card #719: a retired address of a deleted schedule (or company) says so, rather than "not found".
+      if (!scheduleListStubbed()) {
+        const { deletedAddress } = await import("@/lib/directory/addresses");
+        if (await deletedAddress(parts[0], parts[1])) throw new ScheduleDeletedError();
+      }
+      throw new NoScheduleError("This schedule was not found at this address. Reload the page to continue.");
+    }
+    if (row.deleted) throw new ScheduleDeletedError();
     if (row.status !== "ready") throw new ScheduleUnavailableError("This schedule isn't available right now. Try again in a minute.");
     return { id: row.id, schemaName: row.schemaName };
   }

@@ -75,10 +75,11 @@ describe("card #683: the logins backup carries the names and addresses (format 5
   it("every active company, ready schedule and address they ever had", async () => {
     await renameSb("b2", "B two");
     const p = await file();
-    expect(p.format).toBe(5);
+    expect(p.format).toBe(6); // card #719: 6 adds the deleted flags
     expect(p.directory).toEqual({
-      companies: [{ id: CO, slug: "main", name: "Main" }],
-      schedules: [{ id: SB, companyId: CO, slug: "b2", name: "B two", schemaName: SB_SCHEMA }, { id: MAIN, companyId: CO, slug: "main", name: "Main", schemaName: "public" }],
+      companies: [{ id: CO, slug: "main", name: "Main", deletedAt: null }],
+      schedules: [{ id: SB, companyId: CO, slug: "b2", name: "B two", schemaName: SB_SCHEMA, deletedAt: null, deletedWithCompany: false },
+        { id: MAIN, companyId: CO, slug: "main", name: "Main", schemaName: "public", deletedAt: null, deletedWithCompany: false }],
       companyAddresses: [{ slug: "main", companyId: CO, live: true }],
       scheduleAddresses: [
         { companyId: CO, slug: "b", scheduleId: SB, live: false },
@@ -183,9 +184,9 @@ describe("card #683: a restore merges the names and addresses", () => {
 
   it("a company or schedule this server doesn't have is skipped and counted; its addresses aren't added", async () => {
     const p = await file();
-    p.directory!.companies.push({ id: "cgone00000000000000000000", slug: "gone", name: "Gone" });
+    p.directory!.companies.push({ id: "cgone00000000000000000000", slug: "gone", name: "Gone", deletedAt: null });
     p.directory!.companyAddresses.push({ slug: "gone", companyId: "cgone00000000000000000000", live: true });
-    p.directory!.schedules.push({ id: "sgone00000000000000000000", companyId: CO, slug: "gone", name: "Gone", schemaName: "s_sgone00000000000000000000" });
+    p.directory!.schedules.push({ id: "sgone00000000000000000000", companyId: CO, slug: "gone", name: "Gone", schemaName: "s_sgone00000000000000000000", deletedAt: null, deletedWithCompany: false });
     p.directory!.scheduleAddresses.push({ companyId: CO, slug: "gone", scheduleId: "sgone00000000000000000000", live: true });
     const before = await names();
     const { r } = await replace(p);

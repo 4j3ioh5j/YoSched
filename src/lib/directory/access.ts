@@ -6,6 +6,7 @@ import { assertUsersAdminSurvives, isConcurrentChangeFailure } from "@/lib/user-
 import { assertSchemaName } from "./db-url";
 import { SessionEndedError, type ActorClaims } from "./dir-write";
 import { NotCompanyAdminError } from "./company-admin";
+import { SCHEDULE_DELETED, ScheduleDeletedError } from "./deleted-errors";
 
 // Card #612 S4: give or take away a login's access to one schedule (the manage-access page). A
 // server administrator, or an administrator of the schedule's company. Access is the schedule's
@@ -41,6 +42,7 @@ export function loginMayBeGranted(login: { id: string }): boolean {
 export type AccessChange = { scheduleId: string; action: "grant" | "revoke"; targetLoginId: string; groupId?: string };
 
 export async function changeAccess(actor: ActorClaims, c: AccessChange): Promise<{ userId: string; groupName: string | null }> {
+  // Card #719: a deleted schedule (runInScheduleId, or the recheck below) answers 410.
   return gateFor(c.scheduleId).shared(() => runInScheduleId(c.scheduleId, async () => {
     const ref = currentScheduleRef();
     if (!ref) throw new Error("no schedule");
@@ -53,6 +55,11 @@ export async function changeAccess(actor: ActorClaims, c: AccessChange): Promise
           `SELECT "sessionVersion", "isServerAdmin" FROM yosched_dir."logins" WHERE "id" = $1 FOR SHARE`, actor.loginId))[0];
         const epoch = (await tx.$queryRawUnsafe<{ epoch: string }[]>(`SELECT "epoch" FROM yosched_dir."auth_state" WHERE "id" = 'default'`))[0]?.epoch;
         if (!me || me.sessionVersion !== actor.sv || !epoch || epoch !== actor.ep) throw new SessionEndedError();
+        // Card #719: a delete holds this schedule's gate exclusive; read again here, under the gate and the lock.
+        const gone = (await tx.$queryRawUnsafe<{ d: boolean }[]>(
+          `SELECT (s."deletedAt" IS NOT NULL OR c."deletedAt" IS NOT NULL) AS d FROM yosched_dir."schedules" s
+             JOIN yosched_dir."companies" c ON c."id" = s."companyId" WHERE s."id" = $1`, c.scheduleId))[0]?.d;
+        if (gone !== false) throw new AccessError(SCHEDULE_DELETED, 410);
         if (!me.isServerAdmin) {
           const role = await tx.$queryRawUnsafe<unknown[]>(
             `SELECT 1 FROM yosched_dir."company_admins" ca JOIN yosched_dir."companies" c ON c."id" = ca."companyId"
@@ -93,7 +100,10 @@ export async function changeAccess(actor: ActorClaims, c: AccessChange): Promise
       }
       throw e;
     }
-  }));
+  })).catch((e) => {
+    if (e instanceof ScheduleDeletedError) throw new AccessError(e.message, 410);
+    throw e;
+  });
 }
 
 type Tx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];

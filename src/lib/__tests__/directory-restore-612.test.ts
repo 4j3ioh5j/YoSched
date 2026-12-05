@@ -324,7 +324,7 @@ describe("card #612 S3a: the logins backup carries the server's security setting
     await q(`INSERT INTO public.scheduling_preferences (id) VALUES ('default') ON CONFLICT (id) DO NOTHING`);
     await setServer(false, 21);
     const p = await file();
-    expect(p.format).toBe(5); // card #612 S4: format 4 also carries the company administrators; card #683: 5, names and addresses
+    expect(p.format).toBe(6); // card #719: 6 adds the deleted flags; card #612 S4: format 4 also carries the company administrators; card #683: 5, names and addresses
     expect(p.serverSettings).toEqual({ requireTotp: false, deviceTrustDays: 21 });
     const old = await import("./fixtures/directory-validator-fe346e6");
     const applied = await dirMigrations(asDb());
@@ -344,7 +344,7 @@ describe("card #612 S3a: the logins backup carries the server's security setting
     expect(bad((x) => { x.serverSettings = { requireTotp: "yes" as unknown as boolean, deviceTrustDays: 5 }; })).toThrow(BackupFileError);
     expect(bad((x) => { x.serverSettings = { requireTotp: true, deviceTrustDays: 5, extra: 1 } as never; })).toThrow(BackupFileError);
     expect(bad((x) => { x.format = 2; })).toThrow(BackupFileError);
-    expect(bad((x) => { x.format = 6 as never; })).toThrow(BackupFileError);
+    expect(bad((x) => { x.format = 7 as never; })).toThrow(BackupFileError);
     expect(bad((x) => { x.format = 3; })).toThrow(BackupFileError); // card #612 S4: format 3 with company administrators
     expect(bad((x) => { x.format = 4; })).toThrow(BackupFileError); // card #683: format 4 with names and addresses
   });
@@ -356,7 +356,7 @@ describe("card #612 S3a: the logins backup carries the server's security setting
     const { safety } = await replace(p);
     expect(await settings()).toEqual({ requireTotp: true, deviceTrustDays: 4 });
     expect(await copy()).toEqual({ requireTotp: true, deviceTrustDays: 4 });
-    expect(safety.format).toBe(5);
+    expect(safety.format).toBe(6);
     expect(safety.serverSettings).toEqual({ requireTotp: false, deviceTrustDays: 30 });
     await replace(safety);
     expect(await settings()).toEqual({ requireTotp: false, deviceTrustDays: 30 });

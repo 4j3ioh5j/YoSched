@@ -1,10 +1,11 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { BASE_PATH } from "@/lib/base-path";
 import { Button } from "@/components/ui/button";
 import { Field, inputClass, ActionPanel } from "@/components/ui/field";
 import { formOf, SLUG_PATTERN, type DirRequest } from "./use-dir-request";
+import { nameMatches, type StrandedPerson } from "./deleting";
 
 // Card #719: pieces the companies, company and schedule pages share.
 
@@ -40,11 +41,12 @@ export function ErrorLine({ error }: { error: string | null }) {
   return error ? <p role="alert" className="mt-4 rounded-md border border-red-800 bg-red-950/40 px-4 py-3 text-sm text-red-300">{error}</p> : null;
 }
 
-/** The Save/Cancel row at the bottom of an action's box. */
-export function FormButtons({ busy, submit, onCancel, variant = "primary" }: { busy: boolean; submit: string; onCancel: () => void; variant?: "primary" | "danger-solid" }) {
+/** The Save/Cancel row at the bottom of an action's box. `ready` false keeps the main button off
+ *  (card #719 2a: Delete waits for the typed name). */
+export function FormButtons({ busy, submit, onCancel, variant = "primary", ready = true }: { busy: boolean; submit: string; onCancel: () => void; variant?: "primary" | "danger-solid"; ready?: boolean }) {
   return (
     <div className="flex flex-wrap gap-3 pt-1">
-      <Button type="submit" variant={variant} disabled={busy}>{busy ? "Working…" : submit}</Button>
+      <Button type="submit" variant={variant} disabled={busy || !ready}>{busy ? "Working…" : submit}</Button>
       <Button onClick={onCancel} disabled={busy}>Cancel</Button>
     </div>
   );
@@ -100,3 +102,43 @@ export function LinkList({ rows, empty }: { rows: { key: string; href: string; n
 }
 
 export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** Card #719 2a: the people a delete leaves with no schedule to open (the signed-in login marked "(you)"). */
+export function PeopleLeft({ people, intro, none }: { people: StrandedPerson[]; intro: string; none: string }) {
+  if (!people.length) return <p className="text-sm text-slate-300" data-no-stranded="">{none}</p>;
+  return (
+    <div className="space-y-2 text-sm text-slate-300" data-stranded="">
+      <p>{intro}</p>
+      <ul className="divide-y divide-slate-800 rounded-md border border-slate-700">
+        {people.map((p) => (
+          <li key={p.loginId} className="px-4 py-2">
+            <span className="text-slate-100">{p.name}</span>
+            {p.email && <span className="ml-2 text-slate-400">{p.email}</span>}
+            {p.you && <span className="ml-2 font-semibold text-amber-300">(you)</span>}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** Card #719 2a: a Delete box. What happens (children), the name to type, and the red final
+ *  button, enabled only when the name is typed exactly. The box is made fresh each time it opens,
+ *  so the typed name never carries over; `error` is this box's own. */
+export function DeleteForm({ what, name, busy, error, onDelete, onCancel, children, ...data }:
+  { what: "schedule" | "company"; name: string; busy: boolean; error: string | null; onDelete: (confirmName: string) => void; onCancel: () => void; children: ReactNode } & Record<`data-${string}`, string>) {
+  const [typed, setTyped] = useState("");
+  const ready = nameMatches(typed, name);
+  return (
+    <ActionPanel title={`Delete ${what}`} tone="danger">
+      <form className="space-y-5" {...data} onSubmit={(e) => { e.preventDefault(); if (ready) onDelete(typed); }}>
+        {children}
+        <Field label={`To confirm, type the ${what}'s name: ${name}`} hint="Exactly as shown, with the same capital letters.">
+          <input name="confirmName" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" spellCheck={false} className={inputClass} />
+        </Field>
+        <ErrorLine error={error} />
+        <FormButtons busy={busy} submit={`Delete ${what}`} variant="danger-solid" ready={ready} onCancel={onCancel} />
+      </form>
+    </ActionPanel>
+  );
+}

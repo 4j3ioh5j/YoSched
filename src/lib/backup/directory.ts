@@ -21,9 +21,10 @@ const REQUIRED = ["id", "name", "totpEnabled", "failedAttempts", "mustChangePass
 export type ServerSecurity = { requireTotp: boolean; deviceTrustDays: number };
 
 export type DirectoryPayload = {
-  /** 4 (S4): also carries companyAdmins. 3 (S3a): carries serverSettings. 2: an older file, without
+  /** 6 (card #719): the directory part also carries the deleted flags. 5 (card #683): carries directory.
+   *  4 (S4): also carries companyAdmins. 3 (S3a): carries serverSettings. 2: an older file, without
    *  them (a restore leaves them alone). */
-  format: 2 | 3 | 4 | 5;
+  format: 2 | 3 | 4 | 5 | 6;
   kind: "directory";
   appVersion: string;
   createdAt: string;
@@ -39,7 +40,7 @@ export type DirectoryPayload = {
   /** Card #612 S4: every company administrator (required in format 4, absent before). */
   companyAdmins?: CompanyAdminEntry[];
   /** Card #683: the companies' and schedules' names and addresses, live and retired (required in
-   *  format 5, absent before). */
+   *  format 5 and 6, absent before; card #719: format 6 adds the deleted flags). */
   directory?: DirectoryMeta;
 };
 export type CompanyAdminEntry = { companyId: string; companySlug: string; loginId: string };
@@ -91,7 +92,7 @@ export async function buildDirectoryPayload(db: Db, migrations: string[], secret
   const companyAdmins = serverSettings ? await readCompanyAdmins(db) : null;
   const directory = companyAdmins ? await readDirectoryMeta(db) : null;
   const payload: DirectoryPayload = {
-    format: directory ? 5 : companyAdmins ? 4 : serverSettings ? 3 : 2, kind: "directory", ...meta, migrations, counts: { logins: rows.length, links: links.length }, tables: { logins: rows },
+    format: directory ? 6 : companyAdmins ? 4 : serverSettings ? 3 : 2, kind: "directory", ...meta, migrations, counts: { logins: rows.length, links: links.length }, tables: { logins: rows },
     schedules: schedules.map((sc) => sc.id), links,
     ...(serverSettings ? { serverSettings } : {}),
     ...(companyAdmins ? { companyAdmins } : {}),
@@ -111,7 +112,7 @@ export function validateDirectoryPayload(raw: unknown, applied: string[]): Direc
   if ((p as { kind?: unknown }).kind === "schedule-package") fail(SCHEDULE_PACKAGE_REFUSAL); // card #612 S5a
   if ((p as { kind?: unknown }).kind === "company-package") fail(COMPANY_PACKAGE_REFUSAL); // card #612 S5b
   if (p.kind !== "directory") fail("This is a schedule backup, not a logins backup. Restore it as a schedule backup.");
-  if ((p.format !== 2 && p.format !== 3 && p.format !== 4 && p.format !== 5) || !Array.isArray(p.migrations) || !p.tables || !Array.isArray(p.tables.logins) || !p.counts) fail("The backup file's contents are not in the expected shape");
+  if ((p.format !== 2 && p.format !== 3 && p.format !== 4 && p.format !== 5 && p.format !== 6) || !Array.isArray(p.migrations) || !p.tables || !Array.isArray(p.tables.logins) || !p.counts) fail("The backup file's contents are not in the expected shape");
   const known = new Set(applied);
   if (p.migrations.some((m) => !known.has(m))) fail("This backup was made by a newer YoSched. Update YoSched first, then restore it.");
   const logins = p.tables.logins;

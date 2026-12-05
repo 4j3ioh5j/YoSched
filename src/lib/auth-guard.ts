@@ -2,7 +2,7 @@ import { auth } from "./auth";
 import { prisma } from "./prisma";
 import { NextResponse } from "next/server";
 import { redirect, notFound } from "next/navigation";
-import { NoScheduleError } from "./schedule-context";
+import { NoScheduleError, ScheduleDeletedError } from "./schedule-context";
 import { SCHEDULE_HEADER, REST_HEADER } from "./address";
 import { ACCOUNT_PATH, MUST_CHANGE_QUERY } from "./must-change-password";
 import { effectivePermissions } from "./permissions";
@@ -225,6 +225,8 @@ export async function getPageSession(required?: Permission | Permission[]): Prom
   try {
     result = await getSession(required);
   } catch (e) {
+    // Card #719: a deleted schedule (at its live or a retired address) shows the deleted notice.
+    if (e instanceof ScheduleDeletedError) redirect("/go?deleted=1");
     if (!(e instanceof NoScheduleError)) throw e;
     const to = await oldAddressTarget();
     if (to) redirect(to);

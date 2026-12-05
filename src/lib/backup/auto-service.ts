@@ -133,10 +133,11 @@ export function startAutoBackups(): boolean {
 }
 
 /** Card #612: each ready schedule in turn, each inside its own schedule (its settings, its gate,
- *  its folder). One schedule's failure never stops the others. */
+ *  its folder). One schedule's failure never stops the others. Card #719: a deleted schedule (or one of
+ *  a deleted company) is skipped; its last backups stay in its folder. */
 export async function tickEverySchedule(): Promise<void> {
   let schedules;
-  try { schedules = await readySchedules(); } catch (e) {
+  try { schedules = (await readySchedules()).filter((s) => !s.deleted); } catch (e) {
     console.log(`[backup] the schedule list couldn't be read: ${e instanceof Error ? e.message : String(e)}`);
     return;
   }

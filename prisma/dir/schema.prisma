@@ -18,6 +18,9 @@ model Company {
   status    String     @default("active")
   createdAt DateTime   @default(now())
   updatedAt DateTime   @updatedAt
+  /// Card #719: set while the company is deleted (hidden, kept whole; a server administrator restores it).
+  /// The first schedule's company can never be deleted (a database trigger refuses it).
+  deletedAt DateTime?  @db.Timestamptz(3)
   schedules Schedule[]
   admins    CompanyAdmin[]
   addresses CompanyAddress[]
@@ -96,6 +99,10 @@ model Schedule {
   status     String   @default("provisioning")
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
+  /// Card #719: set while the schedule is deleted (status stays as it was). Never on the first schedule.
+  deletedAt  DateTime? @db.Timestamptz(3)
+  /// Card #719: deleted by its company's delete; the company's restore brings it back.
+  deletedWithCompany Boolean @default(false)
   addresses  ScheduleAddress[]
 
   @@unique([companyId, slug])

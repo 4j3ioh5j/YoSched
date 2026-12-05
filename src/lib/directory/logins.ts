@@ -250,7 +250,8 @@ export function recentLoginLogs(take = 100) {
 }
 
 /** Card #612 S4: may this login sign in? A server administrator, an administrator of an active
- *  company, or a login with an ACTIVE users row in at least one ready schedule. The two roles are
+ *  company, or a login with an ACTIVE users row in at least one ready schedule (card #719: neither a
+ *  deleted company nor a deleted schedule counts). The two roles are
  *  no access to any schedule's data by themselves: they reach the directory pages only. */
 export async function loginMaySignIn(loginId: string): Promise<boolean> {
   const role = await dirPrisma().$queryRawUnsafe<unknown[]>(`${ROLE_HOLDERS_SQL} AND l."id" = $1 LIMIT 1`, loginId);
@@ -261,9 +262,15 @@ export async function loginMaySignIn(loginId: string): Promise<boolean> {
   return rows.length > 0;
 }
 
-/** The logins a role alone lets sign in (server administrators, administrators of active companies). */
+/** The logins a role alone lets sign in (server administrators, administrators of active companies;
+ *  card #719: not of a deleted one). */
 const ROLE_HOLDERS_SQL = `SELECT l."id" FROM yosched_dir."logins" l WHERE (l."isServerAdmin" OR EXISTS (SELECT 1 FROM yosched_dir."company_admins" ca
-  JOIN yosched_dir."companies" c ON c."id" = ca."companyId" WHERE ca."loginId" = l."id" AND c."status" = 'active'))`;
+  JOIN yosched_dir."companies" c ON c."id" = ca."companyId" WHERE ca."loginId" = l."id" AND c."status" = 'active' AND c."deletedAt" IS NULL))`;
+
+/** Card #719: the schedules whose users count for sign-in and are shown: ready, with a users table, and
+ *  neither the schedule nor its company deleted. */
+const OPEN_SCHEDULES_SQL = `SELECT s."schemaName" FROM yosched_dir."schedules" s JOIN yosched_dir."companies" c ON c."id" = s."companyId"
+  WHERE s."status" = 'ready' AND s."deletedAt" IS NULL AND c."deletedAt" IS NULL AND to_regclass(format('%I."users"', s."schemaName")) IS NOT NULL`;
 
 /** Card #612 S3a/S4: the logins that may sign in (loginMaySignIn's set) and have not set up two-factor
  *  sign-in (the server security settings' "still need to set it up" count). */
@@ -280,9 +287,9 @@ export async function countActiveLoginsWithoutTotp(): Promise<number> {
 /** Card #612 S3b: each schedule this login may open, and whether its group there may back it up (what
  *  Copy schedule asks of a server administrator). */
 export async function schedulesForLogin(loginId: string): Promise<(ScheduleRow & { canBackUp: boolean })[]> {
-  const ready = (await listSchedules({ fresh: true })).filter((r) => r.status === "ready");
-  const exist = new Set((await dirPrisma().$queryRawUnsafe<{ schemaName: string }[]>(
-    `SELECT "schemaName" FROM yosched_dir."schedules" WHERE "status" = 'ready' AND to_regclass(format('%I."users"', "schemaName")) IS NOT NULL`)).map((r) => r.schemaName));
+  // Card #719: never a deleted schedule, nor one of a deleted company (both reads say so).
+  const ready = (await listSchedules({ fresh: true })).filter((r) => r.status === "ready" && !r.deleted);
+  const exist = new Set((await dirPrisma().$queryRawUnsafe<{ schemaName: string }[]>(OPEN_SCHEDULES_SQL)).map((r) => r.schemaName));
   const candidates = ready.filter((r) => exist.has(r.schemaName) && r.schemaName !== "yosched_dir");
   if (!candidates.length) return [];
   const parts = candidates.map((r, i) => {
@@ -295,12 +302,11 @@ export async function schedulesForLogin(loginId: string): Promise<(ScheduleRow &
     .sort((a, b) => a.companySlug.localeCompare(b.companySlug) || a.name.localeCompare(b.name) || a.slug.localeCompare(b.slug));
 }
 
-/** SELECT "loginId" from every ready schedule's users table (the ones that exist), filtered by
+/** SELECT "loginId" from every ready schedule's users table (the ones that exist; card #719: not deleted), filtered by
  *  where; null when there is none. Table existence is checked first: a missing table would
  *  fail the whole statement at parse time. */
 async function activeUsersUnion(where: string): Promise<string | null> {
-  const schedules = await dirPrisma().$queryRawUnsafe<{ schemaName: string }[]>(
-    `SELECT "schemaName" FROM yosched_dir."schedules" WHERE "status" = 'ready' AND to_regclass(format('%I."users"', "schemaName")) IS NOT NULL`);
+  const schedules = await dirPrisma().$queryRawUnsafe<{ schemaName: string }[]>(OPEN_SCHEDULES_SQL);
   const parts = schedules.flatMap((s) => {
     const schema = assertSchemaName(s.schemaName);
     if (schema === "yosched_dir") return [];
@@ -311,7 +317,8 @@ async function activeUsersUnion(where: string): Promise<string | null> {
 
 // --- Reach: the schedules where a login has a users row (active or not) ---
 
-/** Every schedule (ready or archived, from the directory itself) whose users table has a row for
+/** Every schedule (ready or archived, from the directory itself; card #719: deleted ones too, which a
+ *  restore brings back with their rows) whose users table has a row for
  *  this login, and ("company:<id>") every company it administers. One UNION ALL over those schedules' users tables, read through the directory
  *  connection by schema-qualified name (names checked against the schedule schema pattern). */
 export async function loginReach(loginId: string): Promise<string[]> {

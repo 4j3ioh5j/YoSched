@@ -1,27 +1,49 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { BASE_PATH } from "@/lib/base-path";
 import { Button, buttonClass } from "@/components/ui/button";
 import { ActionPanel, CheckField, Field, inputClass } from "@/components/ui/field";
 import type { ManagedSchedule } from "@/lib/directory/manage-overview";
 import { formOf, useDirRequest } from "../../use-dir-request";
-import { COMPANIES_PATH, Crumbs, ErrorLine, ExportForm, FormButtons, NameAndAddress, Section } from "../../parts";
+import { createRequestGuard } from "@/lib/request-guard";
+import { COMPANIES_PATH, Crumbs, DeleteForm, ErrorLine, ExportForm, FormButtons, NameAndAddress, PeopleLeft, Section } from "../../parts";
+import type { StrandedPerson } from "../../deleting";
 
 // Card #719: a schedule's page. Who has access (give or remove), and the actions on the schedule
-// (rename, make a copy, export). Open goes into the schedule itself.
+// (rename, make a copy, export, delete). Open goes into the schedule itself.
 
-type Open = "grant" | "rename-schedule" | "copy-schedule" | "export-schedule" | null;
+type Open = "grant" | "rename-schedule" | "copy-schedule" | "export-schedule" | "delete-schedule" | null;
 
-export function ScheduleView({ isServerAdmin, company, schedule, canOpen, canCopy, initialOpen = null }:
-  { isServerAdmin: boolean; company: { id: string; slug: string; name: string }; schedule: ManagedSchedule; canOpen: boolean; canCopy: boolean; initialOpen?: string | null }) {
+export const FIRST_SCHEDULE_LINE = "This is the server's first schedule. It holds the server's sign-in and backup settings, so it can't be deleted.";
+
+export function ScheduleView({ isServerAdmin, company, schedule, canOpen, canCopy, canDelete = false, stranded = [], initialOpen = null }:
+  { isServerAdmin: boolean; company: { id: string; slug: string; name: string }; schedule: ManagedSchedule; canOpen: boolean; canCopy: boolean;
+    /** Card #719 2a: false only for the server's first schedule (every administrator of the company may delete the others). */
+    canDelete?: boolean; stranded?: StrandedPerson[]; initialOpen?: string | null }) {
   const req = useDirRequest();
+  const router = useRouter();
   const [open, setOpen] = useState<Open>(initialOpen as Open);
-  const toggle = (o: Exclude<Open, null>) => { req.setError(null); setOpen(open === o ? null : o); };
-  const close = () => setOpen(null);
+  // Card #719 2a: a box's answer lands only in that box: every open, switch and close starts a new
+  // context, and a late answer from the old one is dropped.
+  const [guard] = useState(createRequestGuard);
+  const [panelError, setPanelError] = useState<string | null>(null);
+  const show = (o: Open) => { guard.invalidate(o); setPanelError(null); setOpen(o); };
+  const toggle = (o: Exclude<Open, null>) => { req.setError(null); show(open === o ? null : o); };
+  const close = () => show(null);
   const [made, setMade] = useState<{ email: string; password: string } | null>(null);
   const s = schedule;
   const prefix = `${BASE_PATH}/${company.slug}/`;
+
+  /** Delete: on success the schedule is gone, so the page goes to its company's page. */
+  async function deleteSchedule(confirmName: string) {
+    const t = guard.begin();
+    const r = await req.send("/api/dir/schedules", { scheduleId: s.id, confirmName }, "DELETE");
+    if (!r) return;
+    if (r.ok) { router.push(`${COMPANIES_PATH}/${company.id}`); router.refresh(); return; }
+    if (guard.isCurrent(t)) setPanelError(r.error);
+  }
 
   return (
     <div data-schedule={s.id}>
@@ -50,7 +72,7 @@ export function ScheduleView({ isServerAdmin, company, schedule, canOpen, canCop
               const email = String(f.get("email") ?? "");
               const r = await req.post("/api/dir/access", { scheduleId: s.id, action: "grant", email, groupId: String(f.get("groupId") ?? ""), name: String(f.get("name") ?? "") }, false);
               if (!r) return;
-              if (typeof r.temporaryPassword === "string") { setMade({ email, password: r.temporaryPassword }); setOpen(null); } else window.location.reload();
+              if (typeof r.temporaryPassword === "string") { setMade({ email, password: r.temporaryPassword }); close(); } else window.location.reload();
             }}>
               <div className="grid gap-4 sm:grid-cols-2">
                 <Field label="Email"><input name="email" type="email" required className={inputClass} /></Field>
@@ -90,7 +112,9 @@ export function ScheduleView({ isServerAdmin, company, schedule, canOpen, canCop
           <Button onClick={() => toggle("rename-schedule")} data-rename-schedule-open>Rename or change web address</Button>
           {canCopy && <Button onClick={() => toggle("copy-schedule")} data-copy-schedule-open>Make a copy</Button>}
           <Button onClick={() => toggle("export-schedule")} data-export-schedule-open>Export for another server</Button>
+          {canDelete && <Button variant="danger" onClick={() => toggle("delete-schedule")} data-delete-schedule-open>Delete schedule</Button>}
         </>}>
+        {!canDelete && <p className="text-sm text-slate-400" data-first-schedule="">{FIRST_SCHEDULE_LINE}</p>}
         {open === "rename-schedule" && (
           <ActionPanel title="Rename or change web address">
             <form className="space-y-4" data-rename-schedule-form onSubmit={(e) => { const f = formOf(e); void req.post("/api/dir/schedules", { scheduleId: s.id, name: String(f.get("name") ?? ""), slug: String(f.get("slug") ?? "") }, true, "PATCH"); }}>
@@ -120,6 +144,22 @@ export function ScheduleView({ isServerAdmin, company, schedule, canOpen, canCop
           <ExportForm req={req} title="Export for another server" submit="Download package" onCancel={close} data-export-schedule-form=""
             help="The package holds the schedule and the names and emails of its people. It holds no passwords, two-factor secrets or mail password."
             onExport={(f) => void req.download("/api/dir/schedules/export", { scheduleId: s.id }, f, "YoSched schedule.yosched-backup")} />
+        )}
+        {canDelete && open === "delete-schedule" && (
+          <DeleteForm what="schedule" name={s.name} busy={req.busy} error={panelError} onDelete={(n) => void deleteSchedule(n)} onCancel={close} data-delete-schedule-form="">
+            <div className="space-y-3 text-sm text-slate-300">
+              <p>
+                {s.name} disappears from everyone&apos;s list of schedules, and its address ({prefix}{s.slug}) stops working.
+                Nobody can open it until it is restored.
+              </p>
+              <p>
+                Nothing is erased. A server administrator can restore it, as it was, from the Deleted list on the Companies page.
+              </p>
+            </div>
+            <PeopleLeft people={stranded}
+              intro="These people have access to no other schedule, so they will be left with no schedule to open:"
+              none="Everyone with access to it also has access to another schedule." />
+          </DeleteForm>
         )}
       </Section>
     </div>

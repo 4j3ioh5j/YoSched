@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { NoScheduleError, ScheduleUnavailableError, currentScheduleRef, resolveSchedule, runInSchedule } from "@/lib/schedule-context";
-import { freshReadySchedules } from "@/lib/directory/schedules";
+import { NoScheduleError, ScheduleUnavailableError, currentScheduleRef, resolveSchedule, runInSchedule, type ScheduleRef } from "@/lib/schedule-context";
+import { freshReadySchedules, scheduleDeletedNow } from "@/lib/directory/schedules";
+import { ScheduleDeletedError, CompanyDeletedError } from "@/lib/directory/deleted-errors";
 import { SessionEndedError, NotServerAdminError } from "@/lib/directory/dir-write";
 
 // Card #314: the write fence. YoSched runs as ONE Node process, so a readers–writer gate in
@@ -159,17 +160,24 @@ export async function withRestoreFence<T>(fn: () => Promise<T>): Promise<T> {
   });
 }
 
+/** Card #719: once the gate is held, the schedule is read again FRESH: a delete holds the schedule's gate
+ *  exclusive, so a request that waited for it while its schedule was deleted stops here (410). */
+async function notDeleted<T>(ref: ScheduleRef, fn: () => Promise<T>): Promise<T> {
+  if (await scheduleDeletedNow(ref.id)) throw new ScheduleDeletedError();
+  return runInSchedule(ref, fn);
+}
+
 /** The gate of the current work's schedule (src/lib/schedule-context.ts). The work then runs
  *  inside that schedule, so everything it does resolves to the same one. */
 export const writeGate = {
   async shared<T>(fn: () => Promise<T>): Promise<T> {
     const ref = await resolveSchedule();
-    return directoryGate().shared(() => gateFor(ref.id).shared(() => runInSchedule(ref, fn)));
+    return directoryGate().shared(() => gateFor(ref.id).shared(() => notDeleted(ref, fn)));
   },
   /** One schedule's backup or snapshot: its own gate exclusive (the directory gate shared). */
   async exclusive<T>(fn: () => Promise<T>): Promise<T> {
     const ref = await resolveSchedule();
-    return directoryGate().shared(() => gateFor(ref.id).exclusive(() => runInSchedule(ref, fn)));
+    return directoryGate().shared(() => gateFor(ref.id).exclusive(() => notDeleted(ref, fn)));
   },
   /** The mode the current work holds on its schedule's gate, or null. */
   holding(): Mode | null {
@@ -188,6 +196,10 @@ function busyResponse(e: unknown): Response | null {
   }
   if (e instanceof NotServerAdminError) {
     return new Response(JSON.stringify({ error: e.message }), { status: 403, headers: { "content-type": "application/json" } });
+  }
+  // Card #719: a deleted schedule or company.
+  if (e instanceof ScheduleDeletedError || e instanceof CompanyDeletedError) {
+    return new Response(JSON.stringify({ error: e.message }), { status: 410, headers: { "content-type": "application/json" } });
   }
   if (e instanceof NoScheduleError) {
     return new Response(JSON.stringify({ error: e.message }), { status: 404, headers: { "content-type": "application/json" } });

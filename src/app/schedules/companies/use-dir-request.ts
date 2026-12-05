@@ -34,6 +34,29 @@ export function useDirRequest() {
     }
   }
 
+  /** Card #719 2a: a request whose answer belongs to the box or row that sent it. It never sets the
+   *  page's shared error: the caller shows `error` there, only if that box or row is still the one
+   *  open. null = another request is running, or the page went away. On success the page stays busy
+   *  (the caller leaves or reloads the page), so nothing can be sent twice meanwhile. */
+  async function send(path: string, body: Record<string, unknown>, method: "POST" | "DELETE"):
+    Promise<{ ok: true; json: Record<string, unknown> } | { ok: false; error: string } | null> {
+    if (busy) return null;
+    setBusy(true); setError(null);
+    let ok = false;
+    try {
+      const res = await fetch(`${BASE_PATH}${path}`, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      const json = await res.json().catch(() => ({})) as Record<string, unknown>;
+      if (!mounted.current) return null;
+      if (!res.ok) return { ok: false, error: typeof json.error === "string" ? json.error : "That didn't work. Try again." };
+      ok = true;
+      return { ok: true, json };
+    } catch {
+      return mounted.current ? { ok: false, error: "The server couldn't be reached. Try again." } : null;
+    } finally {
+      if (mounted.current && !ok) setBusy(false);
+    }
+  }
+
   async function upload(path: string, body: FormData): Promise<Record<string, unknown> | null> {
     if (busy) return null;
     setBusy(true); setError(null);
@@ -84,7 +107,7 @@ export function useDirRequest() {
     setError(r.error); setBusy(false);
   }
 
-  return { busy, error, setError, post, upload, download, makeSchedule, mounted };
+  return { busy, error, setError, post, send, upload, download, makeSchedule, mounted };
 }
 
 export const formOf = (e: React.FormEvent<HTMLFormElement>) => { e.preventDefault(); return new FormData(e.currentTarget); };

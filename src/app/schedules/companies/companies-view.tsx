@@ -5,13 +5,16 @@ import { useRouter } from "next/navigation";
 import { BASE_PATH } from "@/lib/base-path";
 import { Button } from "@/components/ui/button";
 import { ActionPanel, CheckField, Field, FileField, inputClass } from "@/components/ui/field";
-import type { RebuildingSchedule } from "@/lib/directory/manage-overview";
+import type { DeletedItem, RebuildingSchedule } from "@/lib/directory/manage-overview";
+import { createRequestGuard } from "@/lib/request-guard";
+import { formatWhen } from "./deleting";
 import { formOf, useDirRequest } from "./use-dir-request";
 import { COMPANIES_PATH, ErrorLine, FormButtons, LinkList, NameAndAddress, Section, plural } from "./parts";
 
 // Card #719: the companies page. The list of companies (each opens its own page) and the actions
 // about companies in general: New company, and the server tools (import a company, rebuild from a
-// logins backup and its unfinished schedules), for server administrators only.
+// logins backup and its unfinished schedules), for server administrators only. Card #719 2a: the
+// Deleted list with Restore, for server administrators only.
 
 export type CompanyListRow = { id: string; slug: string; name: string; schedules: number; admins: number };
 type Open = "new-company" | "import-company" | "rebuild" | null;
@@ -19,13 +22,30 @@ type Person = { email: string | null; name: string; reason: string };
 type Rebuilt = { companies: number; schedules: number; skipped: { kind: string; id: string; name: string; reason: string }[]; skippedAddresses: number;
   done: string[]; unfinished: string[]; error?: string };
 
-export function CompaniesView({ isServerAdmin, companies, rebuilding, initialOpen = null }:
-  { isServerAdmin: boolean; companies: CompanyListRow[]; rebuilding: RebuildingSchedule[]; initialOpen?: string | null }) {
+export function CompaniesView({ isServerAdmin, companies, rebuilding, deleted = [], zone = "UTC", initialOpen = null }:
+  { isServerAdmin: boolean; companies: CompanyListRow[]; rebuilding: RebuildingSchedule[]; deleted?: DeletedItem[];
+    /** The time zone the Deleted list's times are shown in. */
+    zone?: string; initialOpen?: string | null }) {
   const req = useDirRequest();
   const router = useRouter(); // card #694: re-read the page's data (the unfinished list) after a rebuild
   const [open, setOpen] = useState<Open>(initialOpen as Open);
   // Opening, switching or closing a panel drops the last "Check file" result, so a reopened box starts fresh.
   const show = (o: Open) => { setCompanyChecked(null); setOpen(o); };
+
+  // Card #719 2a: Restore. Its answer belongs to the row that sent it: an error shows next to that
+  // row only, and only if no newer Restore started since.
+  const [restoreGuard] = useState(createRequestGuard);
+  const [rowError, setRowError] = useState<{ key: string; error: string } | null>(null);
+  async function restore(d: DeletedItem) {
+    const key = `${d.kind}:${d.id}`;
+    restoreGuard.invalidate(key); setRowError(null);
+    const t = restoreGuard.begin();
+    const r = await req.send(d.kind === "company" ? "/api/dir/companies/restore" : "/api/dir/schedules/restore",
+      d.kind === "company" ? { companyId: d.id } : { scheduleId: d.id }, "POST");
+    if (!r) return;
+    if (r.ok) { window.location.reload(); return; }
+    if (restoreGuard.isCurrent(t)) setRowError({ key, error: r.error });
+  }
   const toggle = (o: Exclude<Open, null>) => { req.setError(null); show(open === o ? null : o); };
 
   // Card #612 S5b: company packages.
@@ -78,6 +98,34 @@ export function CompaniesView({ isServerAdmin, companies, rebuilding, initialOpe
           rows={companies.map((c) => ({ key: c.id, href: `${COMPANIES_PATH}/${c.id}`, name: c.name,
             meta: `${c.slug} · ${plural(c.schedules, "schedule", "schedules")} · ${plural(c.admins, "administrator", "administrators")}` }))} />
       </div>
+
+      {isServerAdmin && deleted.length > 0 && (
+        <Section title={`Deleted (${deleted.length})`} data-deleted-list=""
+          help="Nothing in them was erased. Restore brings one back as it was, with its address. Restoring a company also brings back the schedules deleted with it.">
+          <ul className="divide-y divide-slate-700 rounded-lg border border-slate-700">
+            {deleted.map((d) => {
+              const key = `${d.kind}:${d.id}`;
+              return (
+                <li key={key} className="px-5 py-4" data-deleted={key}>
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <span>
+                      <span className="block font-semibold text-slate-200">{d.name}</span>
+                      <span className="block text-sm text-slate-400">
+                        {d.kind === "company" ? "Company" : `Schedule in ${d.companyName}`} · deleted {formatWhen(d.deletedAt, zone)}
+                      </span>
+                      {d.kind === "company" && d.schedules.length > 0 && (
+                        <span className="block text-sm text-slate-400">With its schedules: {d.schedules.join(", ")}</span>
+                      )}
+                    </span>
+                    <Button disabled={req.busy} onClick={() => void restore(d)} data-restore={key}>Restore</Button>
+                  </div>
+                  {rowError?.key === key && <ErrorLine error={rowError.error} />}
+                </li>
+              );
+            })}
+          </ul>
+        </Section>
+      )}
 
       {isServerAdmin && (
         <Section title="Server tools" help="For server administrators. Each one opens its own box." data-server-tools=""

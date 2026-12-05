@@ -1,25 +1,34 @@
 "use client";
 
 import { useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { BASE_PATH } from "@/lib/base-path";
 import { Button } from "@/components/ui/button";
 import { ActionPanel, CheckField, Field, FileField, inputClass } from "@/components/ui/field";
 import { formOf, useDirRequest } from "../use-dir-request";
-import { COMPANIES_PATH, Crumbs, ErrorLine, ExportForm, FormButtons, LinkList, NameAndAddress, Section } from "../parts";
+import { createRequestGuard } from "@/lib/request-guard";
+import { COMPANIES_PATH, Crumbs, DeleteForm, ErrorLine, ExportForm, FormButtons, LinkList, NameAndAddress, PeopleLeft, Section } from "../parts";
+import type { StrandedPerson } from "../deleting";
 
 // Card #719: a company's page. Its schedules (each opens its own page), New schedule and Import a
-// schedule, its administrators, and the actions on the company itself (rename, export).
+// schedule, its administrators, and the actions on the company itself (rename, export, delete).
 
-type Open = "new-schedule" | "import-schedule" | "rename-company" | "export-company" | null;
+type Open = "new-schedule" | "import-schedule" | "rename-company" | "export-company" | "delete-company" | null;
 export type CompanyScheduleRow = { id: string; slug: string; name: string; people: number };
 export type CompanyAdmin = { loginId: string; email: string | null; name: string };
 
-export function CompanyView({ isServerAdmin, company, admins, schedules, initialOpen = null }:
-  { isServerAdmin: boolean; company: { id: string; slug: string; name: string }; admins: CompanyAdmin[]; schedules: CompanyScheduleRow[]; initialOpen?: string | null }) {
+export function CompanyView({ isServerAdmin, company, admins, schedules, canDelete = false, holdsFirstSchedule = false, stranded = [], initialOpen = null }:
+  { isServerAdmin: boolean; company: { id: string; slug: string; name: string }; admins: CompanyAdmin[]; schedules: CompanyScheduleRow[];
+    /** Card #719 2a: server administrators only, never the company of the server's first schedule. */
+    canDelete?: boolean; holdsFirstSchedule?: boolean; stranded?: StrandedPerson[]; initialOpen?: string | null }) {
   const req = useDirRequest();
+  const router = useRouter();
   const [open, setOpen] = useState<Open>(initialOpen as Open);
+  // Card #719 2a: a box's answer lands only in that box (a late answer from a closed one is dropped).
+  const [guard] = useState(createRequestGuard);
+  const [panelError, setPanelError] = useState<string | null>(null);
   // Opening, switching or closing a panel drops the last "Check file" result, so a reopened box starts fresh.
-  const show = (o: Open) => { setChecked(null); setOpen(o); };
+  const show = (o: Open) => { setChecked(null); guard.invalidate(o); setPanelError(null); setOpen(o); };
   const toggle = (o: Exclude<Open, null>) => { req.setError(null); show(open === o ? null : o); };
   const close = () => show(null);
 
@@ -28,6 +37,15 @@ export function CompanyView({ isServerAdmin, company, admins, schedules, initial
   const [imported, setImported] = useState<{ address: string; notLinked: { email: string | null; name: string; reason: string }[] } | null>(null);
   const importForm = useRef<HTMLFormElement>(null);
   const importPath = (p: string) => `${p}?companyId=${encodeURIComponent(company.id)}`;
+
+  /** Delete: on success the company is gone, so the page goes to the Companies page. */
+  async function deleteCompany(confirmName: string) {
+    const t = guard.begin();
+    const r = await req.send("/api/dir/companies", { companyId: company.id, confirmName }, "DELETE");
+    if (!r) return;
+    if (r.ok) { router.push(COMPANIES_PATH); router.refresh(); return; }
+    if (guard.isCurrent(t)) setPanelError(r.error);
+  }
 
   /** Check the chosen file; fill in the name and address from it, unless the file was changed meanwhile. */
   async function checkImport() {
@@ -146,7 +164,13 @@ export function CompanyView({ isServerAdmin, company, admins, schedules, initial
         actions={<>
           {isServerAdmin && <Button onClick={() => toggle("rename-company")} data-rename-company-open>Rename or change web address</Button>}
           <Button onClick={() => toggle("export-company")} data-export-company-open>Export for another server</Button>
+          {canDelete && <Button variant="danger" onClick={() => toggle("delete-company")} data-delete-company-open>Delete company</Button>}
         </>}>
+        {isServerAdmin && holdsFirstSchedule && (
+          <p className="text-sm text-slate-400" data-first-company="">
+            This company holds the server&apos;s first schedule, which holds the server&apos;s sign-in and backup settings, so the company can&apos;t be deleted.
+          </p>
+        )}
         {isServerAdmin && open === "rename-company" && (
           <ActionPanel title="Rename or change web address">
             <form className="space-y-4" data-rename-company-form onSubmit={(e) => { const f = formOf(e); void req.post("/api/dir/companies", { companyId: company.id, name: String(f.get("name") ?? ""), slug: String(f.get("slug") ?? "") }, true, "PATCH"); }}>
@@ -163,6 +187,31 @@ export function CompanyView({ isServerAdmin, company, admins, schedules, initial
           <ExportForm req={req} title="Export for another server" submit="Download company package" onCancel={close} data-export-company-form=""
             help="One file with every schedule of the company and its company administrators. You need to be able to back up every one of its schedules. Each schedule is read in turn, not all at one moment. The file holds no passwords, two-factor secrets or mail password."
             onExport={(f) => void req.download("/api/dir/companies/export", { companyId: company.id }, f, "YoSched company.yosched-backup")} />
+        )}
+        {canDelete && open === "delete-company" && (
+          <DeleteForm what="company" name={company.name} busy={req.busy} error={panelError} onDelete={(n) => void deleteCompany(n)} onCancel={close} data-delete-company-form="">
+            <div className="space-y-3 text-sm text-slate-300">
+              <p>
+                {company.name} and every one of its schedules disappear from everyone&apos;s lists, and their addresses stop working.
+                Nobody can open them until the company is restored.
+              </p>
+              <p>
+                Nothing is erased. A server administrator can restore the company from the Deleted list on the Companies page; that brings
+                back these schedules with it, as they were.
+              </p>
+            </div>
+            {schedules.length ? (
+              <div className="space-y-2 text-sm text-slate-300" data-deleted-with="">
+                <p>These schedules are deleted with it:</p>
+                <ul className="divide-y divide-slate-800 rounded-md border border-slate-700">
+                  {schedules.map((x) => <li key={x.id} className="px-4 py-2"><span className="text-slate-100">{x.name}</span><span className="ml-2 text-slate-400">/{company.slug}/{x.slug}</span></li>)}
+                </ul>
+              </div>
+            ) : <p className="text-sm text-slate-300" data-deleted-with="">The company has no schedules.</p>}
+            {schedules.length > 0 && <PeopleLeft people={stranded}
+              intro="These people have access to no schedule outside this company, so they will be left with no schedule to open:"
+              none="Everyone with access to these schedules also has access to a schedule in another company." />}
+          </DeleteForm>
         )}
       </Section>
     </div>

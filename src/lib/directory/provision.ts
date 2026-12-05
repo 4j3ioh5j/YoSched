@@ -7,7 +7,8 @@ import pg, { type Client } from "pg";
 import { defaultGroups } from "@/lib/default-groups";
 import { assertSchemaName, poolConfigFor } from "./db-url";
 import { listSchedules } from "./schedules";
-import { CAN_MANAGE_COMPANY_SQL, NotCompanyAdminError } from "./company-admin";
+import { CAN_MANAGE_COMPANY_ANY_SQL, CAN_MANAGE_COMPANY_SQL, NotCompanyAdminError } from "./company-admin";
+import { CompanyDeletedError } from "./deleted-errors";
 import { SCHEDULE_MIGRATIONS, type ScheduleMigration } from "./schedule-migrations.generated";
 import { grantManualView, lockProvisioning, tryLockProvisioning, unlockProvisioning } from "./provision-lock";
 import { NotServerAdminError, SessionEndedError, type ActorClaims } from "./dir-write";
@@ -290,8 +291,15 @@ export async function flipStepsFor(client: Client, id: string, schema: string, o
   // of this company). A role change runs in dirWrite, whose first lock (SHARE on schedules) conflicts
   // with ours: it committed before this read, or it waits until the flip has committed. The login row
   // is held (KEY SHARE) so it is not deleted before the creator's access is written.
-  const may = await client.query(`${CAN_MANAGE_COMPANY_SQL} FOR KEY SHARE OF l`, [o.creator.loginId, o.companyId]);
-  if (!may.rowCount) throw new NotCompanyAdminError();
+  // Card #719: no new schedule in a deleted company (CAN_MANAGE_COMPANY_SQL skips one), except the schedules a
+  // rebuild recreates (a server administrator, rechecked in the flip): a deleted company comes back deleted.
+  const sql = o.expected === "rebuilding" && o.serverAdmin ? CAN_MANAGE_COMPANY_ANY_SQL : CAN_MANAGE_COMPANY_SQL;
+  const may = await client.query(`${sql} FOR KEY SHARE OF l`, [o.creator.loginId, o.companyId]);
+  if (!may.rowCount) {
+    const gone = (await client.query<{ d: boolean }>(`SELECT "deletedAt" IS NOT NULL AS d FROM yosched_dir."companies" WHERE "id" = $1`, [o.companyId])).rows[0]?.d;
+    if (gone) throw new CompanyDeletedError();
+    throw new NotCompanyAdminError();
+  }
   await client.query(`SET LOCAL search_path TO "${schema}"`);
   if (o.defaultGroups) {
     for (const g of defaultGroups()) {
