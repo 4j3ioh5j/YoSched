@@ -30,11 +30,11 @@ describe("the logins backup in the UI", () => {
 });
 
 describe("card #686: the logins restore text points to the rebuild", () => {
-  it("skipped companies and schedules: a server administrator can rebuild them on the Companies and access page", async () => {
+  it("skipped companies and schedules: a server administrator can rebuild them under Server tools on the Companies page", async () => {
     const { readFileSync } = await import("node:fs");
     const ui = readFileSync("src/app/settings/backup-panel.tsx", "utf8");
     expect(ui).not.toMatch(/recreated yet/);
-    expect(ui).toContain("companies or schedules this server doesn't have skipped (a server administrator can rebuild them on the Companies and access page)");
-    expect(ui).toContain("a server administrator can rebuild them on the Companies and access page.</p>");
+    expect(ui).toContain("companies or schedules this server doesn't have skipped (a server administrator can rebuild them under Server tools on the Companies page)");
+    expect(ui).toContain("a server administrator can rebuild them under Server tools on the Companies page.</p>");
   });
 });

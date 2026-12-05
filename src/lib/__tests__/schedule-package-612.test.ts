@@ -321,7 +321,7 @@ describe("card #672: Check refuses what Import refuses; the recovery hint works"
   }, 60_000);
 
   it("after an import, the page sends people to the new schedule's Users page to link their own row (granting first would make a second row)", () => {
-    const ui = readFileSync(path.join(process.cwd(), "src/app/schedules/manage/manage-access.tsx"), "utf8");
+    const ui = readFileSync(path.join(process.cwd(), "src/app/schedules/companies/[companyId]/company-view.tsx"), "utf8") // card #719: moved;
     expect(ui).toMatch(/\/\$\{imported\.address\}\/users/);
     expect(ui).not.toMatch(/grant it above; then link/);
   });

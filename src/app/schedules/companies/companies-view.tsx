@@ -1,0 +1,205 @@
+"use client";
+
+import { useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { BASE_PATH } from "@/lib/base-path";
+import { Button } from "@/components/ui/button";
+import { ActionPanel, CheckField, Field, FileField, inputClass } from "@/components/ui/field";
+import type { RebuildingSchedule } from "@/lib/directory/manage-overview";
+import { formOf, useDirRequest } from "./use-dir-request";
+import { COMPANIES_PATH, ErrorLine, FormButtons, LinkList, NameAndAddress, Section, plural } from "./parts";
+
+// Card #719: the companies page. The list of companies (each opens its own page) and the actions
+// about companies in general: New company, and the server tools (import a company, rebuild from a
+// logins backup and its unfinished schedules), for server administrators only.
+
+export type CompanyListRow = { id: string; slug: string; name: string; schedules: number; admins: number };
+type Open = "new-company" | "import-company" | "rebuild" | null;
+type Person = { email: string | null; name: string; reason: string };
+type Rebuilt = { companies: number; schedules: number; skipped: { kind: string; id: string; name: string; reason: string }[]; skippedAddresses: number;
+  done: string[]; unfinished: string[]; error?: string };
+
+export function CompaniesView({ isServerAdmin, companies, rebuilding, initialOpen = null }:
+  { isServerAdmin: boolean; companies: CompanyListRow[]; rebuilding: RebuildingSchedule[]; initialOpen?: string | null }) {
+  const req = useDirRequest();
+  const router = useRouter(); // card #694: re-read the page's data (the unfinished list) after a rebuild
+  const [open, setOpen] = useState<Open>(initialOpen as Open);
+  const toggle = (o: Exclude<Open, null>) => { req.setError(null); setOpen(open === o ? null : o); };
+
+  // Card #612 S5b: company packages.
+  const [companyChecked, setCompanyChecked] = useState<{ company: { slug: string; name: string }; schedules: { slug: string; name: string }[]; logins: number; matchedHere: number;
+    companyAdmins: number; companyAdminsMatchedHere: number } | null>(null);
+  const [companyImported, setCompanyImported] = useState<{ slug: string; schedules: { slug: string; address: string }[]; notLinked: Person[]; adminsNotLinked: Person[] } | null>(null);
+  const companyImportForm = useRef<HTMLFormElement>(null);
+  const [rebuilt, setRebuilt] = useState<Rebuilt | null>(null);
+
+  /** Check the chosen company file; fill in the name and address from it, unless the file was changed meanwhile. */
+  async function checkCompanyImport() {
+    const el = companyImportForm.current;
+    if (!el) return;
+    const f = new FormData(el);
+    const file = f.get("file");
+    const r = await req.upload("/api/dir/companies/import/check", f);
+    if (!r || !companyImportForm.current) return;
+    const now = (companyImportForm.current.elements.namedItem("file") as HTMLInputElement | null)?.files?.[0];
+    if (now !== file) return;
+    const c = r as unknown as NonNullable<typeof companyChecked>;
+    setCompanyChecked(c);
+    const name = companyImportForm.current.elements.namedItem("name") as HTMLInputElement | null;
+    const slug = companyImportForm.current.elements.namedItem("slug") as HTMLInputElement | null;
+    if (name && !name.value) name.value = c.company.name;
+    if (slug && !slug.value) slug.value = c.company.slug;
+  }
+
+  return (
+    <div data-companies>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold text-slate-100">Companies</h1>
+          <p className="mt-1 text-sm text-slate-400">Click a company to see its schedules.</p>
+        </div>
+        {isServerAdmin && <Button variant="primary" onClick={() => toggle("new-company")} data-new-company-open>+ New company</Button>}
+      </div>
+      <ErrorLine error={req.error} />
+
+      {isServerAdmin && open === "new-company" && (
+        <ActionPanel title="New company">
+          <form className="space-y-4" data-new-company-form onSubmit={(e) => { const f = formOf(e); void req.post("/api/dir/companies", { name: String(f.get("name") ?? ""), slug: String(f.get("slug") ?? "") }); }}>
+            <NameAndAddress nameLabel="Company name" maxName={100} prefix={`${BASE_PATH}/`} />
+            <FormButtons busy={req.busy} submit="Make company" onCancel={() => setOpen(null)} />
+          </form>
+        </ActionPanel>
+      )}
+
+      <div className="mt-8">
+        <LinkList empty="No companies yet."
+          rows={companies.map((c) => ({ key: c.id, href: `${COMPANIES_PATH}/${c.id}`, name: c.name,
+            meta: `${c.slug} · ${plural(c.schedules, "schedule", "schedules")} · ${plural(c.admins, "administrator", "administrators")}` }))} />
+      </div>
+
+      {isServerAdmin && (
+        <Section title="Server tools" help="For server administrators. Each one opens its own box." data-server-tools=""
+          actions={<>
+            <Button onClick={() => toggle("import-company")} data-import-company-open>Import a company</Button>
+            <Button onClick={() => toggle("rebuild")} data-rebuild-open>Rebuild from a logins backup</Button>
+          </>}>
+          {open === "import-company" && (
+            <ActionPanel title="Import a company">
+              <p className="text-sm text-slate-400">
+                A company package exported on another server becomes a new company here, with all its schedules, or nothing at all if any part fails.
+                Nothing that exists is changed. While it runs, no other schedule can be made on this server.
+              </p>
+              {companyImported ? (
+                <div role="status" className="space-y-2 rounded-md border border-emerald-700 p-4 text-sm text-slate-200" data-company-imported>
+                  <p>Imported as the company /{companyImported.slug}, with these schedules:</p>
+                  <ul className="list-disc pl-5">
+                    {companyImported.schedules.map((x) => <li key={x.address}><a className="text-sky-400 hover:underline" href={`${BASE_PATH}/${x.address}`}>/{x.address}</a></li>)}
+                  </ul>
+                  {companyImported.adminsNotLinked.length > 0 && (
+                    <>
+                      <p>These company administrators were not made administrators here:</p>
+                      <ul className="list-disc pl-5">
+                        {companyImported.adminsNotLinked.map((n, i) => <li key={i}>{n.name} {n.email && <span className="text-slate-500">{n.email}</span>} · {n.reason}</li>)}
+                      </ul>
+                    </>
+                  )}
+                  {companyImported.notLinked.length > 0 && (
+                    <>
+                      <p>These people were not given access:</p>
+                      <ul className="list-disc pl-5">
+                        {companyImported.notLinked.map((n, i) => <li key={i}>{n.name} {n.email && <span className="text-slate-500">{n.email}</span>} · {n.reason}</li>)}
+                      </ul>
+                      <p className="text-slate-400">
+                        To give one of them access, open that schedule&apos;s Users page (its address, then /users) and enter their email on their imported row: that links
+                        their login and keeps their staff record and history. (Granting access on this page instead would give them a second, empty row.) A person with no
+                        login here needs one from a server administrator first.
+                      </p>
+                    </>
+                  )}
+                  <Button variant="primary" onClick={() => window.location.reload()}>Done</Button>
+                </div>
+              ) : (
+                <form ref={companyImportForm} className="space-y-4" data-import-company-form onSubmit={async (e) => {
+                  const f = formOf(e);
+                  const r = await req.upload("/api/dir/companies/import", f);
+                  if (r) setCompanyImported(r as unknown as NonNullable<typeof companyImported>);
+                }}>
+                  <FileField label="Package file" name="file" accept=".yosched-backup" required onChange={() => setCompanyChecked(null)} />
+                  <Field label="Package passphrase"><input name="passphrase" type="password" required autoComplete="off" className={inputClass} /></Field>
+                  <div><Button disabled={req.busy} onClick={() => void checkCompanyImport()}>Check file</Button></div>
+                  {companyChecked && (
+                    <div className="text-sm text-slate-300" data-import-company-checked>
+                      <p>{companyChecked.company.name}: {companyChecked.schedules.length} schedules, {companyChecked.logins} people ({companyChecked.matchedHere} with a login here),
+                        {" "}{companyChecked.companyAdmins} company administrators ({companyChecked.companyAdminsMatchedHere} with a login here).</p>
+                      <ul className="list-disc pl-5">{companyChecked.schedules.map((x) => <li key={x.slug}>{x.name} <span className="text-slate-500">/{x.slug}</span></li>)}</ul>
+                    </div>
+                  )}
+                  <NameAndAddress nameLabel="Company name" maxName={100} prefix={`${BASE_PATH}/`} />
+                  <CheckField name="withAccess">Give access, and the company administrator role, to the people who already have a login here (the same email exactly)</CheckField>
+                  <FormButtons busy={req.busy} submit="Import company" onCancel={() => setOpen(null)} />
+                </form>
+              )}
+            </ActionPanel>
+          )}
+
+          {open === "rebuild" && (
+            <ActionPanel title="Rebuild from a logins backup" data-rebuild="">
+              <p className="text-sm text-slate-400">
+                Makes again the companies and schedules a logins backup lists that this server doesn&apos;t have, with the same names and addresses
+                (old addresses still lead to them). Each schedule is made empty, with you in its Admin group: then open it and restore its own
+                backup on its Backup page. Nothing that exists here is changed, and no login is changed.
+              </p>
+              {rebuilt ? (
+                <div role="status" className="space-y-2 rounded-md border border-emerald-700 p-4 text-sm text-slate-200" data-rebuilt>
+                  <p>{rebuilt.companies} companies and {rebuilt.schedules} schedules made again; {rebuilt.done.length} schedules ready for their backups.</p>
+                  {rebuilt.error && (
+                    <p className="text-red-400">
+                      {rebuilt.unfinished.length} schedules were not finished ({rebuilt.error}). They are listed below: finish or remove each one.
+                    </p>
+                  )}
+                  {rebuilt.skipped.length > 0 && (
+                    <>
+                      <p>Not made again:</p>
+                      <ul className="list-disc pl-5">{rebuilt.skipped.map((x) => <li key={`${x.kind}:${x.id}`}>{x.name} · {x.reason}</li>)}</ul>
+                    </>
+                  )}
+                  {rebuilt.skippedAddresses > 0 && <p>{rebuilt.skippedAddresses} old addresses are used here by another company or schedule, so they stay with that one.</p>}
+                  <Button variant="primary" onClick={() => window.location.reload()}>Done</Button>
+                </div>
+              ) : (
+                <form className="space-y-4" data-rebuild-form onSubmit={async (e) => {
+                  const f = formOf(e);
+                  const r = await req.upload("/api/dir/rebuild", f);
+                  if (r) { setRebuilt(r as unknown as Rebuilt); router.refresh(); }
+                }}>
+                  <FileField label="Logins backup file" name="file" accept=".yosched-backup" required />
+                  <Field label="Backup passphrase"><input name="passphrase" type="password" required autoComplete="off" className={inputClass} /></Field>
+                  <FileField label="Key file (automatic backups only)" name="keyfile" chooseText="Choose key file…" />
+                  <FormButtons busy={req.busy} submit="Rebuild" onCancel={() => setOpen(null)} />
+                </form>
+              )}
+            </ActionPanel>
+          )}
+
+          {rebuilding.length > 0 && (
+            <div className="mt-6 space-y-3">
+              <p className="text-sm text-slate-300">Schedules a rebuild did not finish (their addresses stay reserved until you finish or remove them):</p>
+              <ul className="divide-y divide-slate-700 rounded-lg border border-slate-700">
+                {rebuilding.map((s) => (
+                  <li key={s.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm text-slate-300" data-rebuilding={s.id}>
+                    <span>{s.name} <span className="text-slate-500">{s.companyName} /{s.slug}</span></span>
+                    <span className="flex gap-3">
+                      <Button size="small" disabled={req.busy} onClick={() => void req.post(`/api/dir/rebuild/${encodeURIComponent(s.id)}/resume`, {})}>Finish</Button>
+                      <Button size="small" variant="danger" disabled={req.busy}
+                        onClick={() => { if (window.confirm(`Remove the unfinished schedule ${s.name}? Its address becomes free again.`)) void req.post(`/api/dir/rebuild/${encodeURIComponent(s.id)}`, {}, true, "DELETE"); }}>Remove</Button>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </Section>
+      )}
+    </div>
+  );
+}

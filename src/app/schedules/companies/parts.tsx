@@ -1,0 +1,102 @@
+"use client";
+
+import type { ReactNode } from "react";
+import { BASE_PATH } from "@/lib/base-path";
+import { Button } from "@/components/ui/button";
+import { Field, inputClass, ActionPanel } from "@/components/ui/field";
+import { formOf, SLUG_PATTERN, type DirRequest } from "./use-dir-request";
+
+// Card #719: pieces the companies, company and schedule pages share.
+
+export const COMPANIES_PATH = "/schedules/companies";
+
+export function Crumbs({ items }: { items: { label: string; href?: string }[] }) {
+  return (
+    <nav className="mb-4 text-sm text-slate-400" aria-label="Where you are">
+      {items.map((it, i) => (
+        <span key={i}>
+          {i > 0 && <span className="mx-1.5 text-slate-600">›</span>}
+          {it.href ? <a href={`${BASE_PATH}${it.href}`} className="text-sky-400 hover:underline">{it.label}</a> : <span>{it.label}</span>}
+        </span>
+      ))}
+    </nav>
+  );
+}
+
+export function Section({ title, help, actions, children, ...data }: { title: string; help?: ReactNode; actions?: ReactNode; children?: ReactNode } & Record<`data-${string}`, string>) {
+  return (
+    <section className="mt-10" {...data}>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-lg font-semibold text-slate-100">{title}</h2>
+        {actions && <div className="flex flex-wrap gap-3">{actions}</div>}
+      </div>
+      {help && <p className="-mt-1 mb-3 text-sm text-slate-400">{help}</p>}
+      {children}
+    </section>
+  );
+}
+
+export function ErrorLine({ error }: { error: string | null }) {
+  return error ? <p role="alert" className="mt-4 rounded-md border border-red-800 bg-red-950/40 px-4 py-3 text-sm text-red-300">{error}</p> : null;
+}
+
+/** The Save/Cancel row at the bottom of an action's box. */
+export function FormButtons({ busy, submit, onCancel, variant = "primary" }: { busy: boolean; submit: string; onCancel: () => void; variant?: "primary" | "danger-solid" }) {
+  return (
+    <div className="flex flex-wrap gap-3 pt-1">
+      <Button type="submit" variant={variant} disabled={busy}>{busy ? "Working…" : submit}</Button>
+      <Button onClick={onCancel} disabled={busy}>Cancel</Button>
+    </div>
+  );
+}
+
+/** Name and web address, each labeled, side by side on a wide screen. */
+export function NameAndAddress({ nameLabel, name, slug, maxName, prefix }: { nameLabel: string; name?: string; slug?: string; maxName: number; prefix: string }) {
+  return (
+    <div className="grid gap-4 sm:grid-cols-2">
+      <Field label={nameLabel}><input name="name" required maxLength={maxName} defaultValue={name} className={inputClass} /></Field>
+      <Field label="Web address" hint={<>{prefix}<b>address</b>. Lowercase letters, numbers and dashes.</>}>
+        <input name="slug" required maxLength={63} pattern={SLUG_PATTERN} defaultValue={slug} className={inputClass} />
+      </Field>
+    </div>
+  );
+}
+
+/** Export as a package: the passphrase twice, then the file downloads. */
+export function ExportForm({ req, title, help, onExport, onCancel, submit, ...data }:
+  { req: DirRequest; title: string; help: ReactNode; onExport: (f: FormData) => void; onCancel: () => void; submit: string } & Record<`data-${string}`, string>) {
+  return (
+    <ActionPanel title={title}>
+      <form className="space-y-4" onSubmit={(e) => onExport(formOf(e))} {...data}>
+        <p className="text-sm text-slate-400">{help}</p>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Passphrase" hint="12 or more characters. You need it to import the file."><input name="passphrase" type="password" required minLength={12} autoComplete="new-password" className={inputClass} /></Field>
+          <Field label="The passphrase again"><input name="again" type="password" required minLength={12} autoComplete="new-password" className={inputClass} /></Field>
+        </div>
+        <FormButtons busy={req.busy} submit={submit} onCancel={onCancel} />
+      </form>
+    </ActionPanel>
+  );
+}
+
+/** A list of things to open (companies or schedules): the whole row is the link. */
+export function LinkList({ rows, empty }: { rows: { key: string; href: string; name: string; meta: string }[]; empty: string }) {
+  if (!rows.length) return <p className="rounded-lg border border-slate-700 px-4 py-4 text-sm text-slate-400">{empty}</p>;
+  return (
+    <ul className="divide-y divide-slate-700 overflow-hidden rounded-lg border border-slate-700">
+      {rows.map((r) => (
+        <li key={r.key}>
+          <a href={`${BASE_PATH}${r.href}`} className="flex items-center justify-between gap-4 px-5 py-4 hover:bg-slate-800/70">
+            <span>
+              <span className="block font-semibold text-slate-100">{r.name}</span>
+              <span className="block text-sm text-slate-400">{r.meta}</span>
+            </span>
+            <span aria-hidden className="text-2xl text-slate-500">›</span>
+          </a>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;

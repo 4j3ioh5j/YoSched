@@ -17,7 +17,7 @@ describe("card #690: the first-run setup page reports what the logins restore sk
     expect(t).toContain("2 company or schedule names and addresses brought back");
     expect(t).toContain("1 kept its current address");
     expect(t).toContain("4 old addresses used here by another company or schedule skipped");
-    expect(t).toContain("3 companies or schedules this server doesn't have skipped (after setup, a server administrator can rebuild them on the Companies and access page)"); // card #686
+    expect(t).toContain("3 companies or schedules this server doesn't have skipped (after setup, a server administrator can rebuild them under Server tools on the Companies page)"); // card #686
     expect(t).not.toContain("not recreated");
     expect(t).toMatch(/Now choose the schedule's backup file\. The setup code stays the same\.$/);
   });

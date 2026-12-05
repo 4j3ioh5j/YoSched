@@ -23,7 +23,7 @@ export default async function Go({ searchParams }: { searchParams: Promise<{ to?
   const d = goDestination(to, last, await schedulesForLogin(r.loginId));
   if (d.kind !== "none") redirect(d.path);
   // Card #612 S4: an administrator (server or company) with no schedule of their own manages access.
-  if (r.isServerAdmin || (await isAnyCompanyAdmin(r.loginId))) redirect("/schedules/manage");
+  if (r.isServerAdmin || (await isAnyCompanyAdmin(r.loginId))) redirect("/schedules/companies");
   return (
     <>
       <NavHeader />

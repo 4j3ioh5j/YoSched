@@ -5,7 +5,7 @@ import { safeGoTarget } from "@/lib/address";
 import { BASE_PATH } from "@/lib/base-path";
 import { NavHeader } from "../nav-header";
 import { managedCompanies } from "@/lib/directory/company-admin";
-import { ScheduleAdmin } from "./schedule-admin";
+import { buttonClass } from "@/components/ui/button";
 
 export const dynamic = "force-dynamic";
 
@@ -17,18 +17,20 @@ export default async function Schedules({ searchParams }: { searchParams: Promis
   const sp = await searchParams;
   const to = safeGoTarget(Array.isArray(sp.to) ? sp.to[0] : sp.to);
   const mine = await schedulesForLogin(r.loginId);
-  // Card #612 S4: server and company administrators make and copy schedules in the companies they
-  // manage (Copy: those schedules they can back up), and reach the manage-access page.
+  // Card #612 S4 / #719: server and company administrators also reach the companies pages (where
+  // schedules are made, copied, renamed and given access to).
   const companies = await managedCompanies(r.loginId);
   if (!mine.length && !companies.length) redirect("/go");
   const several = new Set(mine.map((s) => s.companySlug)).size > 1;
-  const managed = new Set(companies.map((c) => c.id));
   return (
     <>
       <NavHeader />
       <main className="max-w-xl mx-auto mt-12 px-6 space-y-4">
-        <h1 className="text-xl font-semibold text-slate-100">Choose a schedule</h1>
-        {mine.length === 0 && <p className="text-slate-400" data-no-schedule>You have no schedule of your own yet. Grant yourself access on the manage page.</p>}
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <h1 className="text-xl font-semibold text-slate-100">Choose a schedule</h1>
+          {companies.length > 0 && <a href={`${BASE_PATH}/schedules/companies`} className={buttonClass("secondary")} data-manage-link>Companies</a>}
+        </div>
+        {mine.length === 0 && <p className="text-slate-400" data-no-schedule>You have no schedule of your own yet. Give yourself access on a schedule&apos;s page under Companies.</p>}
         <ul className="divide-y divide-slate-800 border border-slate-700 rounded" data-schedule-list>
           {mine.map((s) => (
             <li key={s.id}>
@@ -39,11 +41,6 @@ export default async function Schedules({ searchParams }: { searchParams: Promis
             </li>
           ))}
         </ul>
-        {companies.length > 0 && (
-          <p><a href={`${BASE_PATH}/schedules/manage`} className="text-sky-400 hover:underline" data-manage-link>Manage companies and access</a></p>
-        )}
-        {companies.length > 0 && <ScheduleAdmin companies={companies.map((c) => ({ id: c.id, name: c.name }))}
-          copyable={mine.filter((s) => s.canBackUp && managed.has(s.companyId)).map((s) => ({ id: s.id, name: s.name }))} />}
       </main>
     </>
   );

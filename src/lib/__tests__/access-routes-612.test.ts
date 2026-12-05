@@ -144,7 +144,7 @@ describe("card #612 S4: the manage-access route (PLAN test 5)", () => {
 });
 
 describe("card #612 S4: the pages send administrators to manage (PLAN test 10, source)", () => {
-  it("/schedules shows the manage link and goes to /go only with no schedules AND no companies; /go sends an administrator to /schedules/manage", async () => {
+  it("/schedules shows the manage link and goes to /go only with no schedules AND no companies; /go sends an administrator to the companies page (card #719)", async () => {
     const { readFileSync } = await import("node:fs");
     const page = readFileSync("src/app/schedules/page.tsx", "utf8");
     expect(page).toMatch(/managedCompanies\(/);
@@ -152,6 +152,6 @@ describe("card #612 S4: the pages send administrators to manage (PLAN test 10, s
     expect(page).toMatch(/if \(!mine\.length && !companies\.length\) redirect\("\/go"\)/);
     const go = readFileSync("src/app/go/page.tsx", "utf8");
     expect(go).toMatch(/isAnyCompanyAdmin\(/);
-    expect(go).toMatch(/redirect\(\s*["'`]\/schedules\/manage/);
+    expect(go).toMatch(/redirect\(\s*["'`]\/schedules\/companies/);
   });
 });

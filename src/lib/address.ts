@@ -40,9 +40,12 @@ const DIRECTORY_API_PREFIXES = ["/api/auth", "/api/backup/initial", "/api/backup
 
 const under = (p: string, prefix: string) => p === prefix || p.startsWith(prefix + "/");
 
+/** Card #719: the companies page, a company's page and a schedule's page (by ids), and nothing deeper. */
+const COMPANY_PAGES_RE = /^\/schedules\/companies(\/[A-Za-z0-9_-]+){0,2}$/;
+
 /** True for an address that runs with no schedule. */
 export function isDirectoryPath(p: string): boolean {
-  return DIRECTORY_PAGES.has(p) || DIRECTORY_API_PREFIXES.some((x) => under(p, x));
+  return DIRECTORY_PAGES.has(p) || COMPANY_PAGES_RE.test(p) || DIRECTORY_API_PREFIXES.some((x) => under(p, x));
 }
 
 export type Address =

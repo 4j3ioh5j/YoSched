@@ -100,7 +100,7 @@ export function validatePackage(raw: unknown): SchedulePackage {
   const p = raw as Record<string, unknown>;
   if (p.kind === "directory") fail("This is a logins backup, not a schedule package.");
   if (!("kind" in p)) fail("This is a schedule backup, not a schedule package. Restore it on that schedule's backup page instead.");
-  if (p.kind === "company-package") fail("This is a company package, not a schedule package. Import it as a new company on the Companies and access page."); // card #612 S5b
+  if (p.kind === "company-package") fail("This is a company package, not a schedule package. Import it as a new company under Server tools on the Companies page."); // card #612 S5b
   if (p.kind !== PACKAGE_KIND) fail(SHAPE);
   if (typeof p.packageFormat === "number" && p.packageFormat > 1) throw new BackupConflictError("This schedule package was made by a newer YoSched. Update this server first, then import it.");
   if (!exactKeys(p, ["kind", "packageFormat", "appVersion", "createdAt", "source", "logins", "backup"]) || p.packageFormat !== 1) fail(SHAPE);

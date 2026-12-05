@@ -49,9 +49,9 @@ export function topoOrder(catalog: Catalog): string[] {
 // login whose group can manage users. Asking more would refuse backups of allowed setups.
 const REQUIRED_ADMIN = [ADMIN_PERMISSION];
 /** Card #612 S5a: a schedule package is never restored over a schedule; it becomes a new one. */
-export const SCHEDULE_PACKAGE_REFUSAL = "This is a schedule package, not a backup. Import it as a new schedule on the Companies and access page.";
+export const SCHEDULE_PACKAGE_REFUSAL = "This is a schedule package, not a backup. Import it as a new schedule on its company's page (Companies, then the company).";
 /** Card #612 S5b: a company package is never restored either; it becomes a new company. */
-export const COMPANY_PACKAGE_REFUSAL = "This is a company package, not a backup. Import it as a new company on the Companies and access page.";
+export const COMPANY_PACKAGE_REFUSAL = "This is a company package, not a backup. Import it as a new company under Server tools on the Companies page.";
 const fail = (m: string): never => { throw new BackupFileError(m); };
 const tupleKey = (row: Record<string, unknown>, cols: string[]) => {
   const vals = cols.map((c) => row[c]);
