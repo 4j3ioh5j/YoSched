@@ -24,7 +24,9 @@ export function CompaniesView({ isServerAdmin, companies, rebuilding, initialOpe
   const req = useDirRequest();
   const router = useRouter(); // card #694: re-read the page's data (the unfinished list) after a rebuild
   const [open, setOpen] = useState<Open>(initialOpen as Open);
-  const toggle = (o: Exclude<Open, null>) => { req.setError(null); setOpen(open === o ? null : o); };
+  // Opening, switching or closing a panel drops the last "Check file" result, so a reopened box starts fresh.
+  const show = (o: Open) => { setCompanyChecked(null); setOpen(o); };
+  const toggle = (o: Exclude<Open, null>) => { req.setError(null); show(open === o ? null : o); };
 
   // Card #612 S5b: company packages.
   const [companyChecked, setCompanyChecked] = useState<{ company: { slug: string; name: string }; schedules: { slug: string; name: string }[]; logins: number; matchedHere: number;
@@ -66,7 +68,7 @@ export function CompaniesView({ isServerAdmin, companies, rebuilding, initialOpe
         <ActionPanel title="New company">
           <form className="space-y-4" data-new-company-form onSubmit={(e) => { const f = formOf(e); void req.post("/api/dir/companies", { name: String(f.get("name") ?? ""), slug: String(f.get("slug") ?? "") }); }}>
             <NameAndAddress nameLabel="Company name" maxName={100} prefix={`${BASE_PATH}/`} />
-            <FormButtons busy={req.busy} submit="Make company" onCancel={() => setOpen(null)} />
+            <FormButtons busy={req.busy} submit="Make company" onCancel={() => show(null)} />
           </form>
         </ActionPanel>
       )}
@@ -136,7 +138,7 @@ export function CompaniesView({ isServerAdmin, companies, rebuilding, initialOpe
                   )}
                   <NameAndAddress nameLabel="Company name" maxName={100} prefix={`${BASE_PATH}/`} />
                   <CheckField name="withAccess">Give access, and the company administrator role, to the people who already have a login here (the same email exactly)</CheckField>
-                  <FormButtons busy={req.busy} submit="Import company" onCancel={() => setOpen(null)} />
+                  <FormButtons busy={req.busy} submit="Import company" onCancel={() => show(null)} />
                 </form>
               )}
             </ActionPanel>
@@ -175,7 +177,7 @@ export function CompaniesView({ isServerAdmin, companies, rebuilding, initialOpe
                   <FileField label="Logins backup file" name="file" accept=".yosched-backup" required />
                   <Field label="Backup passphrase"><input name="passphrase" type="password" required autoComplete="off" className={inputClass} /></Field>
                   <FileField label="Key file (automatic backups only)" name="keyfile" chooseText="Choose key file…" />
-                  <FormButtons busy={req.busy} submit="Rebuild" onCancel={() => setOpen(null)} />
+                  <FormButtons busy={req.busy} submit="Rebuild" onCancel={() => show(null)} />
                 </form>
               )}
             </ActionPanel>

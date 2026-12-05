@@ -225,3 +225,16 @@ describe("card #719: no page keeps the old forms", () => {
     expect(readFileSync(path.join(ROOT, "src/app/go/page.tsx"), "utf8")).toContain('redirect("/schedules/companies")');
   });
 });
+
+describe("card #719: a reopened import box starts fresh", () => {
+  // Review follow-up: Check file → Cancel → reopen showed the old package's check result beside an
+  // empty file chooser. Every open, switch and close goes through show(), which drops the result.
+  it.each([
+    ["src/app/schedules/companies/[companyId]/company-view.tsx", "setChecked(null)"],
+    ["src/app/schedules/companies/companies-view.tsx", "setCompanyChecked(null)"],
+  ])("%s clears the check result whenever the open panel changes", (file, clear) => {
+    const src = readFileSync(path.join(ROOT, file), "utf8");
+    expect(src).toMatch(new RegExp(`const show = \\(o: Open\\) => \\{ ${clear.replace(/[()]/g, "\\$&")}; setOpen\\(o\\); \\};`));
+    expect(src.match(/setOpen\(/g)?.length).toBe(1); // only show() sets the open panel
+  });
+});

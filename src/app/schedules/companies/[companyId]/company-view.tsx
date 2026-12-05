@@ -18,8 +18,10 @@ export function CompanyView({ isServerAdmin, company, admins, schedules, initial
   { isServerAdmin: boolean; company: { id: string; slug: string; name: string }; admins: CompanyAdmin[]; schedules: CompanyScheduleRow[]; initialOpen?: string | null }) {
   const req = useDirRequest();
   const [open, setOpen] = useState<Open>(initialOpen as Open);
-  const toggle = (o: Exclude<Open, null>) => { req.setError(null); setOpen(open === o ? null : o); };
-  const close = () => setOpen(null);
+  // Opening, switching or closing a panel drops the last "Check file" result, so a reopened box starts fresh.
+  const show = (o: Open) => { setChecked(null); setOpen(o); };
+  const toggle = (o: Exclude<Open, null>) => { req.setError(null); show(open === o ? null : o); };
+  const close = () => show(null);
 
   // Card #612 S5a: import a schedule package into this company.
   const [checked, setChecked] = useState<{ source: { companyName: string; scheduleName: string; scheduleSlug: string }; logins: number; matchedHere: number } | null>(null);
