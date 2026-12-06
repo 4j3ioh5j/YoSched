@@ -7,6 +7,7 @@ import { describeRequest, describeOffStrategy, type LeaveQueueSummary } from "@/
 import { formatDate, type DateFormatKey } from "@/lib/date-format";
 import { awayShiftChoices } from "@/lib/request-away-choices";
 import { OffStrategyEditor } from "@/components/off-strategy-editor";
+import { buttonClass } from "@/components/ui/button";
 
 type Kind = "OFF" | "LEAVE" | "NEGATE_SHIFT" | "REQUEST_SHIFT";
 type Status = "pending" | "approved" | "declined" | "withdrawn" | "fulfilled";
@@ -360,11 +361,11 @@ export function MyRequestsPage({
             <button
               onClick={submit}
               disabled={submitting}
-              className="px-4 py-2 text-sm bg-blue-600 hover:bg-blue-500 rounded transition-colors disabled:opacity-50"
+              className={buttonClass("primary", "normal")}
             >
               {submitting ? "Submitting…" : "Submit request"}
             </button>
-            <button onClick={resetForm} className="px-4 py-2 text-sm text-slate-400 hover:text-slate-200 transition-colors">
+            <button onClick={resetForm} className={buttonClass("danger", "normal")}>
               Clear
             </button>
           </div>
@@ -391,11 +392,11 @@ export function MyRequestsPage({
                 <span className={`inline-block text-xs px-2 py-0.5 rounded border capitalize ${STATUS_BADGE[r.status]}`}>
                   {r.status}
                 </span>
-                <button onClick={() => setReceiptFor(r)} className="text-xs text-slate-500 hover:text-slate-300">
+                <button onClick={() => setReceiptFor(r)} className={buttonClass("secondary", "small")}>
                   Receipt
                 </button>
                 {r.status === "pending" && (
-                  <button onClick={() => withdraw(r.id)} className="text-xs text-rose-500/70 hover:text-rose-400">
+                  <button onClick={() => withdraw(r.id)} className={buttonClass("danger", "small")}>
                     Withdraw
                   </button>
                 )}
@@ -490,10 +491,10 @@ function Receipt({
           </div>
         </dl>
         <div data-print-hide className="flex gap-2 justify-end mt-5">
-          <button onClick={() => window.print()} className="px-3 py-1.5 text-sm bg-blue-600 hover:bg-blue-500 text-white rounded">
+          <button onClick={() => window.print()} className={buttonClass("primary", "small")}>
             Print
           </button>
-          <button onClick={onClose} className="px-3 py-1.5 text-sm text-slate-500 hover:text-slate-700">
+          <button onClick={onClose} className={buttonClass("secondary", "small")}>
             Close
           </button>
         </div>

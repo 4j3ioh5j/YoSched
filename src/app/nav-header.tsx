@@ -6,6 +6,7 @@ import { signOut, useSession } from "next-auth/react";
 import { BackupDuePill } from "./backup-due-pill";
 import { useScheduleInfo } from "./schedule-providers";
 import { BASE_PATH } from "@/lib/base-path";
+import { buttonClass } from "@/components/ui/button";
 
 // A list in requiredPermission means every one of them (card #367: Ask ships the schedule, so it needs both).
 const NAV_ITEMS: { label: string; href: string; requiredPermission: string | string[] | null }[] = [
@@ -102,7 +103,7 @@ export function NavHeader() {
               await signOut({ redirect: false });
               window.location.href = `${BASE_PATH}/login`;
             }}
-            className="text-sm text-slate-500 hover:text-slate-300 transition-colors"
+            className={buttonClass("secondary", "small")}
           >
             Sign out
           </button>

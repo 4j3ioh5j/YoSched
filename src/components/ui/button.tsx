@@ -13,13 +13,16 @@ const LOOK: Record<ButtonVariant, string> = {
   "danger-solid": "bg-red-600 border-red-600 text-white hover:bg-red-500",
 };
 
-/** The classes of a button (also for a link or a file chooser that should look like one). */
-export function buttonClass(variant: ButtonVariant = "secondary", size: "normal" | "small" = "normal"): string {
-  const pad = size === "small" ? "px-3 py-1 text-xs" : "px-4 py-2 text-sm";
+export type ButtonSize = "normal" | "small" | "icon";
+
+/** The classes of a button (also for a link or a file chooser that should look like one). "icon" is a small
+ *  square for a button that shows only a symbol (×, ↑): give it an aria-label and a title saying what it does. */
+export function buttonClass(variant: ButtonVariant = "secondary", size: ButtonSize = "normal"): string {
+  const pad = size === "icon" ? "h-7 w-7 p-0 text-sm leading-none" : size === "small" ? "px-3 py-1 text-xs" : "px-4 py-2 text-sm";
   return `inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md border font-semibold ${pad} ${LOOK[variant]} disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400`;
 }
 
 export function Button({ variant = "secondary", size = "normal", className = "", type = "button", ...rest }:
-  ButtonHTMLAttributes<HTMLButtonElement> & { variant?: ButtonVariant; size?: "normal" | "small" }) {
+  ButtonHTMLAttributes<HTMLButtonElement> & { variant?: ButtonVariant; size?: ButtonSize }) {
   return <button type={type} className={`${buttonClass(variant, size)} ${className}`.trim()} {...rest} />;
 }

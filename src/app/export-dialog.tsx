@@ -15,6 +15,7 @@ import type { ExportScheduleInput } from "@/lib/print-month-model";
 import type { ExportPrep } from "@/lib/auto-version-flow";
 import type { YearMonth } from "@/lib/auto-version";
 import { schedGet, schedSet } from "@/lib/sched-storage";
+import { buttonClass } from "@/components/ui/button";
 
 const FORMAT_KEY = "yosched.exportFormat";
 type Kind = ExportScope["kind"];
@@ -201,9 +202,9 @@ export function ExportDialog({ yearChoices, currentMonth, templates, prepare, on
           <div role="status" className={`text-xs ${tone} space-y-1`}>
             <p>{result.message}</p>
             {result.retry.length > 0 && (
-              <p className="flex gap-3">
+              <p className="flex flex-wrap gap-3">
                 {result.retry.map((r) => (
-                  <a key={r.name} href={r.url} download={r.name} className="underline text-blue-400 hover:text-blue-300">{r.name}</a>
+                  <a key={r.name} href={r.url} download={r.name} className={buttonClass("secondary", "small")}>{r.name}</a>
                 ))}
               </p>
             )}

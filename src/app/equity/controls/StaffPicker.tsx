@@ -3,6 +3,7 @@
 import { useState } from "react";
 import type { GraphStaffFilter } from "@/lib/graph/spec";
 import { DecimalField } from "@/components/decimal-field";
+import { buttonClass } from "@/components/ui/button";
 
 export type StaffPickerStaff = {
   id: string;
@@ -111,7 +112,7 @@ export function StaffPicker({
         {selectedNames.size > 0 && (
           <button
             onClick={() => patch({ names: [] })}
-            className="text-[11px] text-slate-500 hover:text-slate-300 transition-colors"
+            className={buttonClass("danger", "small")}
           >
             clear
           </button>

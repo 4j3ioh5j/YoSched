@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Warning } from "@/lib/constraints";
 import type { PickerMarks } from "@/lib/schedule-requests";
 import { RequestSection } from "./request-section";
+import { buttonClass } from "@/components/ui/button";
 
 type ShiftType = {
   id: string;
@@ -188,7 +189,8 @@ export function ShiftPicker({ shiftTypes, currentShiftTypeId, position, onSelect
               {onDeleteRequest && (
                 <button
                   onClick={() => onDeleteRequest(r.id)}
-                  className="text-slate-500 hover:text-red-400 text-sm leading-none px-1"
+                  className={`${buttonClass("danger", "icon")} shrink-0`}
+                  aria-label="Delete request"
                   title="Delete request"
                 >
                   ×
@@ -249,7 +251,7 @@ export function ShiftPicker({ shiftTypes, currentShiftTypeId, position, onSelect
             <div className="border-t border-slate-700 mt-1 pt-1">
               <button
                 onClick={onClear}
-                className="w-full px-2 py-1.5 text-xs text-red-400 hover:bg-red-900/30 rounded transition-colors"
+                className={`${buttonClass("danger", "small")} w-full`}
               >
                 {bulkCount ? `Clear ${bulkCount} cells` : "Clear"}
               </button>

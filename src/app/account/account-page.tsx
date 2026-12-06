@@ -4,6 +4,7 @@ import { useState, useRef, useCallback } from "react";
 import { signOut } from "next-auth/react";
 import { useEscape } from "@/lib/use-escape";
 import { BASE_PATH } from "@/lib/base-path";
+import { buttonClass } from "@/components/ui/button";
 
 type User = {
   id: string;
@@ -303,21 +304,23 @@ export function AccountPage({ user, mustChangePassword = false, tokenSaysPending
                   {secret}
                 </code>
               </details>
-              <button
-                onClick={() => {
-                  setSetupState("verifying");
-                  setTimeout(() => inputRefs.current[0]?.focus(), 100);
-                }}
-                className="px-3 py-1.5 text-sm bg-blue-600 hover:bg-blue-500 rounded transition-colors"
-              >
-                I&#39;ve scanned it
-              </button>
-              <button
-                onClick={() => { setSetupState("idle"); setQrCode(""); setSecret(""); }}
-                className="ml-2 px-3 py-1.5 text-sm text-slate-500 hover:text-slate-300 transition-colors"
-              >
-                Cancel
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => {
+                    setSetupState("verifying");
+                    setTimeout(() => inputRefs.current[0]?.focus(), 100);
+                  }}
+                  className={buttonClass("primary", "normal")}
+                >
+                  I&#39;ve scanned it
+                </button>
+                <button
+                  onClick={() => { setSetupState("idle"); setQrCode(""); setSecret(""); }}
+                  className={buttonClass("secondary", "normal")}
+                >
+                  Cancel
+                </button>
+              </div>
             </div>
           )}
 
@@ -348,7 +351,7 @@ export function AccountPage({ user, mustChangePassword = false, tokenSaysPending
                   setDigits(["", "", "", "", "", ""]);
                   setError("");
                 }}
-                className="text-sm text-slate-500 hover:text-slate-300 transition-colors"
+                className={buttonClass("secondary", "normal")}
               >
                 Back
               </button>

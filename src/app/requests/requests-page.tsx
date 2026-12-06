@@ -9,6 +9,7 @@ import { formatDate, type DateFormatKey, DEFAULT_DATE_FORMAT } from "@/lib/date-
 import { filterAndSortRequests, type RequestSort, type RequestSortKey } from "@/lib/request-list";
 import { groupRequestLines, isArchivedDay, mergeStillCells, batchErrorText, outcomeRank, type StillCell, type ArchiveLeaveRule, type LinePart, type PartOutcome, type RequestLine, type ShiftFacts } from "@/lib/request-lines";
 import { useSchedHref } from "../schedule-providers";
+import { buttonClass } from "@/components/ui/button";
 
 type RequestStatus = "pending" | "approved" | "declined" | "withdrawn" | "fulfilled";
 
@@ -516,7 +517,7 @@ export function RequestsPage({ canEdit, requests: initial, staffName, shiftCode,
           </button>
           <button
             onClick={() => setStillPrompt(null)}
-            className="shrink-0 px-2 py-0.5 text-xs rounded text-amber-200 hover:bg-amber-800/40"
+            className={`${buttonClass("secondary", "small")} shrink-0`}
           >
             Keep
           </button>
@@ -606,7 +607,7 @@ export function RequestsPage({ canEdit, requests: initial, staffName, shiftCode,
                   {view === "archive" && canEdit && !editing && (
                     <button
                       onClick={() => setNoteEdit({ key: l.key, staffId: l.staffId, dates: l.dates, text: note?.text ?? "" })}
-                      className="mt-0.5 text-xs text-sky-400 hover:text-sky-300"
+                      className={`${buttonClass("secondary", "small")} mt-1`}
                     >
                       {note?.text || note?.differ ? "Edit note" : "Add note"}
                     </button>
@@ -623,8 +624,8 @@ export function RequestsPage({ canEdit, requests: initial, staffName, shiftCode,
                       />
                       {note?.differ && <span className="text-[11px] text-amber-300/90">Saving replaces the different notes on these days.</span>}
                       <div className="flex gap-1">
-                        <button disabled={noteBusy} onClick={saveNote} className="px-2 py-0.5 text-xs rounded bg-sky-700/70 hover:bg-sky-600 text-sky-50 disabled:opacity-40">Save</button>
-                        <button disabled={noteBusy} onClick={() => setNoteEdit(null)} className="px-2 py-0.5 text-xs rounded text-slate-300 hover:bg-slate-700">Cancel</button>
+                        <button disabled={noteBusy} onClick={saveNote} className={buttonClass("primary", "small")}>Save</button>
+                        <button disabled={noteBusy} onClick={() => setNoteEdit(null)} className={buttonClass("secondary", "small")}>Cancel</button>
                       </div>
                     </div>
                   )}
@@ -672,33 +673,33 @@ export function RequestsPage({ canEdit, requests: initial, staffName, shiftCode,
                       const also = alsoCovers(l, p);
                       const what = describePart(p);
                       return (
-                        <div key={p.key} className="flex items-center justify-end gap-1 py-0.5">
+                        <div key={p.key} className="flex flex-wrap items-center justify-end gap-1 py-0.5">
                           {p.status !== "approved" && (
                             <button disabled={busy} onClick={() => runPart(p, "approved")} title={`Approve "${what}"${also}`}
-                              className="px-2 py-0.5 text-xs rounded bg-emerald-700/70 hover:bg-emerald-600 text-emerald-50 disabled:opacity-40">
+                              className="inline-flex items-center justify-center whitespace-nowrap rounded-md border border-emerald-700 bg-emerald-700/70 px-3 py-1 text-xs font-semibold text-emerald-50 hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400">
                               Approve
                             </button>
                           )}
                           {p.status === "pending" && (
                             <button disabled={busy} onClick={() => runPart(p, "declined")} title={`Decline "${what}"${also}`}
-                              className="px-2 py-0.5 text-xs rounded bg-slate-700 hover:bg-slate-600 text-slate-200 disabled:opacity-40">
+                              className={buttonClass("secondary", "small")}>
                               Decline
                             </button>
                           )}
                           {p.status === "approved" && (
                             <button disabled={busy} onClick={() => runPart(p, "pending")} title={`Unapprove "${what}"${also}`}
-                              className="px-2 py-0.5 text-xs rounded bg-slate-700 hover:bg-slate-600 text-slate-200 disabled:opacity-40">
+                              className={buttonClass("secondary", "small")}>
                               Unapprove
                             </button>
                           )}
                           {(p.status === "declined" || p.status === "withdrawn") && (
                             <button disabled={busy} onClick={() => runPart(p, "pending")} title={`Return "${what}" to pending (no decision)${also}`}
-                              className="px-2 py-0.5 text-xs rounded bg-slate-700 hover:bg-slate-600 text-slate-200 disabled:opacity-40">
+                              className={buttonClass("secondary", "small")}>
                               Reopen
                             </button>
                           )}
                           <button disabled={busy} onClick={() => runPart(p, "delete")} title={`Delete "${what}"${also}`}
-                            className="px-2 py-0.5 text-xs rounded text-rose-400 hover:bg-rose-900/30 disabled:opacity-40">
+                            className={buttonClass("danger", "small")}>
                             Delete
                           </button>
                         </div>

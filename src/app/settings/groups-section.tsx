@@ -2,6 +2,7 @@
 
 import { useState, useCallback } from "react";
 import { useEscape } from "@/lib/use-escape";
+import { buttonClass } from "@/components/ui/button";
 import {
   PERMISSION_CATALOG as ALL_PERMISSIONS,
   PERMISSION_CATEGORIES as CATEGORIES,
@@ -129,13 +130,15 @@ export function GroupsSection({ canEdit }: { canEdit: boolean }) {
 
   return (
     <section className="bg-slate-800/50 border border-slate-700/50 rounded-lg">
-      <button
-        onClick={() => { setShowModal(true); if (!loaded) load(); }}
-        className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-slate-800/30 rounded-lg transition-colors"
-      >
+      <div className="flex items-center justify-between gap-2 px-4 py-3">
         <h2 className="text-sm font-medium text-slate-300">Groups & Permissions</h2>
-        <span className="text-xs text-slate-500">Manage →</span>
-      </button>
+        <button
+          onClick={() => { setShowModal(true); if (!loaded) load(); }}
+          className={buttonClass("secondary", "small")}
+        >
+          Manage →
+        </button>
+      </div>
 
       {showModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={closeModal}>
@@ -145,7 +148,7 @@ export function GroupsSection({ canEdit }: { canEdit: boolean }) {
           >
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-medium text-slate-300">Groups & Permissions</h2>
-              <button onClick={closeModal} className="text-slate-500 hover:text-slate-200 text-xl leading-none">×</button>
+              <button onClick={closeModal} className={buttonClass("secondary", "icon")} aria-label="Close" title="Close">×</button>
             </div>
           <table className="w-full text-sm">
             <thead>
@@ -175,16 +178,18 @@ export function GroupsSection({ canEdit }: { canEdit: boolean }) {
                   </td>
                   <td className="py-2 px-2 text-slate-400 text-xs">{group._count.users}</td>
                   <td className="py-2 px-2 text-right">
+                    <div className="inline-flex flex-wrap items-center justify-end gap-2">
                     {canEdit && !group.permissionsLocked && (
-                      <button onClick={() => startEdit(group)} className="text-xs text-slate-500 hover:text-slate-300 mr-2">
+                      <button onClick={() => startEdit(group)} className={buttonClass("secondary", "small")}>
                         Edit
                       </button>
                     )}
                     {canEdit && !group.isSystem && group._count.users === 0 && (
-                      <button onClick={() => handleDelete(group)} className="text-xs text-red-500/60 hover:text-red-400">
+                      <button onClick={() => handleDelete(group)} className={buttonClass("danger", "small")}>
                         Delete
                       </button>
                     )}
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -194,7 +199,7 @@ export function GroupsSection({ canEdit }: { canEdit: boolean }) {
           {canEdit && (
             <button
               onClick={() => { setShowCreate(true); setNewPermissions([]); setNewName(""); setNewLevel(0); }}
-              className="text-xs text-blue-400 hover:text-blue-300"
+              className={buttonClass("secondary", "small")}
             >
               + New Group
             </button>
@@ -269,11 +274,11 @@ export function GroupsSection({ canEdit }: { canEdit: boolean }) {
               <div className="flex gap-2">
                 <button
                   onClick={editingGroup ? handleUpdate : handleCreate}
-                  className="px-3 py-1 text-xs bg-blue-600 hover:bg-blue-500 rounded transition-colors"
+                  className={buttonClass("primary", "small")}
                 >
                   {editingGroup ? "Save" : "Create"}
                 </button>
-                <button onClick={resetForm} className="px-3 py-1 text-xs text-slate-400 hover:text-slate-200">
+                <button onClick={resetForm} className={buttonClass("secondary", "small")}>
                   Cancel
                 </button>
               </div>

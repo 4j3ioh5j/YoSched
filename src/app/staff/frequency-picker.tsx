@@ -8,6 +8,7 @@ import {
   type ShiftMinTarget,
 } from "@/lib/shift-eligibility";
 import { DecimalField } from "@/components/decimal-field";
+import { buttonClass } from "@/components/ui/button";
 
 // Sentence-builder for the HOW-OFTEN axis (per-staff shift count targets). The
 // stored shape stays {minCount, maxCount, window, windowCount/windowDays} so the
@@ -205,7 +206,8 @@ export function FrequencyPicker({
         {has && (
           <button
             onClick={() => onChange(undefined)}
-            className="text-slate-500 hover:text-red-400 ml-1"
+            className={buttonClass("danger", "icon")}
+            aria-label="Clear target"
             title="Clear target"
           >
             ×

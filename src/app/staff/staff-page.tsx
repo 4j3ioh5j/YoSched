@@ -17,6 +17,7 @@ import { isValidFixedHours } from "@/lib/fte";
 import { DecimalField } from "@/components/decimal-field";
 import { rulesPatch, undoRulesPatch, afterRulesSave, withoutRules, type RuleKey, type RulesPatch, type RuleVersions } from "@/lib/staff-rule-patch";
 import { useSchedHref } from "../schedule-providers";
+import { buttonClass } from "@/components/ui/button";
 
 // Login-setup badge shown per staff row. Credentials/activation are managed on /users
 // (deep links below, for users:edit only); the link itself can also be changed in the
@@ -296,7 +297,7 @@ function UndoToast({ action, onUndo, onDismiss }: { action: UndoAction; onUndo: 
       <button onClick={onUndo} className="px-3 py-1 text-sm font-medium bg-blue-600 hover:bg-blue-500 rounded transition-colors">
         Undo
       </button>
-      <button onClick={onDismiss} className="text-slate-400 hover:text-slate-200 text-sm transition-colors">×</button>
+      <button onClick={onDismiss} className={buttonClass("secondary", "icon")} aria-label="Dismiss" title="Dismiss">×</button>
     </div>
   );
 }
@@ -424,10 +425,11 @@ function AvailabilityEditor({
                   </select>
                   <button
                     onClick={() => removeRuleAtIndex(globalIdx)}
-                    className="text-slate-600 hover:text-red-400 ml-auto transition-colors"
+                    className={`${buttonClass("danger", "small")} ml-auto`}
+                    aria-label="Remove rule"
                     title="Remove rule"
                   >
-                    ×
+                    Remove
                   </button>
                 </div>
 
@@ -589,7 +591,7 @@ function ShiftHoursOverrideEditor({
         </label>
       )}
       {override && (
-        <button onClick={() => onChange(undefined)} className="text-[10px] text-slate-500 hover:text-red-400">reset</button>
+        <button onClick={() => onChange(undefined)} className={buttonClass("danger", "small")}>reset</button>
       )}
     </div>
   );
@@ -649,7 +651,7 @@ function ShiftEligibilityEditor({
               <option value="rule">Hard</option>
               <option value="preference">Prefer</option>
             </select>
-            <button onClick={() => removeRule(idx)} className="text-slate-500 hover:text-red-400 ml-auto">×</button>
+            <button onClick={() => removeRule(idx)} className={`${buttonClass("danger", "small")} ml-auto`} aria-label="Remove this rule" title="Remove this rule">Remove</button>
           </div>
           <RecurrencePicker
             value={ruleToWhen(rule)}
@@ -658,7 +660,7 @@ function ShiftEligibilityEditor({
           <div className="text-[10px] text-slate-500">{eligibilityRuleHint(rule.type, rule.strength)}</div>
         </div>
       ))}
-      <button onClick={addRule} className="text-xs text-blue-400 hover:text-blue-300">+ Add rule</button>
+      <button onClick={addRule} className={buttonClass("secondary", "small")}>+ Add rule</button>
 
       <div className="pt-2 border-t border-slate-700/50">
         <div className="text-[10px] uppercase tracking-wider text-slate-600 mb-1">Count target</div>
@@ -797,7 +799,8 @@ function EligibleShiftsSection({ ep, allShiftTypes, updateField }: {
                 if (next.has(st.id)) next.delete(st.id); else next.add(st.id);
                 return next;
               })}
-              className="text-slate-500 hover:text-slate-300 text-xs px-1"
+              className={buttonClass("secondary", "icon")}
+              aria-label="Configure eligibility rules"
               title="Configure eligibility rules"
             >
               {hasRules || hasMin ? (
@@ -916,10 +919,11 @@ function StandingCommitmentsEditor({
                 </select>
                 <button
                   onClick={() => remove(idx)}
-                  className="text-slate-600 hover:text-red-400 ml-auto transition-colors"
+                  className={`${buttonClass("danger", "small")} ml-auto`}
+                  aria-label="Remove commitment"
                   title="Remove commitment"
                 >
-                  ×
+                  Remove
                 </button>
               </div>
               <RecurrencePicker
@@ -1519,7 +1523,7 @@ export function StaffPage({ canEdit, canEditUsers, logins: initialLogins, staff:
                 <span className={`font-mono font-bold text-lg ${!ep.isAutoScheduled ? "text-amber-400" : "text-slate-200"}`}>{ep.initials}</span>
                 <span className="text-slate-400">{ep.name}</span>
               </div>
-              <button onClick={cancelEdit} className="text-slate-500 hover:text-slate-300 text-lg">×</button>
+              <button onClick={cancelEdit} className={buttonClass("secondary", "icon")} aria-label="Close" title="Close">×</button>
             </div>
 
             <div className="px-6 py-4">

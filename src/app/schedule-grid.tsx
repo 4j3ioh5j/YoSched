@@ -107,6 +107,7 @@ const REQUEST_FILTER_STATUSES: Record<RequestFilter, RequestStatus[]> = {
 // RQ visibility toggle or the status filter (which only shape the on-grid pills).
 const ALL_REQUEST_STATUSES: RequestStatus[] = ["pending", "approved", "declined", "withdrawn", "fulfilled"];
 import { useEscape } from "@/lib/use-escape";
+import { buttonClass } from "@/components/ui/button";
 import { gridModalOpen } from "@/lib/grid-modal-guard";
 import { ExportDialog } from "./export-dialog";
 import { scopeLabel, scopeMonths, type ExportScope } from "@/lib/export-scope";
@@ -4636,6 +4637,7 @@ export function ScheduleGrid({
         <button
           onClick={prevMonth}
           className="px-3 py-1 text-sm bg-slate-700 hover:bg-slate-600 rounded transition-colors"
+          aria-label="Previous month"
           title="Previous month"
         >
           ←
@@ -4650,6 +4652,7 @@ export function ScheduleGrid({
         <button
           onClick={nextMonth}
           className="px-3 py-1 text-sm bg-slate-700 hover:bg-slate-600 rounded transition-colors"
+          aria-label="Next month"
           title="Next month"
         >
           →
@@ -4657,17 +4660,17 @@ export function ScheduleGrid({
         <div className="relative ml-4" ref={monthPickerRef}>
           <button
             onClick={() => setShowMonthPicker((v) => !v)}
-            className="text-base font-semibold whitespace-nowrap text-slate-200 hover:text-white hover:bg-slate-700 px-2 py-0.5 rounded transition-colors"
+            className={`${buttonClass("secondary", "small")} whitespace-nowrap`}
             title={`Showing ${shownRange}. Click to pick a month and year.`}
           >
             {MONTH_NAMES[viewMonth]} {viewYear}
           </button>
           {showMonthPicker && (
             <div className="absolute top-full left-0 mt-1 z-50 bg-slate-800 border border-slate-600 rounded-lg shadow-xl p-3 w-[240px]">
-              <div className="flex items-center justify-between mb-2">
-                <button onClick={() => { clearColFocus(); setViewYear((y) => y - 1); }} className="px-2 py-0.5 text-sm text-slate-400 hover:text-white hover:bg-slate-700 rounded">←</button>
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <button onClick={() => { clearColFocus(); setViewYear((y) => y - 1); }} className={buttonClass("secondary", "icon")} aria-label="Previous year" title="Previous year">←</button>
                 <span className="text-sm font-semibold text-slate-200">{viewYear}</span>
-                <button onClick={() => { clearColFocus(); setViewYear((y) => y + 1); }} className="px-2 py-0.5 text-sm text-slate-400 hover:text-white hover:bg-slate-700 rounded">→</button>
+                <button onClick={() => { clearColFocus(); setViewYear((y) => y + 1); }} className={buttonClass("secondary", "icon")} aria-label="Next year" title="Next year">→</button>
               </div>
               <div className="grid grid-cols-3 gap-1">
                 {MONTH_NAMES.map((name, i) => (
@@ -4694,7 +4697,7 @@ export function ScheduleGrid({
         >
           PP Totals
         </button>
-        <div className="relative inline-flex">
+        <div className="relative inline-flex gap-px">
           <button
             onClick={toggleShowRequests}
             className={["px-3 py-1 text-sm rounded-l transition-colors", showRequests ? "bg-violet-700 hover:bg-violet-600 text-violet-100" : "bg-slate-700 hover:bg-slate-600 text-slate-400"].join(" ")}
@@ -4705,6 +4708,7 @@ export function ScheduleGrid({
           <button
             onClick={() => setRequestMenuOpen((o) => !o)}
             className={["px-1.5 py-1 text-sm rounded-r border-l transition-colors", showRequests ? "bg-violet-700 hover:bg-violet-600 text-violet-100 border-violet-800" : "bg-slate-700 hover:bg-slate-600 text-slate-400 border-slate-800"].join(" ")}
+            aria-label="Choose which requests to show"
             title="Choose which requests to show"
             aria-haspopup="menu"
             aria-expanded={requestMenuOpen}
@@ -4857,6 +4861,7 @@ export function ScheduleGrid({
               <button
                 onClick={handleUndo}
                 className="px-2 py-1 text-sm bg-slate-700 hover:bg-slate-600 rounded transition-colors text-slate-400"
+                aria-label="Undo"
                 title="Undo (Ctrl+Z)"
               >
                 ↩
@@ -4864,6 +4869,7 @@ export function ScheduleGrid({
               <button
                 onClick={handleRedo}
                 className="px-2 py-1 text-sm bg-slate-700 hover:bg-slate-600 rounded transition-colors text-slate-400"
+                aria-label="Redo"
                 title="Redo (Ctrl+Shift+Z)"
               >
                 ↪
@@ -4990,6 +4996,7 @@ export function ScheduleGrid({
                 onClick={liveSandboxUndo}
                 disabled={liveUndoStack.current.length === 0}
                 className="px-2 py-1 text-sm bg-slate-700 hover:bg-slate-600 disabled:opacity-40 rounded transition-colors text-slate-300"
+                aria-label="Revert"
                 title="Revert (undo within this Live session) — also Ctrl+Z"
               >
                 ↩
@@ -4998,6 +5005,7 @@ export function ScheduleGrid({
                 onClick={liveSandboxRedo}
                 disabled={liveRedoStack.current.length === 0}
                 className="px-2 py-1 text-sm bg-slate-700 hover:bg-slate-600 disabled:opacity-40 rounded transition-colors text-slate-300"
+                aria-label="Advance"
                 title="Advance (redo within this Live session) — also Ctrl+Shift+Z"
               >
                 ↪
@@ -5604,7 +5612,8 @@ export function ScheduleGrid({
           <span>{requestError}</span>
           <button
             onClick={() => setRequestError(null)}
-            className="text-red-300 hover:text-white text-base leading-none"
+            className={buttonClass("secondary", "icon")}
+            aria-label="Dismiss"
             title="Dismiss"
           >
             ×
@@ -5621,7 +5630,8 @@ export function ScheduleGrid({
           <span>{pasteToast}</span>
           <button
             onClick={() => setPasteToast(null)}
-            className="text-slate-400 hover:text-white text-base leading-none"
+            className={buttonClass("secondary", "icon")}
+            aria-label="Dismiss"
             title="Dismiss"
           >
             ×
@@ -5698,7 +5708,7 @@ export function ScheduleGrid({
                 Alerts
                 <span className="ml-2 font-normal text-slate-500">{MONTH_NAMES[viewMonth]} {viewYear} · {visibleAlerts.length}</span>
               </h2>
-              <button onClick={() => setShowAlerts(false)} className="text-slate-400 hover:text-white text-xl leading-none px-1" aria-label="Close">×</button>
+              <button onClick={() => setShowAlerts(false)} className={buttonClass("secondary", "icon")} aria-label="Close" title="Close">×</button>
             </div>
             <div className="overflow-y-auto p-2">
               {allAlerts.length === 0 ? (
@@ -5820,7 +5830,7 @@ export function ScheduleGrid({
           >
             <div className="flex items-center gap-2 px-5 py-3 border-b border-slate-700">
               <h2 className="text-sm font-semibold text-slate-200 flex-1">Help — shortcuts &amp; legend</h2>
-              <button onClick={() => setShowHelp(false)} className="text-slate-400 hover:text-white text-xl leading-none px-1" aria-label="Close">×</button>
+              <button onClick={() => setShowHelp(false)} className={buttonClass("secondary", "icon")} aria-label="Close" title="Close">×</button>
             </div>
             <div className="overflow-y-auto px-5 py-4 text-sm text-slate-300 space-y-5">
               {/* Navigation */}
@@ -6076,7 +6086,7 @@ export function ScheduleGrid({
                 <div className="flex items-center gap-2 px-5 py-3 border-b border-slate-700">
                   <button
                     onClick={() => setChangesView(null)}
-                    className="text-slate-400 hover:text-white text-base leading-none px-1"
+                    className={buttonClass("secondary", "icon")}
                     aria-label="Back to versions"
                     title="Back"
                   >
@@ -6094,8 +6104,9 @@ export function ScheduleGrid({
                   </h2>
                   <button
                     onClick={closeVersions}
-                    className="text-slate-400 hover:text-white text-xl leading-none px-1"
+                    className={buttonClass("secondary", "icon")}
                     aria-label="Close"
+                    title="Close"
                   >
                     ×
                   </button>
@@ -6155,8 +6166,9 @@ export function ScheduleGrid({
                   </h2>
                   <button
                     onClick={closeVersions}
-                    className="text-slate-400 hover:text-white text-xl leading-none px-1"
+                    className={buttonClass("secondary", "icon")}
                     aria-label="Close"
+                    title="Close"
                   >
                     ×
                   </button>

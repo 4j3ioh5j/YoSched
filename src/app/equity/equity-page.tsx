@@ -12,6 +12,7 @@ import { MetricPicker } from "./controls/MetricPicker";
 import { SavedViews } from "./saved/SavedViews";
 import { toCsvText, buildEquityCsvRows } from "@/lib/graph/export-csv";
 import { toPng } from "html-to-image";
+import { buttonClass } from "@/components/ui/button";
 import { coerceChart } from "@/lib/graph/compat";
 import { HeatmapView } from "./charts/HeatmapView";
 import { MetricBarView } from "./charts/MetricBarView";
@@ -246,7 +247,7 @@ function StaffDetailPanel({ row, globalMaxDev, onClose, setTip }: {
               <span className="text-xs px-1.5 py-0.5 rounded bg-amber-900/30 text-amber-400/80 font-mono">{(row.ftePercentage * 100).toFixed(0)}% FTE</span>
             )}
           </div>
-          <button onClick={onClose} className="text-slate-500 hover:text-slate-300 transition-colors text-lg px-2">&times;</button>
+          <button onClick={onClose} className={buttonClass("secondary", "icon")} aria-label="Close" title="Close">&times;</button>
         </div>
 
         <div className="p-5 space-y-6">

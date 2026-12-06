@@ -8,6 +8,7 @@
 
 import { useMemo } from "react";
 import { OFF_STRATEGY_FIXED, LEAVE_STRATEGY_PREFIX, describeOffStrategy } from "@/lib/schedule-requests";
+import { buttonClass } from "@/components/ui/button";
 
 type LeaveType = { id: string; code: string; name: string };
 
@@ -78,7 +79,8 @@ export function OffStrategyEditor({
                 onClick={() => move(idx, -1)}
                 disabled={disabled || idx === 0}
                 aria-label="Move up"
-                className="px-1.5 text-slate-400 hover:text-slate-100 disabled:opacity-30 disabled:hover:text-slate-400"
+                title="Move up"
+                className={buttonClass("secondary", "icon")}
               >
                 ↑
               </button>
@@ -87,7 +89,8 @@ export function OffStrategyEditor({
                 onClick={() => move(idx, 1)}
                 disabled={disabled || idx === order.length - 1}
                 aria-label="Move down"
-                className="px-1.5 text-slate-400 hover:text-slate-100 disabled:opacity-30 disabled:hover:text-slate-400"
+                title="Move down"
+                className={buttonClass("secondary", "icon")}
               >
                 ↓
               </button>
@@ -95,8 +98,9 @@ export function OffStrategyEditor({
                 type="button"
                 onClick={() => remove(idx)}
                 disabled={disabled}
-                aria-label="Remove"
-                className="px-1.5 text-rose-500/70 hover:text-rose-400 disabled:opacity-30"
+                aria-label={`Remove ${describeOffStrategy(token, codeOf)}`}
+                title={`Remove ${describeOffStrategy(token, codeOf)}`}
+                className={buttonClass("danger", "icon")}
               >
                 ×
               </button>

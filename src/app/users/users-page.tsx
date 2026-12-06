@@ -12,6 +12,7 @@ import { linkOptionsForLogin, type LinkOptionStaff } from "@/lib/staff-login-lin
 import { generatePassword, browserRandomInt } from "@/lib/generate-password";
 import { createRequestGuard } from "@/lib/request-guard";
 import { GroupsSection } from "../settings/groups-section";
+import { buttonClass } from "@/components/ui/button";
 
 type LoginLogEntry = {
   id: string;
@@ -489,13 +490,13 @@ export function UsersPage({
             <div className="flex gap-2">
               <button
                 onClick={handleSave}
-                className="px-3 py-1.5 text-sm bg-blue-600 hover:bg-blue-500 rounded transition-colors"
+                className={buttonClass("primary", "small")}
               >
                 {editingId ? "Save" : "Create"}
               </button>
               <button
                 onClick={resetForm}
-                className="px-3 py-1.5 text-sm text-slate-400 hover:text-slate-200 transition-colors"
+                className={buttonClass("secondary", "small")}
               >
                 Cancel
               </button>
@@ -592,10 +593,11 @@ export function UsersPage({
                     )}
                   </td>
                   <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                    <div className="inline-flex flex-wrap items-center justify-end gap-2">
                     {manageable && isServerAdmin && user.totpEnabled && (
                       <button
                         onClick={() => handleReset2FA(user.id)}
-                        className="text-xs text-amber-500/60 hover:text-amber-400 mr-2"
+                        className={buttonClass("danger", "small")}
                       >
                         Reset 2FA
                       </button>
@@ -603,7 +605,7 @@ export function UsersPage({
                     {manageable && (
                       <button
                         onClick={() => startEdit(user)}
-                        className="text-xs text-slate-500 hover:text-slate-300 mr-2"
+                        className={buttonClass("secondary", "small")}
                       >
                         Edit
                       </button>
@@ -612,18 +614,19 @@ export function UsersPage({
                       <button
                         onClick={() => handleReset(user.id)}
                         title="Remove this login's access to this schedule (the staff member stays)"
-                        className="text-xs text-amber-500/60 hover:text-amber-400"
+                        className={buttonClass("danger", "small")}
                       >
                         Reset
                       </button>
                     ) : (
                       <button
                         onClick={() => handleDelete(user.id)}
-                        className="text-xs text-red-500/60 hover:text-red-400"
+                        className={buttonClass("danger", "small")}
                       >
                         Delete
                       </button>
                     ))}
+                    </div>
                   </td>
                 </tr>
               );

@@ -5,6 +5,7 @@ import { FirstRunRestoreLink } from "./first-run-link";
 import { useSearchParams } from "next/navigation";
 import { BASE_PATH } from "@/lib/base-path";
 import { safeAppPath } from "@/lib/address";
+import { buttonClass } from "@/components/ui/button";
 import { useState, Suspense, useRef } from "react";
 
 function LoginForm() {
@@ -233,16 +234,18 @@ function LoginForm() {
               <span className="text-sm text-slate-400">Remember this device for 30 days</span>
             </label>
             {error && <p className="text-sm text-red-400 text-center">{error}</p>}
-            <button
-              onClick={() => {
-                setStep("credentials");
-                setError("");
-                setTotpDigits(["", "", "", "", "", ""]);
-              }}
-              className="block mx-auto text-sm text-slate-500 hover:text-slate-300 transition-colors"
-            >
-              Back to sign in
-            </button>
+            <div className="flex justify-center">
+              <button
+                onClick={() => {
+                  setStep("credentials");
+                  setError("");
+                  setTotpDigits(["", "", "", "", "", ""]);
+                }}
+                className={buttonClass("secondary", "small")}
+              >
+                Back to sign in
+              </button>
+            </div>
           </div>
         )}
       </div>

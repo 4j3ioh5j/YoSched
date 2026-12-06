@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
+import { buttonClass } from "@/components/ui/button";
 
 // Card #317: choosing a key file. The bare <input type="file"> did not open for David, so the
 // picker is a plain button that opens a hidden file input, AND a drop zone: dragging the file
@@ -69,7 +70,7 @@ function FilePicker({ what, maxBytes, file, onChange, disabled, label }: PickerP
         {label}
       </button>
       <span className={file ? "text-slate-200" : "text-slate-500"}>{file ? file.name : `or drag the ${what} file here`}</span>
-      {file && !disabled && <button type="button" className="text-slate-400 underline" onClick={() => { onChange(null); if (input.current) input.current.value = ""; }}>clear</button>}
+      {file && !disabled && <button type="button" className={buttonClass("danger", "small")} onClick={() => { onChange(null); if (input.current) input.current.value = ""; }}>clear</button>}
       {error && <span className="text-amber-400">{error}</span>}
       <input ref={input} type="file" className="hidden" tabIndex={-1} aria-hidden onChange={(e) => resetAfterPick(e.currentTarget, e.currentTarget.files, take)} disabled={disabled} />
     </div>

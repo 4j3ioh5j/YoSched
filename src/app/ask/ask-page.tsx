@@ -13,6 +13,7 @@ import { toCsvText } from "@/lib/graph/export-csv";
 import { formatDate, type DateFormatKey } from "@/lib/date-format";
 import { schedSet } from "@/lib/sched-storage";
 import { useSchedHref } from "../schedule-providers";
+import { buttonClass } from "@/components/ui/button";
 
 export type Saved = { id: string; name: string; spec: unknown; ownerId: string | null; isShared: boolean };
 
@@ -124,7 +125,7 @@ function Picker({ label, all, items, sel, onChange, missing }: {
       {missing.length > 0 && (
         <p className="text-xs text-amber-400 mt-1">
           {missing.length} picked {missing.length === 1 ? "item no longer exists" : "items no longer exist"}.{" "}
-          <button type="button" className="underline" onClick={() => onChange({ ids: [...ids!].filter((x) => !missing.includes(x)) })}>
+          <button type="button" className={buttonClass("danger", "small")} onClick={() => onChange({ ids: [...ids!].filter((x) => !missing.includes(x)) })}>
             Remove {missing.length === 1 ? "it" : "them"}
           </button>
         </p>
@@ -269,7 +270,7 @@ export function AskPage({ data, today, dateFormat, canManage, initialSaved }: { 
                 className={`flex-1 text-left text-sm px-2 py-1 rounded truncate ${current?.id === q.id ? "bg-slate-700 text-slate-100" : "text-slate-300 hover:bg-slate-800"}`}>
                 {q.name}{!q.isShared && <span className="text-xs text-slate-500"> (private)</span>}
               </button>
-              {canManage && <button type="button" aria-label={`Delete ${q.name}`} onClick={() => remove(q)} className="text-xs text-slate-500 hover:text-red-400 px-1">✕</button>}
+              {canManage && <button type="button" aria-label={`Delete ${q.name}`} title={`Delete ${q.name}`} onClick={() => remove(q)} className={`${buttonClass("danger", "icon")} shrink-0`}>✕</button>}
             </li>
           ))}
         </ul>

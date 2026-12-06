@@ -35,6 +35,7 @@ import { OffStrategyEditor } from "@/components/off-strategy-editor";
 import { ruleToWhen, isPlainWeekdayWhen, whenToColumns, describeWhen } from "@/lib/recurrence";
 import { payPeriodLabel, periodLengthOf } from "@/lib/pay-periods";
 import { createStatusTimer } from "@/lib/status-timer";
+import { buttonClass } from "@/components/ui/button";
 import { BackupPanel } from "./backup-panel";
 import { FileMergePanel, type FileMergeStatus } from "./file-merge-section";
 import {
@@ -394,7 +395,9 @@ function UndoToast({ action, onUndo, onDismiss }: { action: UndoAction; onUndo: 
       </button>
       <button
         onClick={onDismiss}
-        className="text-slate-400 hover:text-slate-200 text-sm transition-colors"
+        className={buttonClass("secondary", "icon")}
+        aria-label="Close"
+        title="Close"
       >
         ×
       </button>
@@ -1481,7 +1484,7 @@ function ShiftTypesSection({ shifts, onShiftsChange: setShifts, pushUndo, initia
                 <span className="font-mono font-bold text-lg" style={{ color: editingShift.color }}>{editingShift.code}</span>
                 <span className="text-slate-400">{editingShift.name}</span>
               </div>
-              <button onClick={cancelEdit} className="text-slate-500 hover:text-slate-300 text-lg">x</button>
+              <button onClick={cancelEdit} className={buttonClass("secondary", "icon")} aria-label="Close" title="Close">x</button>
             </div>
 
             <div className="px-6 py-4">
@@ -1880,8 +1883,8 @@ function StaffingSection({
                   <th key={id} colSpan={3} className="py-2 px-2 text-center relative">
                     <button
                       onClick={() => canEdit && setEditingCol(isEditing ? null : id)}
-                      className={`px-2 py-1 text-xs font-bold font-mono rounded transition-colors ${canEdit ? "hover:brightness-125" : ""}`}
-                      style={{ backgroundColor: (st?.color ?? "#94a3b8") + "30", color: st?.color ?? "#94a3b8" }}
+                      className={`px-2 py-1 text-xs font-bold font-mono rounded border transition-colors ${canEdit ? "hover:brightness-125" : ""}`}
+                      style={{ backgroundColor: (st?.color ?? "#94a3b8") + "30", borderColor: (st?.color ?? "#94a3b8") + "80", color: st?.color ?? "#94a3b8" }}
                     >
                       {st?.code ?? "?"}
                     </button>
@@ -1893,8 +1896,8 @@ function StaffingSection({
                             <button
                               key={s.id}
                               onClick={() => swapColumn(id, s.id)}
-                              className="w-full px-2 py-1.5 text-xs font-bold rounded text-center transition-colors hover:brightness-125"
-                              style={{ backgroundColor: s.color + "30", color: s.color }}
+                              className="w-full px-2 py-1.5 text-xs font-bold rounded border text-center transition-colors hover:brightness-125"
+                              style={{ backgroundColor: s.color + "30", borderColor: s.color + "80", color: s.color }}
                             >
                               {s.code}
                             </button>
@@ -1903,7 +1906,7 @@ function StaffingSection({
                         <div className="border-t border-slate-700 mt-2 pt-1">
                           <button
                             onClick={() => removeColumn(id)}
-                            className="w-full px-2 py-1.5 text-xs text-red-400 hover:bg-red-900/30 rounded transition-colors"
+                            className={`${buttonClass("danger", "small")} w-full`}
                           >
                             Remove column
                           </button>
@@ -1917,7 +1920,8 @@ function StaffingSection({
                 <th className="py-2 px-2 w-12">
                   <button
                     onClick={() => setShowAddPicker(!showAddPicker)}
-                    className="text-xs text-slate-500 hover:text-slate-300 transition-colors"
+                    className={buttonClass("secondary", "icon")}
+                    aria-label="Add shift column"
                     title="Add shift column"
                   >
                     +
@@ -2012,8 +2016,8 @@ function StaffingSection({
               <button
                 key={st.id}
                 onClick={() => addColumn(st.id)}
-                className="w-full px-2 py-1.5 text-xs font-bold rounded text-center transition-colors hover:brightness-125"
-                style={{ backgroundColor: st.color + "30", color: st.color }}
+                className="w-full px-2 py-1.5 text-xs font-bold rounded border text-center transition-colors hover:brightness-125"
+                style={{ backgroundColor: st.color + "30", borderColor: st.color + "80", color: st.color }}
               >
                 {st.code}
               </button>
@@ -2486,7 +2490,7 @@ function HolidaysSection({ holidays, setHolidays, types, payPeriods, pushUndo, d
                 {canEdit && (
                   <button
                     onClick={() => removeHoliday(h.id)}
-                    className="text-xs text-red-400 hover:text-red-300 transition-colors"
+                    className={buttonClass("danger", "small")}
                   >
                     Remove
                   </button>
@@ -2593,7 +2597,7 @@ function HolidayTypesSection({ types, setTypes, holidays, setHolidays, onTypeDel
                   onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
                 />
                 <span className="text-xs text-slate-500">{holidays.filter((h) => h.holidayTypeId === t.id).length} in the list</span>
-                {canEdit && <button onClick={() => remove(t)} className="text-xs text-red-400 hover:text-red-300 transition-colors">Delete</button>}
+                {canEdit && <button onClick={() => remove(t)} className={buttonClass("danger", "small")}>Delete</button>}
               </div>
             ))}
           </div>
@@ -2710,7 +2714,7 @@ function HolidayRulesSection({ initial, reloadKey, types, holidays, shiftTypes, 
                   {!types.some((t) => t.id === r.holidayTypeId) && <option value="">Choose a holiday</option>}
                   {[...types].sort((a, b) => a.name.localeCompare(b.name)).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
                 </select>
-                {canEdit && <button onClick={() => setDrafts((cur) => cur.filter((x) => x.key !== r.key))} className="text-xs text-red-400 hover:text-red-300 ml-auto">Remove rule</button>}
+                {canEdit && <button onClick={() => setDrafts((cur) => cur.filter((x) => x.key !== r.key))} className={`${buttonClass("danger", "small")} ml-auto`}>Remove rule</button>}
               </div>
               {r.days.map((d, i) => (
                 <div key={i} className="flex items-center gap-2 pl-2">
@@ -2738,14 +2742,14 @@ function HolidayRulesSection({ initial, reloadKey, types, holidays, shiftTypes, 
                     {workShifts.map((s) => <option key={s.id} value={s.id}>{s.code}</option>)}
                   </select>
                   {canEdit && r.days.length > 2 && (
-                    <button onClick={() => update(r.key, (x) => ({ ...x, days: x.days.filter((_, j) => j !== i) }))} className="text-xs text-slate-400 hover:text-red-300">Remove day</button>
+                    <button onClick={() => update(r.key, (x) => ({ ...x, days: x.days.filter((_, j) => j !== i) }))} className={buttonClass("danger", "small")}>Remove day</button>
                   )}
                 </div>
               ))}
               {canEdit && (
                 <button
                   onClick={() => update(r.key, (x) => ({ ...x, days: [...x.days, { offset: Math.min(RULE_OFFSET_MAX, Math.max(...x.days.map((y) => y.offset)) + 1), shiftTypeId: x.days[x.days.length - 1]?.shiftTypeId ?? workShifts[0]?.id ?? "" }] }))}
-                  className="text-xs text-blue-300 hover:text-blue-200 pl-2"
+                  className={`${buttonClass("secondary", "small")} ml-2 self-start`}
                 >
                   + Add a day
                 </button>
@@ -2759,7 +2763,7 @@ function HolidayRulesSection({ initial, reloadKey, types, holidays, shiftTypes, 
         <div className="flex items-center gap-2 mt-3">
           <button onClick={addRule} disabled={types.length === 0} className="px-3 py-1.5 text-xs bg-slate-700 hover:bg-slate-600 disabled:opacity-40 rounded transition-colors text-slate-300">+ Add rule</button>
           <button onClick={save} disabled={!dirty} className="px-3 py-1.5 text-xs bg-blue-700 hover:bg-blue-600 disabled:opacity-40 disabled:cursor-not-allowed rounded transition-colors">Save rules</button>
-          {dirty && <button onClick={() => setDrafts(toDrafts(saved.rules))} className="px-3 py-1.5 text-xs text-slate-400 hover:text-slate-200">Discard changes</button>}
+          {dirty && <button onClick={() => setDrafts(toDrafts(saved.rules))} className={buttonClass("secondary", "small")}>Discard changes</button>}
         </div>
       )}
       <p className="text-xs text-slate-500 mt-4">
@@ -3293,7 +3297,7 @@ function AutoGenPrioritySection({
                     </button>
                     <button
                       onClick={() => deleteProfile(p.id, p.name)}
-                      className="px-2.5 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-red-400 hover:bg-slate-800 transition-colors shrink-0"
+                      className={`${buttonClass("danger", "small")} shrink-0`}
                       title="Delete profile"
                     >
                       Delete
@@ -3407,6 +3411,8 @@ function EquityFactorsSection({
           <div key={idx} className="flex items-center gap-3 bg-slate-700/30 border border-slate-600/50 rounded-lg px-4 py-2.5">
             <button
               onClick={() => canEdit && updateFactor(idx, { enabled: !f.enabled })}
+              aria-label={`${f.enabled ? "Turn off" : "Turn on"} ${factorLabel(f)}`}
+              title={`${f.enabled ? "Turn off" : "Turn on"} ${factorLabel(f)}`}
               className={[
                 "w-8 h-[20px] rounded-full transition-colors shrink-0 relative",
                 f.enabled ? "bg-blue-600" : "bg-slate-600",
@@ -3464,7 +3470,8 @@ function EquityFactorsSection({
             {canEdit && (
               <button
                 onClick={() => removeFactor(idx)}
-                className="text-slate-600 hover:text-red-400 transition-colors text-sm"
+                className={buttonClass("danger", "icon")}
+                aria-label="Remove factor"
                 title="Remove factor"
               >
                 ×
@@ -4019,6 +4026,8 @@ function SchedulingPrefsSection({ initial, shiftTypes }: { initial: SchedulingPr
           <label key={key} className="flex items-start gap-3 cursor-pointer group">
             <button
               onClick={() => canEdit && toggle(key)}
+              aria-label={`${prefs[key] ? "Turn off" : "Turn on"} ${label}`}
+              title={`${prefs[key] ? "Turn off" : "Turn on"} ${label}`}
               className={[
                 "mt-0.5 w-10 h-[22px] rounded-full transition-colors shrink-0 relative",
                 prefs[key] ? "bg-blue-600" : "bg-slate-600",
@@ -4755,7 +4764,7 @@ function DefaultAvailabilityEditor({
                     <option value="preference">Soft preference</option>
                   </select>
                   {canEdit && (
-                    <button onClick={() => removeAt(i)} className="text-slate-600 hover:text-red-400 ml-auto transition-colors" title="Remove rule">×</button>
+                    <button onClick={() => removeAt(i)} className={`${buttonClass("danger", "small")} ml-auto`} title="Remove rule">Remove</button>
                   )}
                 </div>
                 <RecurrencePicker
@@ -5021,7 +5030,7 @@ function EmploymentTypesSection({ initial, pushUndo, shiftTypes }: { initial: Em
           <div className="bg-slate-800 border border-slate-600 rounded-xl shadow-2xl w-full max-w-md mx-4" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between px-6 py-4 border-b border-slate-700">
               <span className="font-semibold text-slate-100">{et.name}</span>
-              <button onClick={cancelEdit} className="text-slate-500 hover:text-slate-300 text-lg">×</button>
+              <button onClick={cancelEdit} className={buttonClass("secondary", "icon")} aria-label="Close" title="Close">×</button>
             </div>
 
             <div className="px-6 py-4 space-y-3">
@@ -5289,8 +5298,8 @@ function SpecialColumnOrderSection({
               <span className="flex-1">{labelByKey.get(key) ?? key}</span>
               {canEdit && (
                 <>
-                  <button type="button" aria-label="Move up" disabled={saving || idx === 0} onClick={() => move(idx, -1)} className="px-1.5 text-xs text-slate-400 hover:text-white disabled:opacity-30">▲</button>
-                  <button type="button" aria-label="Move down" disabled={saving || idx === shown.length - 1} onClick={() => move(idx, 1)} className="px-1.5 text-xs text-slate-400 hover:text-white disabled:opacity-30">▼</button>
+                  <button type="button" aria-label="Move up" disabled={saving || idx === 0} onClick={() => move(idx, -1)} title="Move up" className={buttonClass("secondary", "icon")}>▲</button>
+                  <button type="button" aria-label="Move down" disabled={saving || idx === shown.length - 1} onClick={() => move(idx, 1)} title="Move down" className={buttonClass("secondary", "icon")}>▼</button>
                 </>
               )}
             </li>
@@ -5615,7 +5624,7 @@ function CountColumnsSection({ initial, shiftTypes, onSaved }: { initial: { id: 
                 {col.shiftTypeIds.map((id) => (
                   <span key={id} className="inline-flex items-center gap-0.5 bg-slate-700 text-slate-200 rounded px-1.5 py-0.5 text-xs border border-slate-600">
                     {codeOf(id)}
-                    {canEdit && <button onClick={() => removeShift(idx, id)} className="text-slate-500 hover:text-red-400 ml-0.5">×</button>}
+                    {canEdit && <button onClick={() => removeShift(idx, id)} className="ml-1 rounded border border-slate-600 px-1 leading-none text-slate-300 hover:bg-slate-700 hover:text-red-300" aria-label={`Remove ${codeOf(id)}`} title={`Remove ${codeOf(id)}`}>×</button>}
                   </span>
                 ))}
                 {canEdit && (
@@ -5632,13 +5641,13 @@ function CountColumnsSection({ initial, shiftTypes, onSaved }: { initial: { id: 
                 )}
               </div>
             </div>
-            {canEdit && <button onClick={() => removeColumn(idx)} className="text-slate-500 hover:text-red-400 text-sm mt-1">×</button>}
+            {canEdit && <button onClick={() => removeColumn(idx)} className={`${buttonClass("danger", "small")} shrink-0 mt-1`} title="Remove column">Remove</button>}
           </div>
         ))}
       </div>
 
       <div className="flex items-center gap-3 mt-4">
-        {canEdit && <button onClick={addColumn} className="text-xs text-blue-400 hover:text-blue-300">+ Add column</button>}
+        {canEdit && <button onClick={addColumn} className={buttonClass("secondary", "small")}>+ Add column</button>}
         {canEdit && <button onClick={save} disabled={status === "saving"} className="ml-auto px-3 py-1.5 text-xs font-medium rounded bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-50">
           {status === "saving" ? "Saving..." : "Save"}
         </button>}
@@ -5734,7 +5743,7 @@ function RuleFieldsEditor({
         {c[field].map((id) => (
           <span key={id} className="inline-flex items-center gap-0.5 bg-slate-700 text-slate-200 rounded px-1.5 py-0.5 text-[11px] border border-slate-600">
             {codeOf(id)}
-            {canEdit && <button onClick={() => removeListItem(ci, field, id)} className="text-slate-500 hover:text-red-400 ml-0.5">×</button>}
+            {canEdit && <button onClick={() => removeListItem(ci, field, id)} className="ml-1 rounded border border-slate-600 px-1 leading-none text-slate-300 hover:bg-slate-700 hover:text-red-300" aria-label={`Remove ${codeOf(id)}`} title={`Remove ${codeOf(id)}`}>×</button>}
           </span>
         ))}
         {canEdit && (
@@ -5754,7 +5763,7 @@ function RuleFieldsEditor({
         {value.employmentTypeIds.map((id) => (
           <span key={id} className="inline-flex items-center gap-0.5 bg-slate-700 text-slate-200 rounded px-1.5 py-0.5 text-xs border border-slate-600">
             {empName(id)}
-            {canEdit && <button onClick={() => removeEmp(id)} className="text-slate-500 hover:text-red-400 ml-0.5">×</button>}
+            {canEdit && <button onClick={() => removeEmp(id)} className="ml-1 rounded border border-slate-600 px-1 leading-none text-slate-300 hover:bg-slate-700 hover:text-red-300" aria-label={`Remove ${empName(id)}`} title={`Remove ${empName(id)}`}>×</button>}
           </span>
         ))}
         {value.employmentTypeIds.length === 0 && <span className="text-xs text-slate-600 italic">any</span>}
@@ -5796,11 +5805,11 @@ function RuleFieldsEditor({
             )}
             {codeChips(ci, "shiftTypeIds", c.quantifier === "has_all" ? "shifts:" : "+shifts:")}
             {c.quantifier !== "has_all" && c.categories.length > 0 && codeChips(ci, "exceptIds", "except:")}
-            {canEdit && <button onClick={() => removeCond(ci)} className="text-slate-500 hover:text-red-400 text-sm ml-auto">×</button>}
+            {canEdit && <button onClick={() => removeCond(ci)} className={`${buttonClass("danger", "small")} ml-auto`} title="Remove condition">Remove</button>}
           </div>
         ))}
         {conds.length === 0 && <span className="text-[11px] text-slate-600 italic">no shift condition (any staff of the above type/FTE)</span>}
-        {canEdit && <button onClick={addCond} className="text-[11px] text-blue-400 hover:text-blue-300">+ Add condition</button>}
+        {canEdit && <button onClick={addCond} className={`${buttonClass("secondary", "small")} self-start`}>+ Add condition</button>}
       </div>
     </>
   );
@@ -5897,9 +5906,9 @@ function PrintColumnRulesSection({
               <input type="text" disabled={!canEdit} value={rule.label} onChange={(e) => update(idx, { label: e.target.value })} placeholder="Rule name" className="bg-slate-700 text-slate-200 rounded px-2 py-1 text-sm border border-slate-600 flex-1 min-w-32 disabled:opacity-50" />
               {canEdit && (
                 <span className="flex items-center gap-1">
-                  <button onClick={() => move(idx, -1)} disabled={idx === 0} className="text-slate-500 hover:text-slate-300 disabled:opacity-30 text-xs" title="Move up">▲</button>
-                  <button onClick={() => move(idx, 1)} disabled={idx === rules.length - 1} className="text-slate-500 hover:text-slate-300 disabled:opacity-30 text-xs" title="Move down">▼</button>
-                  <button onClick={() => removeRule(idx)} className="text-slate-500 hover:text-red-400 text-sm ml-1">×</button>
+                  <button onClick={() => move(idx, -1)} disabled={idx === 0} className={buttonClass("secondary", "icon")} aria-label="Move up" title="Move up">▲</button>
+                  <button onClick={() => move(idx, 1)} disabled={idx === rules.length - 1} className={buttonClass("secondary", "icon")} aria-label="Move down" title="Move down">▼</button>
+                  <button onClick={() => removeRule(idx)} className={buttonClass("danger", "icon")} aria-label="Remove this rule" title="Remove this rule">×</button>
                 </span>
               )}
             </div>
@@ -5912,7 +5921,7 @@ function PrintColumnRulesSection({
 
       {canEdit && (
         <div className="flex items-center gap-3 mt-4">
-          <button onClick={() => addRule(blank())} className="text-xs text-blue-400 hover:text-blue-300">+ Add rule</button>
+          <button onClick={() => addRule(blank())} className={buttonClass("secondary", "small")}>+ Add rule</button>
           <button onClick={save} disabled={status === "saving"} className="ml-auto px-3 py-1.5 text-xs font-medium rounded bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-50">
             {status === "saving" ? "Saving..." : "Save"}
           </button>
@@ -6664,7 +6673,7 @@ function PeoplePicker({ value, people, canEdit, onChange }: { value: string[]; p
           <span key={id} className="inline-flex items-center gap-1 rounded bg-slate-700 px-1.5 py-0.5 text-slate-200">
             {label}
             {canEdit && (
-              <button type="button" onClick={() => onChange(value.filter((x) => x !== id))} className="text-slate-400 hover:text-red-400" title="Remove">×</button>
+              <button type="button" onClick={() => onChange(value.filter((x) => x !== id))} className="ml-1 rounded border border-slate-600 px-1 leading-none text-slate-300 hover:bg-slate-700 hover:text-red-300" aria-label={`Remove ${label}`} title="Remove">×</button>
             )}
           </span>
         );
@@ -6816,9 +6825,9 @@ function AdditionalColumnsSection({
               )}
               {canEdit && (
                 <span className="flex items-center gap-1">
-                  <button onClick={() => move(idx, -1)} disabled={idx === 0} className="text-slate-500 hover:text-slate-300 disabled:opacity-30 text-xs" title="Move up">▲</button>
-                  <button onClick={() => move(idx, 1)} disabled={idx === cols.length - 1} className="text-slate-500 hover:text-slate-300 disabled:opacity-30 text-xs" title="Move down">▼</button>
-                  <button onClick={() => removeCol(idx)} className="text-slate-500 hover:text-red-400 text-sm ml-1">×</button>
+                  <button onClick={() => move(idx, -1)} disabled={idx === 0} className={buttonClass("secondary", "icon")} aria-label="Move up" title="Move up">▲</button>
+                  <button onClick={() => move(idx, 1)} disabled={idx === cols.length - 1} className={buttonClass("secondary", "icon")} aria-label="Move down" title="Move down">▼</button>
+                  <button onClick={() => removeCol(idx)} className={buttonClass("danger", "icon")} aria-label="Remove this column" title="Remove this column">×</button>
                 </span>
               )}
             </div>
@@ -6831,7 +6840,7 @@ function AdditionalColumnsSection({
             {(!col.isOther || hasRule) && (
               <div className="flex items-center gap-2 text-xs text-slate-400 flex-wrap">
                 <span>Shift conditions apply to:</span>
-                <div className="inline-flex rounded border border-slate-600 overflow-hidden">
+                <div className="flex rounded border border-slate-600 overflow-hidden">
                   {(["month", "day"] as const).map((scope) => (
                     <button
                       key={scope}
@@ -6854,7 +6863,7 @@ function AdditionalColumnsSection({
             {col.lines.map((line, li) => (
               <div key={li} className={`rounded border p-2 space-y-2 ${line.mode === "exclude" ? "border-red-900/60 bg-red-950/20" : "border-emerald-900/60 bg-emerald-950/20"}`}>
                 <div className="flex items-center gap-2 text-xs">
-                  <div className="inline-flex rounded border border-slate-600 overflow-hidden">
+                  <div className="flex rounded border border-slate-600 overflow-hidden">
                     {(["include", "exclude"] as const).map((mode) => (
                       <button
                         key={mode}
@@ -6869,7 +6878,7 @@ function AdditionalColumnsSection({
                   </div>
                   <span className="text-[11px] text-slate-500">staff who match everything set in this rule</span>
                   {canEdit && (
-                    <button type="button" onClick={() => removeLine(idx, li)} className="ml-auto text-slate-500 hover:text-red-400 text-sm" title="Remove this rule">×</button>
+                    <button type="button" onClick={() => removeLine(idx, li)} className={`${buttonClass("danger", "small")} ml-auto`} title="Remove this rule">Remove</button>
                   )}
                 </div>
                 <RuleFieldsEditor value={line} onChange={(patch) => updateLine(idx, li, patch)} employmentTypes={employmentTypes} shifts={shiftTypes} canEdit={canEdit} />
@@ -6881,8 +6890,8 @@ function AdditionalColumnsSection({
             ))}
             {canEdit && (
               <div className="flex items-center gap-3 text-xs flex-wrap">
-                <button type="button" onClick={() => addLine(idx, "include")} className="text-emerald-400 hover:text-emerald-300">+ Include rule</button>
-                <button type="button" onClick={() => addLine(idx, "exclude")} className="text-red-400 hover:text-red-300">+ Exclude rule</button>
+                <button type="button" onClick={() => addLine(idx, "include")} className={buttonClass("secondary", "small")}>+ Include rule</button>
+                <button type="button" onClick={() => addLine(idx, "exclude")} className={buttonClass("secondary", "small")}>+ Exclude rule</button>
                 <span className="text-[11px] text-slate-500">{"Example: to keep people who only work ICU out of Other, add an Exclude rule with two shift conditions: \"has any of ICU\" and \"has none of work, except ICU\"."}</span>
               </div>
             )}
@@ -6896,7 +6905,7 @@ function AdditionalColumnsSection({
 
       {canEdit && (
         <div className="flex items-center gap-3 mt-4">
-          <button onClick={addCol} className="text-xs text-blue-400 hover:text-blue-300">+ Add column</button>
+          <button onClick={addCol} className={buttonClass("secondary", "small")}>+ Add column</button>
           <button onClick={save} disabled={status === "saving"} className="ml-auto px-3 py-1.5 text-xs font-medium rounded bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-50">
             {status === "saving" ? "Saving..." : "Save"}
           </button>
@@ -7147,10 +7156,10 @@ function StaffColumnOrderSection({ initial, staff }: { initial: StaffOrderCriter
                       <button
                         onClick={() => setCriteria((cur) => cur.filter((_, i) => i !== idx))}
                         disabled={status === "saving" || criteria.length === 1}
-                        className="px-2 py-1 rounded-md text-xs text-slate-400 hover:text-red-400 hover:bg-slate-800 disabled:opacity-30 disabled:cursor-not-allowed transition-colors shrink-0"
+                        className={`${buttonClass("danger", "small")} shrink-0`}
                         title={criteria.length === 1 ? "At least one rule is required" : "Remove rule"}
                       >
-                        ×
+                        Remove
                       </button>
                     </>
                   )}
@@ -7247,7 +7256,7 @@ function StaffColumnOrderSection({ initial, staff }: { initial: StaffOrderCriter
           <button
             onClick={resetToDefault}
             disabled={status === "saving"}
-            className="ml-auto px-3 py-1.5 rounded-md text-xs font-medium text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors"
+            className={`${buttonClass("secondary", "small")} ml-auto`}
             title="Back to the built-in default: employment type, then FTE % high → low, then alphabetical"
           >
             Reset to default

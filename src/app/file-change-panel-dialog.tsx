@@ -7,6 +7,7 @@
  * state: it closes it on Escape, Live mode, a month change, FL off and a mark that is gone.
  */
 import type { PanelAction, PanelModel } from "@/lib/file-change-panel";
+import { buttonClass } from "@/components/ui/button";
 
 type Props = {
   model: PanelModel;
@@ -30,7 +31,7 @@ export function FileChangePanelDialog({ model, where, busy, message, onAction, o
       >
         <div className="flex items-center gap-2 px-5 py-3 border-b border-slate-700">
           <h2 className="text-sm font-semibold text-orange-200 flex-1">{model.title}</h2>
-          <button onClick={onClose} className="text-slate-400 hover:text-white text-xl leading-none px-1" aria-label="Close">×</button>
+          <button onClick={onClose} className={buttonClass("secondary", "icon")} aria-label="Close" title="Close">×</button>
         </div>
         <div className="px-5 py-3 overflow-y-auto text-sm text-slate-300">
           <p className="text-xs text-slate-400 mb-2">{where}</p>
@@ -85,7 +86,7 @@ export function FileChangeGroupDialog({ title, rows, onPick, onClose }: { title:
       >
         <div className="flex items-center gap-2 px-5 py-3 border-b border-slate-700">
           <h2 className="text-sm font-semibold text-orange-200 flex-1">{title}</h2>
-          <button onClick={onClose} className="text-slate-400 hover:text-white text-xl leading-none px-1" aria-label="Close">×</button>
+          <button onClick={onClose} className={buttonClass("secondary", "icon")} aria-label="Close" title="Close">×</button>
         </div>
         <ul className="px-5 py-3 overflow-y-auto text-sm text-slate-300 space-y-2">
           {rows.map((r) => (

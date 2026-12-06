@@ -12,6 +12,7 @@ import { useEscape } from "@/lib/use-escape";
 import { browserExportEnv, startDownloads, type ExportOutcome } from "@/lib/save-export";
 import { bulkPick, placedValue, type ReviewPick } from "@/lib/merge-review";
 import type { DiffRow } from "@/lib/merge-file-diff";
+import { buttonClass } from "@/components/ui/button";
 import { groupUnmatched, isFileHeader, keepPickedNames, listsOnlyText, noColumnText, rememberAliasBodies, rememberCodeBodies, rememberedCodeFor, rememberedNameFor, type NoColumn, type OnlyInLists } from "@/lib/merge-dialog-text";
 
 type Warning = { kind: string; id: string; blocking: boolean; message: string };
@@ -843,7 +844,7 @@ export function MergeFileDialog({ onClose, onStaged, staff, shiftTypes }: {
                 {downloading ? "Making the file…" : "Download the merged file"}
               </button>
               {applied && <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} onClick={() => window.location.reload()}>Reload the schedule</button>}
-              {download?.retry.map((f) => <a key={f.url} href={f.url} download={f.name} className="text-xs text-sky-400 underline">{f.name}</a>)}
+              {download?.retry.map((f) => <a key={f.url} href={f.url} download={f.name} className={buttonClass("secondary", "small")}>{f.name}</a>)}
             </div>
             <p className="text-xs text-slate-500">
               The merged file holds YoSched&apos;s values as they are when you download it{applied ? ", this merge included" : ""}
