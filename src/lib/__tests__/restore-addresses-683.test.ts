@@ -75,7 +75,7 @@ describe("card #683: the logins backup carries the names and addresses (format 5
   it("every active company, ready schedule and address they ever had", async () => {
     await renameSb("b2", "B two");
     const p = await file();
-    expect(p.format).toBe(6); // card #719: 6 adds the deleted flags
+    expect(p.format).toBe(7); // card #719 2b: 7 adds the tombstones; card #719: 6 adds the deleted flags
     expect(p.directory).toEqual({
       companies: [{ id: CO, slug: "main", name: "Main", deletedAt: null }],
       schedules: [{ id: SB, companyId: CO, slug: "b2", name: "B two", schemaName: SB_SCHEMA, deletedAt: null, deletedWithCompany: false },
@@ -86,6 +86,7 @@ describe("card #683: the logins backup carries the names and addresses (format 5
         { companyId: CO, slug: "b2", scheduleId: SB, live: true },
         { companyId: CO, slug: "main", scheduleId: MAIN, live: true },
       ],
+      erased: { companies: [], schedules: [], companyAddresses: [], scheduleAddresses: [] }, // card #719 2b
     });
     await renameSb("b", "B");
   });

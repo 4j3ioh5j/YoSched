@@ -24,18 +24,19 @@ export async function currentAddress(company: string, schedule: string): Promise
 
 /** Card #719: does this address (live or retired) belong to a deleted schedule, or to a schedule of a
  *  deleted company? Asked only where it would otherwise be "not found", so a page or a call there says
- *  "This schedule was deleted" instead. */
-export async function deletedAddress(company: string, schedule: string): Promise<boolean> {
-  if (!company || !schedule) return false;
-  const rows = await dirPrisma().$queryRawUnsafe<unknown[]>(
-    `SELECT 1
+ *  "This schedule was deleted" instead. Card #719 slice 2b: "erased" when that schedule (or its company)
+ *  was erased for good (whatever its deletedAt says); null when the address names no such schedule. */
+export async function deletedAddress(company: string, schedule: string): Promise<"deleted" | "erased" | null> {
+  if (!company || !schedule) return null;
+  const rows = await dirPrisma().$queryRawUnsafe<{ erased: boolean }[]>(
+    `SELECT (s."status" = 'erased' OR c."status" = 'erased') AS erased
        FROM yosched_dir."company_addresses" ca
        JOIN yosched_dir."schedule_addresses" sa ON sa."companyId" = ca."companyId" AND sa."slug" = $2
        JOIN yosched_dir."schedules" s ON s."id" = sa."scheduleId"
        JOIN yosched_dir."companies" c ON c."id" = s."companyId"
-      WHERE ca."slug" = $1 AND (s."deletedAt" IS NOT NULL OR c."deletedAt" IS NOT NULL)
+      WHERE ca."slug" = $1 AND (s."deletedAt" IS NOT NULL OR c."deletedAt" IS NOT NULL OR s."status" = 'erased' OR c."status" = 'erased')
       LIMIT 1`, company, schedule);
-  return rows.length > 0;
+  return rows.length ? (rows[0].erased ? "erased" : "deleted") : null;
 }
 
 /** The page address an old one forwards to: the current address plus the rest of the path (and

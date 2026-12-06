@@ -21,6 +21,9 @@ model Company {
   /// Card #719: set while the company is deleted (hidden, kept whole; a server administrator restores it).
   /// The first schedule's company can never be deleted (a database trigger refuses it).
   deletedAt DateTime?  @db.Timestamptz(3)
+  /// Card #719 slice 2b: set when the company was erased for good (status 'erased'; deletedAt kept). Its
+  /// row stays as a tombstone that keeps its addresses reserved.
+  erasedAt  DateTime?  @db.Timestamptz(3)
   schedules Schedule[]
   admins    CompanyAdmin[]
   addresses CompanyAddress[]
@@ -95,7 +98,7 @@ model Schedule {
   /// The Postgres schema holding this schedule's tables: "public" for the first one,
   /// s_<id> for the others. Local to this server; packages never carry it.
   schemaName String   @unique
-  /// provisioning | rebuilding | ready | failed | archived
+  /// provisioning | rebuilding | ready | failed | archived | erased (card #719 slice 2b)
   status     String   @default("provisioning")
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
@@ -103,6 +106,9 @@ model Schedule {
   deletedAt  DateTime? @db.Timestamptz(3)
   /// Card #719: deleted by its company's delete; the company's restore brings it back.
   deletedWithCompany Boolean @default(false)
+  /// Card #719 slice 2b: set when the schedule was erased for good (status 'erased', its storage area
+  /// dropped; deletedAt kept). The row stays as a tombstone that keeps its addresses reserved.
+  erasedAt   DateTime? @db.Timestamptz(3)
   addresses  ScheduleAddress[]
 
   @@unique([companyId, slug])

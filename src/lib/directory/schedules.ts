@@ -5,11 +5,13 @@ import { SCHEMA_NAME_RE } from "./db-url";
 // seconds (every database call resolves its schedule, so the list must be cheap to consult).
 
 /** Card #686: "rebuilding" is a schedule a rebuild from a logins backup made and has not finished (Resume or Discard). */
-export type ScheduleStatus = "provisioning" | "rebuilding" | "ready" | "failed" | "archived";
+/** Card #719 slice 2b: "erased" is a tombstone (its storage area dropped; its addresses stay reserved). */
+export type ScheduleStatus = "provisioning" | "rebuilding" | "ready" | "failed" | "archived" | "erased";
 /** deleted (card #719): the schedule or its company is deleted. Its status is unchanged underneath, so the
  *  readers that must still see it (migrations, directory writes, backups, first-run counts) do; every
- *  reader that shows or opens schedules skips it. Absent = not deleted. */
-export type ScheduleRow = { id: string; companyId: string; companySlug: string; slug: string; name: string; schemaName: string; status: ScheduleStatus; deleted?: boolean };
+ *  reader that shows or opens schedules skips it. Absent = not deleted. erased (card #719 slice 2b): the
+ *  schedule (or its company) was erased for good; deleted is true too. Absent = not erased. */
+export type ScheduleRow = { id: string; companyId: string; companySlug: string; slug: string; name: string; schemaName: string; status: ScheduleStatus; deleted?: boolean; erased?: boolean };
 
 export const SCHEDULE_LIST_TTL_MS = 5_000;
 
@@ -24,13 +26,17 @@ function state(): CacheState {
 
 async function loadFromDirectory(): Promise<ScheduleRow[]> {
   const rows = await dirPrisma().schedule.findMany({
-    select: { id: true, companyId: true, slug: true, name: true, schemaName: true, status: true, deletedAt: true, company: { select: { slug: true, deletedAt: true } } },
+    select: { id: true, companyId: true, slug: true, name: true, schemaName: true, status: true, deletedAt: true, company: { select: { slug: true, deletedAt: true, status: true } } },
     orderBy: { createdAt: "asc" },
   });
   // A row whose schema name breaks the rule is never used (it would reach SQL unquoted).
   return rows
     .filter((r) => SCHEMA_NAME_RE.test(r.schemaName) && r.schemaName !== "yosched_dir")
-    .map(({ company, deletedAt, ...r }) => ({ ...r, companySlug: company.slug, deleted: deletedAt !== null || company.deletedAt !== null })) as ScheduleRow[];
+    .map(({ company, deletedAt, ...r }) => {
+      // Card #719 slice 2b: an erased row is deleted too, even if an older build cleared its deletedAt.
+      const erased = r.status === "erased" || company.status === "erased";
+      return { ...r, companySlug: company.slug, deleted: erased || deletedAt !== null || company.deletedAt !== null, erased };
+    }) as ScheduleRow[];
 }
 
 /** Every schedule on this server, any status. */
@@ -70,12 +76,21 @@ export async function freshReadySchedules(): Promise<ScheduleRow[]> {
  *  the cache): the write gate asks it AFTER a request has waited for the gate, so a request that waited
  *  while its schedule was deleted never runs. Under a test's schedule list, that list answers. */
 export async function scheduleDeletedNow(id: string): Promise<boolean> {
+  return (await scheduleGoneNow(id)) !== null;
+}
+
+/** Card #719 slice 2b: scheduleDeletedNow, telling "erased" (for good) from "deleted"; null: neither.
+ *  An erased row counts whatever its deletedAt says (an older build may have cleared it). */
+export async function scheduleGoneNow(id: string): Promise<"deleted" | "erased" | null> {
   const st = state();
-  if (st.loader) return (await st.loader()).find((s) => s.id === id)?.deleted === true;
-  const rows = await dirPrisma().$queryRawUnsafe<{ d: boolean }[]>(
-    `SELECT (s."deletedAt" IS NOT NULL OR c."deletedAt" IS NOT NULL) AS d
+  if (st.loader) {
+    const row = (await st.loader()).find((s) => s.id === id);
+    return row?.erased ? "erased" : row?.deleted ? "deleted" : null;
+  }
+  const rows = await dirPrisma().$queryRawUnsafe<{ e: boolean; d: boolean }[]>(
+    `SELECT (s."status" = 'erased' OR c."status" = 'erased') AS e, (s."deletedAt" IS NOT NULL OR c."deletedAt" IS NOT NULL) AS d
        FROM yosched_dir."schedules" s JOIN yosched_dir."companies" c ON c."id" = s."companyId" WHERE s."id" = $1`, id);
-  return rows[0]?.d === true;
+  return rows[0]?.e ? "erased" : rows[0]?.d ? "deleted" : null;
 }
 
 /** Card #719: true while a test's schedule list stands in for the directory (no database to ask). */

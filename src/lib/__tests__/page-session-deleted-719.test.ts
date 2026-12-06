@@ -17,7 +17,7 @@ vi.mock("@/lib/directory/addresses", () => ({ forwardTarget: async () => null })
 vi.mock("@/lib/prisma", () => ({ prisma: { user: { findUnique: async () => { throw st.err; } } } }));
 
 import { getPageSession } from "@/lib/auth-guard";
-import { ScheduleDeletedError, NoScheduleError } from "@/lib/schedule-context";
+import { ScheduleDeletedError, ScheduleErasedError, NoScheduleError } from "@/lib/schedule-context";
 
 beforeEach(() => { st.err = null; });
 
@@ -25,6 +25,25 @@ describe("card #719: getPageSession on a deleted schedule", () => {
   it("redirects to the deleted notice", async () => {
     st.err = new ScheduleDeletedError();
     await expect(getPageSession("schedule:view")).rejects.toThrow("redirect:/go?deleted=1");
+  });
+  it("card #719 2b: an erased schedule redirects to the erased notice (not the deleted one)", async () => {
+    st.err = new ScheduleErasedError();
+    await expect(getPageSession("schedule:view")).rejects.toThrow("redirect:/go?erased=1");
+  });
+  it("card #719 2b: the API answer for an erased schedule is 410 with its own sentence, before and after the gate", async () => {
+    const { gated } = await import("@/lib/write-gate");
+    const { setScheduleLoaderForTests } = await import("@/lib/directory/schedules");
+    const row = { id: "s1", companyId: "c1", companySlug: "acme", slug: "nights", name: "Nights", schemaName: "public", status: "erased" as const, deleted: true, erased: true };
+    let ran = 0;
+    try {
+      setScheduleLoaderForTests(async () => [row]);
+      const res = await gated(async () => { ran++; return new Response("ok"); })();
+      expect(res.status).toBe(410);
+      expect(await res.json()).toEqual({ error: "This schedule was erased for good. It can't be restored." });
+      expect(ran).toBe(0);
+    } finally {
+      setScheduleLoaderForTests(null);
+    }
   });
   it("an address that names nothing is still not found", async () => {
     st.err = new NoScheduleError("This schedule was not found");

@@ -23,6 +23,7 @@ import { dirWritePlan, DIR_TOUCHED_TABLES, SCHEDULES_SHARE_LOCK_SQL } from "@/li
 import { lockForDirectoryReplace } from "@/lib/backup/directory-restore";
 import { CAN_MANAGE_COMPANY_SQL, CAN_MANAGE_COMPANY_ANY_SQL } from "@/lib/directory/company-admin";
 import { DELETE_SQL } from "@/lib/directory/delete";
+import { ERASE_SQL, dropSchemaSql } from "@/lib/directory/erase";
 import { REBUILD_TX1_LOCKS } from "@/lib/directory/rebuild";
 import { FIRST_RUN_TABLES, FIRST_SCHEDULE_COUNT_SQL, FIRST_SCHEDULE_LOCK_SQL } from "@/lib/directory/provision";
 
@@ -62,6 +63,12 @@ const ROWS: Record<string, { id: string; login: string; group: string }[]> = {
   s_b: [{ id: "buA", login: "lA", group: "bGa" }, { id: "buC", login: "lC", group: "bGc" }],
 };
 
+const ERASE_ONE = "sera00000000000000000000";
+const ERASE_CA = "ceca00000000000000000000";
+const ERASE_CO_ONE = "secb00000000000000000000";
+const ERASE_CO = "ceco00000000000000000000";
+const ERASE_CO_DONE = "seco00000000000000000000";
+
 function resetSql(): string {
   const out = [`SET session_replication_role = replica`];
   for (const s of SCHEDULES.map((x) => x.schema)) {
@@ -87,6 +94,24 @@ function resetSql(): string {
   // Card #719: nothing deleted at the start of a run.
   out.push(`UPDATE yosched_dir."schedules" SET "deletedAt" = NULL, "deletedWithCompany" = false WHERE "deletedAt" IS NOT NULL OR "deletedWithCompany"`,
     `UPDATE yosched_dir."companies" SET "deletedAt" = NULL WHERE "deletedAt" IS NOT NULL`);
+  // Card #719 2b: sera, a deleted schedule of the main company with a small storage area of its own, for
+  // the erase actor; secb, the same under the deleted company ceca (a company erase's per-schedule
+  // transaction); ceco, a deleted company whose only schedule is erased already (its final transaction).
+  // The tombstones rebuild Tx1 inserts are removed (triggers are off here).
+  out.push(`DELETE FROM yosched_dir."schedules" WHERE "status" = 'erased' AND "id" NOT IN ('${ERASE_ONE}', '${ERASE_CO_ONE}', '${ERASE_CO_DONE}')`);
+  for (const id of [ERASE_ONE, ERASE_CO_ONE]) {
+    const sc = `"s_${id}"`;
+    out.push(`DROP SCHEMA IF EXISTS ${sc} CASCADE`, `CREATE SCHEMA ${sc}`,
+      `CREATE TABLE ${sc}."groups" ("id" text PRIMARY KEY, "permissions" text[])`,
+      `CREATE TABLE ${sc}."scheduling_preferences" ("id" text PRIMARY KEY)`,
+      `CREATE TABLE ${sc}."users" ("id" text PRIMARY KEY, "groupId" text REFERENCES ${sc}."groups", "loginId" text, "isActive" boolean NOT NULL DEFAULT true)`,
+      `INSERT INTO ${sc}."groups" VALUES ('g', ARRAY['users:edit'])`, `INSERT INTO ${sc}."users" VALUES ('u', 'g', 'lA', true)`);
+  }
+  out.push(`UPDATE yosched_dir."schedules" SET "status" = 'ready', "erasedAt" = NULL, "deletedAt" = now(), "deletedWithCompany" = false WHERE "id" = '${ERASE_ONE}'`,
+    `UPDATE yosched_dir."schedules" SET "status" = 'ready', "erasedAt" = NULL, "deletedAt" = now(), "deletedWithCompany" = true WHERE "id" = '${ERASE_CO_ONE}'`,
+    `UPDATE yosched_dir."schedules" SET "status" = 'erased', "erasedAt" = now(), "deletedAt" = now(), "deletedWithCompany" = true WHERE "id" = '${ERASE_CO_DONE}'`,
+    `UPDATE yosched_dir."companies" SET "status" = 'active', "erasedAt" = NULL, "deletedAt" = now() WHERE "id" IN ('${ERASE_CA}', '${ERASE_CO}')`,
+    `INSERT INTO yosched_dir."company_admins" ("companyId","loginId") VALUES ('${ERASE_CO}','lD')`);
   out.push(`SET session_replication_role = origin`);
   return out.join(";\n");
 }
@@ -177,6 +202,9 @@ function rebuildTx1Actor(): Actor {
     s("INSERT retired schedule address", `INSERT INTO yosched_dir."schedule_addresses" ("companyId","slug","scheduleId","live") VALUES ('${COMPANY}', 'old-' || md5(random()::text), '${REBUILD_FLIP}', false)`),
     s("company admins' logins FOR KEY SHARE", `SELECT "id" FROM yosched_dir."logins" WHERE "id" = ANY(ARRAY['lD']) ORDER BY "id" FOR KEY SHARE`),
     s("INSERT company admin", `INSERT INTO yosched_dir."company_admins" ("companyId","loginId","createdBy") SELECT "id", 'lD', 'lC' FROM yosched_dir."companies" WHERE "name" = 'Rebuilt' ON CONFLICT DO NOTHING`),
+    // Card #719 2b: the tombstones of a format-7 file (insertTombstones: a savepoint per insert).
+    s("INSERT tombstone (savepoint; triggers → schedule_addresses, keep_erased)", `SAVEPOINT tombstone; INSERT INTO yosched_dir."schedules" ("id","companyId","slug","name","schemaName","status","deletedAt","erasedAt","updatedAt")
+      SELECT x, '${COMPANY}', 't' || x, 'Tomb', 's_' || x, 'erased', now(), now(), now() FROM (SELECT 'st' || substr(md5(random()::text), 1, 22) AS x) t; RELEASE SAVEPOINT tombstone`),
     s("address invariant", `SELECT count(*) FROM yosched_dir."companies" c WHERE NOT EXISTS (SELECT 1 FROM yosched_dir."company_addresses" a WHERE a."companyId" = c."id" AND a."live")`),
   ] };
 }
@@ -270,6 +298,73 @@ function restoreCompanyActor(): Actor {
     ...deleteRecheck("lC"),
     s("UPDATE company restored", fill(DELETE_SQL.restoreCompany, DEL_COMPANY)),
     s("UPDATE its schedules restored", fill(DELETE_SQL.restoreCompanySchedules, DEL_COMPANY)),
+  ] };
+}
+/** Card #719 2b: erasing one schedule (src/lib/directory/erase.ts, one transaction; the process gates and
+ *  the provisioning lock come first, outside the database order): its exported statements in order. */
+/** The real statement, failing (22012) when it changes no row: a run must really erase, never pass vacuously. */
+const once = (update: string) => `WITH u AS (${update} RETURNING 1) SELECT 1 / (SELECT count(*) FROM u)::int`;
+function eraseScheduleTx(name: string, id: string, company: string): Actor {
+  return { name, scheduleWriter: true, steps: [
+    s("SHARE ROW EXCLUSIVE yosched_dir.schedules", ERASE_SQL.lockSchedules),
+    s("its company id", `SELECT "companyId" FROM yosched_dir."schedules" WHERE "id" = '${id}'`),
+    s("company row FOR SHARE", fill(ERASE_SQL.companyForShare, company)),
+    s("schedule row FOR UPDATE", fill(ERASE_SQL.scheduleForUpdate, id)),
+    s("actor login FOR KEY SHARE", fill(ERASE_SQL.actorLogin, "lC")),
+    s("epoch", ERASE_SQL.epoch),
+    s("UPDATE schedule erased (triggers)", once(fill(ERASE_SQL.eraseSchedule, id))),
+    s("DROP SCHEMA (its tables ACCESS EXCLUSIVE)", dropSchemaSql(id, `s_${id}`)),
+    s("advisory", ERASE_SQL.serverAdminsLock),
+    s("assert", ERASE_SQL.assert),
+  ] };
+}
+function eraseCompanyFinalActor(): Actor {
+  return { name: "eraseCompany final (ceco)", scheduleWriter: true, steps: [
+    s("SHARE ROW EXCLUSIVE yosched_dir.schedules", ERASE_SQL.lockSchedules),
+    s("ROW EXCLUSIVE yosched_dir.companies", ERASE_SQL.lockCompanies),
+    s("company row FOR UPDATE", fill(ERASE_SQL.companyForUpdate, ERASE_CO)),
+    s("its schedule rows FOR UPDATE", fill(ERASE_SQL.companySchedulesForUpdate, ERASE_CO)),
+    s("actor login FOR KEY SHARE", fill(ERASE_SQL.actorLogin, "lC")),
+    s("epoch", ERASE_SQL.epoch),
+    s("DELETE its administrators", fill(ERASE_SQL.deleteCompanyAdmins, ERASE_CO)),
+    s("UPDATE company erased (trigger reads its schedules)", once(fill(ERASE_SQL.eraseCompany, ERASE_CO))),
+    s("advisory", ERASE_SQL.serverAdminsLock),
+    s("assert", ERASE_SQL.assert),
+  ] };
+}
+/** Card #719 2b: the writers that lock the tables of every READY schedule, with the list read inside the
+ *  transaction (a deleted schedule is still ready underneath, so the one being erased is on it until the
+ *  erase commits). The static actors above lock a fixed list; these read it as the real code does, so a
+ *  list read before an erase's commit and a lock taken after it (42P01) shows as a finding. */
+const freshLocks = (mode: string, logins: string[]): Step => s(`${mode} the DIR_TOUCHED tables of every ready schedule (list read now)`, `DO $$ DECLARE r record; t text; BEGIN
+  FOR r IN SELECT "schemaName" FROM yosched_dir."schedules" WHERE "status" = 'ready' ORDER BY "id" LOOP
+    FOREACH t IN ARRAY ARRAY[${DIR_TOUCHED_TABLES.map((t) => `'${t}'`).join(",")}] LOOP
+      IF to_regclass(format('%I.%I', r."schemaName", t)) IS NOT NULL THEN EXECUTE format('LOCK TABLE %I.%I IN ${mode} MODE', r."schemaName", t); END IF;
+    END LOOP;
+  END LOOP;
+  ${logins.length ? `FOR r IN SELECT "schemaName" FROM yosched_dir."schedules" WHERE "status" = 'ready' ORDER BY "id" LOOP
+    IF to_regclass(format('%I."users"', r."schemaName")) IS NOT NULL THEN
+      EXECUTE format('SELECT 1 FROM %I."users" WHERE "loginId" = ANY(ARRAY[${logins.map((l) => `''${l}''`).join(",")}]) ORDER BY "id" FOR UPDATE', r."schemaName");
+    END IF;
+  END LOOP;` : ""}
+END $$`);
+function dirWriteFreshActor(): Actor {
+  return { name: "dirWrite, fresh ready list (recordFailedAttempt lD)", steps: [
+    s("SHARE yosched_dir.schedules", SCHEDULES_SHARE_LOCK_SQL),
+    freshLocks("ROW EXCLUSIVE", ["lD"]),
+    lockLogins(["lD"]),
+    s("UPDATE login", `UPDATE yosched_dir."logins" SET "failedAttempts" = "failedAttempts" + 1 WHERE "id" = 'lD'`),
+  ] };
+}
+function deleteScheduleFreshActor(): Actor {
+  const sb = SCHEDULES[0];
+  return { name: "deleteSchedule (s_b), fresh ready list", scheduleWriter: true, steps: [
+    s("ROW EXCLUSIVE yosched_dir.schedules", DELETE_SQL.lockSchedules),
+    s("schedule row FOR UPDATE", fill(DELETE_SQL.scheduleForUpdate, sb.id)),
+    freshLocks("ACCESS SHARE", []),
+    ...deleteRecheck("lC"),
+    s("UPDATE schedule deletedAt (trigger reads companies)", fill(DELETE_SQL.deleteSchedule, sb.id)),
+    ...deleteAssert,
   ] };
 }
 const lockTouched = (mode: string): Step[] =>
@@ -387,6 +482,12 @@ function actors(v: Variant): Actor[] {
       restoreScheduleActor(),
       deleteCompanyActor(),
       restoreCompanyActor(),
+      // Card #719 2b: erase for good.
+      eraseScheduleTx("eraseSchedule (sera)", ERASE_ONE, COMPANY),
+      eraseScheduleTx("eraseCompany, a schedule's tx (secb of ceca)", ERASE_CO_ONE, ERASE_CA),
+      eraseCompanyFinalActor(),
+      dirWriteFreshActor(),
+      deleteScheduleFreshActor(),
     ]),
   ];
 }
@@ -452,6 +553,9 @@ async function sweep(v: Variant, only?: (a: Actor, b: Actor) => boolean): Promis
   return { runs, findings, fencedRuns, fencedFindings };
 }
 
+/** Card #719 2b: the same erase twice. The second finds the target erased already and changes no row
+ *  (22012 from once()): the real code answers 410 there, and the schedule gates keep the two apart anyway. */
+const secondErase = (f: Finding) => f.code === "22012" && f.a === f.b && f.a.startsWith("erase") && f.who === (f.k === 0 ? "A" : "B");
 const describeFinding = (f: Finding) => `${f.code} ${f.a} paused after step ${f.k} × ${f.b}: ${f.who} failed at "${f.at}"`;
 const pairIs = (f: Finding, x: string, y: string) => (f.a.startsWith(x) && f.b.startsWith(y)) || (f.a.startsWith(y) && f.b.startsWith(x));
 
@@ -466,6 +570,11 @@ beforeAll(async () => {
   await pg.admin.query(`INSERT INTO yosched_dir."companies" ("id","slug","name","status","updatedAt") VALUES ($1,'del','Del','active',now())`, [DEL_COMPANY]);
   await pg.admin.query(`INSERT INTO yosched_dir."schedules" ("id","companyId","slug","name","schemaName","status","updatedAt") VALUES ($1,$2,'d','D',$3,'ready',now())`,
     [DEL_SCHEDULE, DEL_COMPANY, `s_${DEL_SCHEDULE}`]);
+  // Card #719 2b: the erase targets (resetSql gives them their state and storage areas).
+  await pg.admin.query(`INSERT INTO yosched_dir."companies" ("id","slug","name","status","updatedAt") VALUES ($1,'eca','ECA','active',now()), ($2,'eco','ECO','active',now())`, [ERASE_CA, ERASE_CO]);
+  await pg.admin.query(`INSERT INTO yosched_dir."schedules" ("id","companyId","slug","name","schemaName","status","updatedAt") VALUES
+    ($1,'cmain0000000000000000000','era','ERA',$2,'ready',now()), ($3,$4,'ecb','ECB',$5,'ready',now()), ($6,$7,'eco','ECO',$8,'ready',now())`,
+    [ERASE_ONE, `s_${ERASE_ONE}`, ERASE_CO_ONE, ERASE_CA, `s_${ERASE_CO_ONE}`, ERASE_CO_DONE, ERASE_CO, `s_${ERASE_CO_DONE}`]);
   // The real migrations: the directory's server_settings and its mirror, and the first schedule's
   // reverse mirror (prisma/migrations/20261226000000_server_settings_612, via pg-harness).
   const { rows } = await pg.admin.query(`SELECT to_regclass('yosched_dir.server_settings') AS t,
@@ -553,8 +662,20 @@ describe("card #612 S3a: lock order, every pair at every pause point", () => {
     expect(await bRun).toBeNull();
     // The grant was made while lD still held the role; the removal then went through.
     expect((await pg.admin.query(`SELECT "isActive" FROM s_b."users" WHERE "id" = 'buD'`)).rows).toEqual([{ isActive: true }]);
-    expect((await pg.admin.query(`SELECT 1 FROM yosched_dir."company_admins" WHERE "loginId" = 'lD'`)).rowCount).toBe(0);
+    expect((await pg.admin.query(`SELECT 1 FROM yosched_dir."company_admins" WHERE "companyId" = '${COMPANY}' AND "loginId" = 'lD'`)).rowCount).toBe(0); // card #719 2b: lD also administers ceco
   }, 60_000);
+
+  it("card #719 2b: erase against every writer, at every pause point of either: no finding outside the fence", async () => {
+    const started = Date.now();
+    const erase = (x: Actor) => x.name.startsWith("erase") || x.name.includes("fresh ready list");
+    const { runs, findings, fencedRuns, fencedFindings } = await sweep("r5", (a, b) => erase(a) || erase(b));
+    const classes = [...new Set(fencedFindings.map((f) => `${f.code} ${f.a} × ${f.b}`))];
+    console.log(`card #719 2b: ${runs} runs in ${Math.round((Date.now() - started) / 1000)} s, ${findings.length} findings (${findings.filter(secondErase).length} the same erase twice)\n${findings.filter((f) => !secondErase(f)).map(describeFinding).join("\n")}`
+      + `\nfenced only: ${fencedRuns} runs, ${fencedFindings.length} findings in ${classes.length} pairs\n${classes.join("\n")}`);
+    expect(runs).toBeGreaterThan(1000);
+    expect(findings.filter(secondErase).length).toBe(33); // 3 actors × (10 pause points + 1)
+    expect(findings.filter((f) => !secondErase(f)).map(describeFinding)).toEqual([]);
+  }, 600_000);
 
   it("r5's order: no deadlock, timeout or error for any ordered pair at any pause point", async () => {
     const started = Date.now();
@@ -564,6 +685,6 @@ describe("card #612 S3a: lock order, every pair at every pause point", () => {
       + `\nfenced only (restore × gated schedule write; layer 1 keeps them apart): ${fencedRuns} runs, ${fencedFindings.length} findings in ${classes.length} pairs\n${classes.join("\n")}`);
     // Every finding the database order leaves is one the fence covers: a restore and a schedule write.
     expect(fencedFindings.every((f) => fenced(actors("r5").find((x) => x.name === f.a)!, actors("r5").find((x) => x.name === f.b)!))).toBe(true);
-    expect(findings.map(describeFinding)).toEqual([]);
-  }, 600_000);
+    expect(findings.filter((f) => !secondErase(f)).map(describeFinding)).toEqual([]);
+  }, 900_000);
 });

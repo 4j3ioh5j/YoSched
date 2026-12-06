@@ -1,23 +1,25 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { BASE_PATH } from "@/lib/base-path";
 import { Button } from "@/components/ui/button";
 import { ActionPanel, CheckField, Field, FileField, inputClass } from "@/components/ui/field";
 import type { DeletedItem, RebuildingSchedule } from "@/lib/directory/manage-overview";
 import { createRequestGuard } from "@/lib/request-guard";
-import { formatWhen } from "./deleting";
+import { eraseBody, eraseKey, eraseRoute, formatWhen, loadPreviewFor, rememberErased, takeErased, type EraseLoad } from "./deleting";
+import { ErasedLine, ErasePanel } from "./erase-panel";
 import { formOf, useDirRequest } from "./use-dir-request";
 import { COMPANIES_PATH, ErrorLine, FormButtons, LinkList, NameAndAddress, Section, plural } from "./parts";
 
 // Card #719: the companies page. The list of companies (each opens its own page) and the actions
 // about companies in general: New company, and the server tools (import a company, rebuild from a
 // logins backup and its unfinished schedules), for server administrators only. Card #719 2a: the
-// Deleted list with Restore, for server administrators only.
+// Deleted list with Restore, for server administrators only. Card #719 2b: Erase for good on each
+// row of the Deleted list (one panel at a time).
 
 export type CompanyListRow = { id: string; slug: string; name: string; schedules: number; admins: number };
-type Open = "new-company" | "import-company" | "rebuild" | null;
+type Open = "new-company" | "import-company" | "rebuild" | `erase:${string}` | null;
 type Person = { email: string | null; name: string; reason: string };
 type Rebuilt = { companies: number; schedules: number; skipped: { kind: string; id: string; name: string; reason: string }[]; skippedAddresses: number;
   done: string[]; unfinished: string[]; error?: string };
@@ -29,8 +31,9 @@ export function CompaniesView({ isServerAdmin, companies, rebuilding, deleted = 
   const req = useDirRequest();
   const router = useRouter(); // card #694: re-read the page's data (the unfinished list) after a rebuild
   const [open, setOpen] = useState<Open>(initialOpen as Open);
-  // Opening, switching or closing a panel drops the last "Check file" result, so a reopened box starts fresh.
-  const show = (o: Open) => { setCompanyChecked(null); setOpen(o); };
+  // Opening, switching or closing a panel drops the last "Check file" result, so a reopened box starts fresh,
+  // and the last Erase panel's preview and error: a late answer for that panel is ignored (eraseGuard).
+  const show = (o: Open) => { setCompanyChecked(null); eraseGuard.invalidate(o); setPreview(null); setEraseError(null); setOpen(o); };
 
   // Card #719 2a: Restore. Its answer belongs to the row that sent it: an error shows next to that
   // row only, and only if no newer Restore started since.
@@ -47,6 +50,31 @@ export function CompaniesView({ isServerAdmin, companies, rebuilding, deleted = 
     if (restoreGuard.isCurrent(t)) setRowError({ key, error: r.error });
   }
   const toggle = (o: Exclude<Open, null>) => { req.setError(null); show(open === o ? null : o); };
+
+  // Card #719 2b: Erase for good. The open row's panel reads what erasing does (the preview); its
+  // answer, and the erase's own error, are shown only while that row's panel is still the open one.
+  const [eraseGuard] = useState(createRequestGuard);
+  const [preview, setPreview] = useState<EraseLoad | null>(null);
+  const [eraseError, setEraseError] = useState<string | null>(null);
+  const eraseTarget = deleted.find((d) => eraseKey(d) === open) ?? null;
+  useEffect(() => {
+    if (eraseTarget) void loadPreviewFor(eraseTarget, eraseGuard, (u, i) => fetch(u, i), setPreview);
+  }, [eraseTarget, eraseGuard]);
+  async function erase(d: DeletedItem, name: string, confirmName: string) {
+    if (open !== eraseKey(d)) return;
+    setEraseError(null);
+    const t = eraseGuard.begin();
+    const r = await req.send(eraseRoute(d), eraseBody(d, confirmName), "POST");
+    if (!r) return;
+    if (r.ok) { rememberErased(() => window.sessionStorage, name); window.location.reload(); return; }
+    if (eraseGuard.isCurrent(t)) setEraseError(r.error);
+  }
+  // After the reload: "<name> was erased." once.
+  const [erasedName, setErasedName] = useState<string | null>(null);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- storage is read after mount, never during render (as card #343)
+    setErasedName(takeErased(() => window.sessionStorage));
+  }, []);
 
   // Card #612 S5b: company packages.
   const [companyChecked, setCompanyChecked] = useState<{ company: { slug: string; name: string }; schedules: { slug: string; name: string }[]; logins: number; matchedHere: number;
@@ -83,6 +111,7 @@ export function CompaniesView({ isServerAdmin, companies, rebuilding, deleted = 
         {isServerAdmin && <Button variant="primary" onClick={() => toggle("new-company")} data-new-company-open>+ New company</Button>}
       </div>
       <ErrorLine error={req.error} />
+      <ErasedLine name={erasedName} />
 
       {isServerAdmin && open === "new-company" && (
         <ActionPanel title="New company">
@@ -101,7 +130,7 @@ export function CompaniesView({ isServerAdmin, companies, rebuilding, deleted = 
 
       {isServerAdmin && deleted.length > 0 && (
         <Section title={`Deleted (${deleted.length})`} data-deleted-list=""
-          help="Nothing in them was erased. Restore brings one back as it was, with its address. Restoring a company also brings back the schedules deleted with it.">
+          help="Nothing in them is erased until you choose Erase for good. Restore brings one back as it was, with its address. Restoring a company also brings back the schedules deleted with it.">
           <ul className="divide-y divide-slate-700 rounded-lg border border-slate-700">
             {deleted.map((d) => {
               const key = `${d.kind}:${d.id}`;
@@ -117,9 +146,16 @@ export function CompaniesView({ isServerAdmin, companies, rebuilding, deleted = 
                         <span className="block text-sm text-slate-400">With its schedules: {d.schedules.join(", ")}</span>
                       )}
                     </span>
-                    <Button disabled={req.busy} onClick={() => void restore(d)} data-restore={key}>Restore</Button>
+                    <span className="flex flex-wrap gap-3">
+                      <Button disabled={req.busy} onClick={() => void restore(d)} data-restore={key}>Restore</Button>
+                      <Button variant="danger" disabled={req.busy} onClick={() => toggle(eraseKey(d))} data-erase-open={key}>Erase for good</Button>
+                    </span>
                   </div>
                   {rowError?.key === key && <ErrorLine error={rowError.error} />}
+                  {open === eraseKey(d) && (
+                    <ErasePanel key={eraseKey(d)} target={d} name={d.name} load={preview} busy={req.busy} error={eraseError}
+                      onErase={(name, confirmName) => void erase(d, name, confirmName)} onCancel={() => show(null)} />
+                  )}
                 </li>
               );
             })}

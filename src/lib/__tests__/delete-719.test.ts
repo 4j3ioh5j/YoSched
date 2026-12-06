@@ -150,10 +150,10 @@ describe("card #719: deleting a schedule", () => {
 
     expect(await currentAddress("north", "alpha")).toBeNull();
     expect(await forwardTarget("north", "a", "/staff")).toBeNull();
-    expect(await deletedAddress("north", "alpha")).toBe(true); // its live address
-    expect(await deletedAddress("north", "a")).toBe(true); // its retired one
-    expect(await deletedAddress("north", "b")).toBe(false);
-    expect(await deletedAddress("nowhere", "x")).toBe(false);
+    expect(await deletedAddress("north", "alpha")).toBe("deleted"); // its live address (card #719 2b: or "erased")
+    expect(await deletedAddress("north", "a")).toBe("deleted"); // its retired one
+    expect(await deletedAddress("north", "b")).toBeNull();
+    expect(await deletedAddress("nowhere", "x")).toBeNull();
 
     expect((await findScheduleBySlugs("north", "alpha"))?.deleted).toBe(true);
     await expect(ctx.runInScheduleId(A, async () => 1)).rejects.toBeInstanceOf(ctx.ScheduleDeletedError);

@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { NoScheduleError, ScheduleUnavailableError, currentScheduleRef, resolveSchedule, runInSchedule, type ScheduleRef } from "@/lib/schedule-context";
-import { freshReadySchedules, scheduleDeletedNow } from "@/lib/directory/schedules";
-import { ScheduleDeletedError, CompanyDeletedError } from "@/lib/directory/deleted-errors";
+import { freshReadySchedules, scheduleGoneNow } from "@/lib/directory/schedules";
+import { ScheduleDeletedError, ScheduleErasedError, CompanyDeletedError } from "@/lib/directory/deleted-errors";
 import { SessionEndedError, NotServerAdminError } from "@/lib/directory/dir-write";
 
 // Card #314: the write fence. YoSched runs as ONE Node process, so a readers–writer gate in
@@ -160,10 +160,13 @@ export async function withRestoreFence<T>(fn: () => Promise<T>): Promise<T> {
   });
 }
 
-/** Card #719: once the gate is held, the schedule is read again FRESH: a delete holds the schedule's gate
- *  exclusive, so a request that waited for it while its schedule was deleted stops here (410). */
+/** Card #719: once the gate is held, the schedule is read again FRESH: a delete (or, slice 2b, an erase)
+ *  holds the schedule's gate exclusive, so a request that waited for it while its schedule was deleted or
+ *  erased stops here (410, with the sentence that says which). */
 async function notDeleted<T>(ref: ScheduleRef, fn: () => Promise<T>): Promise<T> {
-  if (await scheduleDeletedNow(ref.id)) throw new ScheduleDeletedError();
+  const gone = await scheduleGoneNow(ref.id);
+  if (gone === "erased") throw new ScheduleErasedError();
+  if (gone) throw new ScheduleDeletedError();
   return runInSchedule(ref, fn);
 }
 

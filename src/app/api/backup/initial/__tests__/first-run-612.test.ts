@@ -189,7 +189,7 @@ describe("card #683: first run takes back the names and addresses in the logins 
       expect(r.status, await r.clone().text()).toBe(200);
       // Card #690: the answer carries what the names-and-addresses merge did, for the setup page.
       expect(((await r.clone().json()) as { counts: unknown }).counts)
-        .toEqual({ logins: 1, renamed: 2, keptAddresses: 0, skippedAddresses: 0, skippedEntities: 0 });
+        .toEqual({ logins: 1, renamed: 2, keptAddresses: 0, skippedAddresses: 0, skippedEntities: 0, erasedEntities: 0, reserved: 0, erasedInFileKeptHere: 0 });
       expect((await q(`SELECT slug, name FROM yosched_dir.companies WHERE id = $1`, [CO])).rows[0]).toEqual({ slug: "acme", name: "Acme" });
       expect((await q(`SELECT slug, name FROM yosched_dir.schedules WHERE id = $1`, [SM])).rows[0]).toEqual({ slug: "front", name: "Front desk" });
       expect((await q(`SELECT slug, live FROM yosched_dir.company_addresses WHERE "companyId" = $1 ORDER BY slug`, [CO])).rows)

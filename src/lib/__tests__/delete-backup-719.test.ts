@@ -70,7 +70,7 @@ describe("card #719: the logins backup carries the deleted flags", () => {
     await q(`UPDATE yosched_dir.schedules SET "deletedAt" = '2026-12-02T10:00:00Z', "deletedWithCompany" = true WHERE id = $1`, [E1]);
     const before = await flags();
     const p = await file();
-    expect(p.format).toBe(6);
+    expect(p.format).toBe(7); // card #719 2b: 7 adds the tombstones
     expect(p.directory!.companies.find((c) => c.id === EAST)).toEqual({ id: EAST, slug: "east", name: "East", deletedAt: "2026-12-02T10:00:00.000Z" });
     expect(p.directory!.schedules.find((s) => s.id === E1)).toMatchObject({ deletedAt: "2026-12-02T10:00:00.000Z", deletedWithCompany: true });
     expect(p.directory!.schedules.find((s) => s.id === W1)).toMatchObject({ deletedAt: null, deletedWithCompany: false });
@@ -87,6 +87,7 @@ describe("card #719: the logins backup carries the deleted flags", () => {
     const p = await file();
     const old = structuredClone(p);
     old.format = 5;
+    delete old.directory!.erased; // card #719 2b
     for (const c of old.directory!.companies) delete (c as { deletedAt?: unknown }).deletedAt;
     for (const s of old.directory!.schedules) { delete (s as { deletedAt?: unknown }).deletedAt; delete (s as { deletedWithCompany?: unknown }).deletedWithCompany; }
     expect(() => validateDirectoryPayload(structuredClone(old), old.migrations)).not.toThrow();

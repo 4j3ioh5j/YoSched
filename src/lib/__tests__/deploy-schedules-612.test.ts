@@ -18,7 +18,11 @@ const db = (): Db => ({
 const q = (sql: string, p: unknown[] = []) => pg.admin.query(sql, p);
 
 beforeAll(async () => { pg = await startTestPg(["public", "s_b"]); }, 180_000);
-afterAll(async () => { await pg?.stop(); }, 60_000);
+afterAll(async () => {
+  const { closeDirPrisma } = await import("@/lib/directory/client");
+  await closeDirPrisma();
+  await pg?.stop();
+}, 60_000);
 
 describe("card #612 S3a: deploy checks the schedules", () => {
   it("exactly one ready schedule passes; public needs no extra migrate", async () => {
@@ -134,4 +138,46 @@ describe("card #612 S3b: deploy.sh runs the pass again after the restart, and fa
     const after = sh.slice(restart);
     expect(after).toMatch(/pnpm run deploy:schedules migrate-others \|\| \{[^}]*deploy incomplete[^}]*exit 1; \}/);
   });
+});
+
+// Card #719 slice 2b: an erased schedule is never deployed, and an erase waits for a deploy's pass over the
+// other schedules (the provisioning lock), so the deploy never runs `prisma migrate deploy` on a schema the
+// erase dropped (which would make it again, empty).
+describe("card #719 2b: erase and the deploy", () => {
+  it("the erase waits for the deploy's provisioning lock; the deploy migrates the schema it listed; then it is dropped for good", async () => {
+    const { PROVISION_LOCK_SQL } = await import("@/lib/directory/provision");
+    const { eraseSchedule } = await import("@/lib/directory/erase");
+    const { getDirEpoch } = await import("@/lib/directory/logins");
+    const { setScheduleLoaderForTests } = await import("@/lib/directory/schedules");
+    setScheduleLoaderForTests(null);
+    await q(`INSERT INTO public.groups (id, name, permissions, "updatedAt") VALUES ('gA', 'Admin', ARRAY['users:edit'], now()) ON CONFLICT DO NOTHING`);
+    await q(`INSERT INTO yosched_dir.logins (id, email, name, "isServerAdmin", "updatedAt") VALUES ('ladmin', 'user-1@example.com', 'Admin', true, now()) ON CONFLICT DO NOTHING`);
+    await q(`INSERT INTO public.users (id, name, "groupId", "loginId", "isActive", "updatedAt") VALUES ('uA', 'Admin', 'gA', 'ladmin', true, now()) ON CONFLICT DO NOTHING`);
+    await q(`INSERT INTO yosched_dir.schedules (id, "companyId", slug, name, "schemaName", status, "deletedAt", "updatedAt") VALUES ($1, 'cmain0000000000000000000', 'b', 'B', 's_b', 'ready', now(), now())`, [SB]);
+    await q(`ALTER SCHEMA s_b RENAME TO "s_${SB}"`);
+    await q(`UPDATE yosched_dir.schedules SET "schemaName" = $2 WHERE id = $1`, [SB, `s_${SB}`]);
+    const deploy = pg.newClient();
+    await deploy.connect();
+    try {
+      // The deploy's pass: the lock, then the list (the deleted schedule is still ready underneath).
+      await deploy.query(`SELECT pg_advisory_lock(${PROVISION_LOCK_SQL})`);
+      const listed = otherSchemas(await readySchemasForDeploy(db()));
+      expect(listed).toEqual([`s_${SB}`]);
+      const sv = (await q(`SELECT "sessionVersion" FROM yosched_dir.logins WHERE id = 'ladmin'`)).rows[0].sessionVersion as number;
+      let done = false;
+      const erasing = eraseSchedule({ loginId: "ladmin", sv, ep: await getDirEpoch() }, { scheduleId: SB, confirmName: "B" }).then(() => { done = true; });
+      await new Promise((r) => setTimeout(r, 400));
+      expect(done).toBe(false); // waiting for the deploy
+      expect((await q(`SELECT to_regnamespace($1) IS NOT NULL AS t`, [`s_${SB}`])).rows[0].t).toBe(true);
+      // What \`prisma migrate deploy ?schema=\` does first on each listed schema.
+      for (const schema of listed) await deploy.query(`CREATE SCHEMA IF NOT EXISTS "${schema}"`);
+      await deploy.query(`SELECT pg_advisory_unlock(${PROVISION_LOCK_SQL})`);
+      await erasing;
+      expect((await q(`SELECT to_regnamespace($1) IS NULL AS gone`, [`s_${SB}`])).rows[0].gone).toBe(true);
+      expect((await q(`SELECT status FROM yosched_dir.schedules WHERE id = $1`, [SB])).rows[0].status).toBe("erased");
+      expect(await readySchemasForDeploy(db())).toEqual(["public"]);
+    } finally {
+      await deploy.end();
+    }
+  }, 60_000);
 });

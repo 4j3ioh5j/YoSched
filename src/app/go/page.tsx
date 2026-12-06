@@ -12,10 +12,24 @@ export const dynamic = "force-dynamic";
 
 // Card #612 S3a: where a signed-in login lands when the address names no schedule (the home
 // page, an old bookmark like /staff). ?to= keeps the page it asked for, inside the schedule.
-export default async function Go({ searchParams }: { searchParams: Promise<{ to?: string | string[]; deleted?: string | string[] }> }) {
+export default async function Go({ searchParams }: { searchParams: Promise<{ to?: string | string[]; deleted?: string | string[]; erased?: string | string[] }> }) {
   const r = await getDirectorySession();
   if (r.error) redirect(r.mustChangePassword || r.mustSetUpTotp ? "/account" : "/login?relogin=1");
   const sp = await searchParams;
+  // Card #719 2b: the page asked for belongs to a schedule that was erased for good. Its address stays
+  // reserved, so it never leads anywhere else.
+  if (sp.erased !== undefined) {
+    return (
+      <>
+        <NavHeader />
+        <main className="max-w-xl mx-auto mt-16 px-6 text-slate-300 space-y-3" data-schedule-erased>
+          <h1 className="text-xl font-semibold text-slate-100">This schedule was erased</h1>
+          <p>Its data was erased for good and can&apos;t be restored. Its address stays reserved, so it never leads to another schedule.</p>
+          <p><Link href="/go" className="text-sky-400 hover:underline">Go to your schedules</Link></p>
+        </main>
+      </>
+    );
+  }
   // Card #719: the page asked for belongs to a deleted schedule. Say so (never a guess elsewhere), with
   // the way to the schedules this login can open.
   if (sp.deleted !== undefined) {

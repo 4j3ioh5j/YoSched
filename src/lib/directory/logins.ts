@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { dirPrisma } from "./client";
 import { assertSchemaName } from "./db-url";
+import { retryOnceIfDropped } from "./db-errors";
 import { dirWrite, type ActorClaims, type DirTx } from "./dir-write";
 import { listSchedules, type ScheduleRow } from "./schedules";
 import type { Login } from "../../generated/dir/client";
@@ -264,12 +265,12 @@ export async function loginMaySignIn(loginId: string): Promise<boolean> {
 
 /** The logins a role alone lets sign in (server administrators, administrators of active companies;
  *  card #719: not of a deleted one). */
-const ROLE_HOLDERS_SQL = `SELECT l."id" FROM yosched_dir."logins" l WHERE (l."isServerAdmin" OR EXISTS (SELECT 1 FROM yosched_dir."company_admins" ca
+export const ROLE_HOLDERS_SQL = `SELECT l."id" FROM yosched_dir."logins" l WHERE (l."isServerAdmin" OR EXISTS (SELECT 1 FROM yosched_dir."company_admins" ca
   JOIN yosched_dir."companies" c ON c."id" = ca."companyId" WHERE ca."loginId" = l."id" AND c."status" = 'active' AND c."deletedAt" IS NULL))`;
 
 /** Card #719: the schedules whose users count for sign-in and are shown: ready, with a users table, and
  *  neither the schedule nor its company deleted. */
-const OPEN_SCHEDULES_SQL = `SELECT s."schemaName" FROM yosched_dir."schedules" s JOIN yosched_dir."companies" c ON c."id" = s."companyId"
+export const OPEN_SCHEDULES_SQL = `SELECT s."schemaName" FROM yosched_dir."schedules" s JOIN yosched_dir."companies" c ON c."id" = s."companyId"
   WHERE s."status" = 'ready' AND s."deletedAt" IS NULL AND c."deletedAt" IS NULL AND to_regclass(format('%I."users"', s."schemaName")) IS NOT NULL`;
 
 /** Card #612 S3a/S4: the logins that may sign in (loginMaySignIn's set) and have not set up two-factor
@@ -322,7 +323,9 @@ async function activeUsersUnion(where: string): Promise<string | null> {
  *  this login, and ("company:<id>") every company it administers. One UNION ALL over those schedules' users tables, read through the directory
  *  connection by schema-qualified name (names checked against the schedule schema pattern). */
 export async function loginReach(loginId: string): Promise<string[]> {
-  return reachIn(dirPrisma(), loginId);
+  // Card #719 slice 2b: outside a transaction, so an erase may drop a deleted schedule's schema between the
+  // list and the read; read again once (the second list skips it: it is erased).
+  return retryOnceIfDropped(() => reachIn(dirPrisma(), loginId));
 }
 
 /** loginReach on a given client: the directory itself, or a directory write's transaction. */

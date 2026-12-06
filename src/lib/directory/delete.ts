@@ -3,7 +3,7 @@ import { dirPrisma } from "./client";
 import { assertSchemaName, SCHEMA_NAME_RE } from "./db-url";
 import { CAN_MANAGE_COMPANY_SQL, NotCompanyAdminError, canManageCompany } from "./company-admin";
 import { DIR_TOUCHED_TABLES, NotServerAdminError, SERVER_ADMINS_LOCK_SQL, SessionEndedError, type ActorClaims } from "./dir-write";
-import { CompanyDeletedError, ScheduleDeletedError } from "./deleted-errors";
+import { CompanyDeletedError, CompanyErasedError, ScheduleDeletedError, ScheduleErasedError } from "./deleted-errors";
 import { ServerAdminGuardError, isServerAdminGuardViolation } from "./logins";
 import { provisioningClient } from "./provision";
 import { ScheduleNotReadyError } from "./rename";
@@ -61,18 +61,19 @@ export const DELETE_SQL = {
   epoch: `SELECT "epoch" FROM yosched_dir."auth_state" WHERE "id" = 'default'`,
   deleteSchedule: `UPDATE yosched_dir."schedules" SET "deletedAt" = now(), "deletedWithCompany" = false, "updatedAt" = now() WHERE "id" = $1`,
   deleteCompany: `UPDATE yosched_dir."companies" SET "deletedAt" = now(), "updatedAt" = now() WHERE "id" = $1`,
-  deleteCompanySchedules: `UPDATE yosched_dir."schedules" SET "deletedAt" = now(), "deletedWithCompany" = true, "updatedAt" = now() WHERE "companyId" = $1 AND "deletedAt" IS NULL`,
+  // Card #719 slice 2b: an erased schedule (a tombstone) is never touched by a flag write.
+  deleteCompanySchedules: `UPDATE yosched_dir."schedules" SET "deletedAt" = now(), "deletedWithCompany" = true, "updatedAt" = now() WHERE "companyId" = $1 AND "deletedAt" IS NULL AND "status" <> 'erased'`,
   restoreSchedule: `UPDATE yosched_dir."schedules" SET "deletedAt" = NULL, "deletedWithCompany" = false, "updatedAt" = now() WHERE "id" = $1`,
   restoreCompany: `UPDATE yosched_dir."companies" SET "deletedAt" = NULL, "updatedAt" = now() WHERE "id" = $1`,
-  restoreCompanySchedules: `UPDATE yosched_dir."schedules" SET "deletedAt" = NULL, "deletedWithCompany" = false, "updatedAt" = now() WHERE "companyId" = $1 AND "deletedWithCompany"`,
+  restoreCompanySchedules: `UPDATE yosched_dir."schedules" SET "deletedAt" = NULL, "deletedWithCompany" = false, "updatedAt" = now() WHERE "companyId" = $1 AND "deletedWithCompany" AND "status" <> 'erased'`,
   assert: `SELECT yosched_dir.assert_usable_server_admin()`,
 } as const;
 
-const named = (confirm: unknown, name: string) => typeof confirm === "string" && confirm.trim() === name.trim();
+export const named = (confirm: unknown, name: string) => typeof confirm === "string" && confirm.trim() === name.trim();
 const byId = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 /** Run fn holding the exclusive write gate of each schedule (id order: the order every holder uses). */
-function withGates<T>(ids: string[], fn: () => Promise<T>): Promise<T> {
+export function withGates<T>(ids: string[], fn: () => Promise<T>): Promise<T> {
   const sorted = [...new Set(ids)].sort(byId);
   const hold = (i: number): Promise<T> => (i === sorted.length ? fn() : gateFor(sorted[i]).exclusive(() => hold(i + 1)));
   return hold(0);
@@ -108,7 +109,7 @@ async function lockCheckedTables(c: Client): Promise<void> {
 }
 
 /** Step 5: the actor's session still holds (and, when asked, the actor is a server administrator). */
-async function recheckActor(c: Client, actor: ActorClaims, serverAdmin: boolean): Promise<{ isServerAdmin: boolean }> {
+export async function recheckActor(c: Client, actor: ActorClaims, serverAdmin: boolean): Promise<{ isServerAdmin: boolean }> {
   const me = (await c.query<{ sessionVersion: number; isServerAdmin: boolean }>(DELETE_SQL.actorLogin, [actor.loginId])).rows[0];
   const epoch = (await c.query<{ epoch: string }>(DELETE_SQL.epoch)).rows[0]?.epoch;
   if (!me || me.sessionVersion !== actor.sv || !epoch || epoch !== actor.ep) throw new SessionEndedError();
@@ -117,7 +118,7 @@ async function recheckActor(c: Client, actor: ActorClaims, serverAdmin: boolean)
 }
 
 /** Step 7 of a delete: a server administrator who can sign in must remain (deleted schedules don't count). */
-async function assertAdminRemains(c: Client): Promise<void> {
+export async function assertAdminRemains(c: Client): Promise<void> {
   await c.query(SERVER_ADMINS_LOCK_SQL);
   try {
     await c.query(DELETE_SQL.assert);
@@ -127,7 +128,7 @@ async function assertAdminRemains(c: Client): Promise<void> {
   }
 }
 
-async function isServerAdminNow(loginId: string): Promise<boolean> {
+export async function isServerAdminNow(loginId: string): Promise<boolean> {
   return (await dirPrisma().login.findUnique({ where: { id: loginId }, select: { isServerAdmin: true } }))?.isServerAdmin === true;
 }
 
@@ -137,8 +138,9 @@ async function isServerAdminNow(loginId: string): Promise<boolean> {
 export async function deleteSchedule(actor: ActorClaims, input: { scheduleId: string; confirmName: unknown }): Promise<void> {
   // Checked first without locks (a refusal never waits for the gate), then again under them.
   const pre = await dirPrisma().schedule.findUnique({ where: { id: input.scheduleId }, select: {
-    companyId: true, name: true, schemaName: true, deletedAt: true, company: { select: { deletedAt: true } } } });
+    companyId: true, name: true, schemaName: true, status: true, deletedAt: true, company: { select: { deletedAt: true } } } });
   if (!pre) throw new DeleteError("Choose a schedule.", 400);
+  if (pre.status === "erased") throw new ScheduleErasedError(); // card #719 slice 2b
   if (pre.deletedAt || pre.company.deletedAt) throw new ScheduleDeletedError();
   if (!(await canManageCompany(actor.loginId, pre.companyId))) throw new NotCompanyAdminError();
   if (pre.schemaName === "public") throw new DeleteError(FIRST_SCHEDULE_UNDELETABLE, 409);
@@ -153,6 +155,7 @@ export async function deleteSchedule(actor: ActorClaims, input: { scheduleId: st
     await recheckActor(c, actor, false);
     const may = await c.query(`${CAN_MANAGE_COMPANY_SQL} FOR KEY SHARE OF l`, [actor.loginId, row.companyId]);
     const coDeleted = (await c.query<{ d: boolean }>(`SELECT "deletedAt" IS NOT NULL AS d FROM yosched_dir."companies" WHERE "id" = $1`, [row.companyId])).rows[0]?.d;
+    if (row.status === "erased") throw new ScheduleErasedError(); // card #719 slice 2b
     if (row.deletedAt || coDeleted) throw new ScheduleDeletedError();
     if (!may.rowCount) throw new NotCompanyAdminError();
     if (row.schemaName === "public") throw new DeleteError(FIRST_SCHEDULE_UNDELETABLE, 409);
@@ -170,6 +173,7 @@ export async function deleteSchedule(actor: ActorClaims, input: { scheduleId: st
  *  DeleteError(COMPANY_CHANGED, 409). */
 export async function deleteCompany(actor: ActorClaims, input: { companyId: string; confirmName: unknown }): Promise<void> {
   const pre = await dirPrisma().company.findUnique({ where: { id: input.companyId }, select: { name: true, status: true, deletedAt: true } });
+  if (pre?.status === "erased") throw new CompanyErasedError(); // card #719 slice 2b
   if (!pre || pre.status !== "active") throw new DeleteError("Choose a company.", 400);
   if (pre.deletedAt) throw new CompanyDeletedError();
   if (!(await isServerAdminNow(actor.loginId))) throw new NotServerAdminError();
@@ -185,6 +189,7 @@ export async function deleteCompany(actor: ActorClaims, input: { companyId: stri
       await c.query(DELETE_SQL.lockSchedules);
       await c.query(DELETE_SQL.lockCompanies);
       const co = (await c.query<{ name: string; status: string; deletedAt: Date | null }>(DELETE_SQL.companyForUpdate, [input.companyId])).rows[0];
+      if (co?.status === "erased") throw new CompanyErasedError(); // card #719 slice 2b
       if (!co || co.status !== "active") throw new DeleteError("Choose a company.", 400);
       const rows = (await c.query<{ id: string; status: string; schemaName: string; deletedAt: Date | null }>(
         DELETE_SQL.companySchedulesForUpdate, [input.companyId])).rows;
@@ -205,16 +210,18 @@ export async function deleteCompany(actor: ActorClaims, input: { companyId: stri
   throw new DeleteError(COMPANY_CHANGED, 409);
 }
 
-/** Restore a deleted schedule (server administrators). Refused while its company is deleted. */
+/** Restore a deleted schedule (server administrators). Refused while its company is deleted, and (card
+ *  #719 slice 2b) for good once it was erased (ScheduleErasedError, 410). */
 export async function restoreSchedule(actor: ActorClaims, input: { scheduleId: string }): Promise<void> {
   const pre = await dirPrisma().schedule.findUnique({ where: { id: input.scheduleId }, select: { companyId: true } });
   if (!pre) throw new DeleteError("Choose a schedule.", 400);
   await inTx(async (c) => {
     await c.query(DELETE_SQL.lockSchedules);
     const co = (await c.query<{ deletedAt: Date | null }>(DELETE_SQL.companyForShare, [pre.companyId])).rows[0];
-    const row = (await c.query<{ companyId: string; deletedAt: Date | null }>(DELETE_SQL.scheduleForUpdate, [input.scheduleId])).rows[0];
+    const row = (await c.query<{ companyId: string; status: string; deletedAt: Date | null }>(DELETE_SQL.scheduleForUpdate, [input.scheduleId])).rows[0];
     await recheckActor(c, actor, true);
     if (!row || !co || row.companyId !== pre.companyId) throw new DeleteError("Choose a schedule.", 400);
+    if (row.status === "erased") throw new ScheduleErasedError(); // card #719 slice 2b: before deletedAt (an older build may clear it)
     if (co.deletedAt) throw new DeleteError(RESTORE_COMPANY_FIRST, 409);
     if (!row.deletedAt) throw new DeleteError(SCHEDULE_NOT_DELETED, 409);
     await c.query(DELETE_SQL.restoreSchedule, [input.scheduleId]);
@@ -222,7 +229,8 @@ export async function restoreSchedule(actor: ActorClaims, input: { scheduleId: s
   forgetScheduleList();
 }
 
-/** Restore a deleted company and the schedules deleted with it (not ones deleted on their own before). */
+/** Restore a deleted company and the schedules deleted with it (not ones deleted on their own before; card
+ *  #719 slice 2b: nor ones erased, after a company erase that stopped part way). An erased company: 410. */
 export async function restoreCompany(actor: ActorClaims, input: { companyId: string }): Promise<void> {
   await inTx(async (c) => {
     await c.query(DELETE_SQL.lockSchedules);
@@ -230,6 +238,7 @@ export async function restoreCompany(actor: ActorClaims, input: { companyId: str
     const co = (await c.query<{ status: string; deletedAt: Date | null }>(DELETE_SQL.companyForUpdate, [input.companyId])).rows[0];
     await c.query(DELETE_SQL.companySchedulesForUpdate, [input.companyId]);
     await recheckActor(c, actor, true);
+    if (co?.status === "erased") throw new CompanyErasedError(); // card #719 slice 2b
     if (!co || co.status !== "active") throw new DeleteError("Choose a company.", 400);
     if (!co.deletedAt) throw new DeleteError(COMPANY_NOT_DELETED, 409);
     await c.query(DELETE_SQL.restoreCompany, [input.companyId]);

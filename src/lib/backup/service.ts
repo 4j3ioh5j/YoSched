@@ -169,13 +169,16 @@ export function directoryBackupDir(): string {
 export async function directoryPayload() {
   const { dirPrisma } = await import("@/lib/directory/client");
   const { buildDirectoryPayload, dirMigrations } = await import("./directory");
-  return dirPrisma().$transaction(async (tx) => {
+  const { retryOnceIfDropped } = await import("@/lib/directory/db-errors");
+  // Card #719 slice 2b: an erase that commits after this transaction's snapshot drops a schema the snapshot
+  // still lists; the whole read runs again once (a new snapshot sees it erased). Never a partial file.
+  return retryOnceIfDropped(() => dirPrisma().$transaction(async (tx) => {
     const db: Db = {
       query: <T>(sql: string, ...params: unknown[]) => tx.$queryRawUnsafe<T[]>(sql, ...params),
       exec: (sql: string, ...params: unknown[]) => tx.$executeRawUnsafe(sql, ...params),
     };
     return buildDirectoryPayload(db, await dirMigrations(db), secrets, meta());
-  }, { isolationLevel: "RepeatableRead", timeout: 30_000, maxWait: 15_000 });
+  }, { isolationLevel: "RepeatableRead", timeout: 30_000, maxWait: 15_000 }));
 }
 
 /** First-run recovery (card #612 S2a r1): the logins backup first, then the schedule's backup.

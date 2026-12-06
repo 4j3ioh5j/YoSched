@@ -2,6 +2,8 @@
 // schedules it names that this server doesn't have: the same ids, names and addresses (the retired
 // ones stay reserved for them), each schedule empty with the administrator in its Admin group, ready
 // for that schedule's own backup to be restored into it. Card #719: deleted ones (format 6) come back deleted.
+// Card #719 slice 2b: erased ones (format 7) come back as tombstones (rows that only keep their addresses
+// reserved; no storage area), in Tx1 with their companies; one erased on this server is skipped and said so.
 //
 // One run at a time (the provisioning lock, held by ONE connection for the whole run: the session
 // lock survives COMMIT, so the run never waits on itself):
@@ -17,7 +19,7 @@
 
 import type { Client } from "pg";
 import type { DirectoryPayload } from "@/lib/backup/directory";
-import { assertAddressInvariant, FIRST_SCHEDULE_ID, validateDirectoryMeta } from "@/lib/backup/directory-meta";
+import { assertAddressInvariant, FIRST_SCHEDULE_ID, insertTombstones, validateDirectoryMeta } from "@/lib/backup/directory-meta";
 import { BackupFileError } from "@/lib/backup/format";
 import type { Db } from "@/lib/backup/engine";
 import { isUniqueViolation } from "./db-errors";
@@ -47,6 +49,10 @@ export type RebuildResult = {
   skipped: RebuildSkip[];
   /** Retired addresses of a recreated company or schedule held here by another one (this server's stays). */
   skippedAddresses: number;
+  /** Card #719 slice 2b: tombstones of the file added here (their addresses stay reserved), and entities
+   *  the file lists as erased that are here and not erased (left as they are). */
+  reserved: number;
+  erasedInFileKeptHere: number;
   /** Schedules made ready, and those left 'rebuilding' (Resume or Discard them). */
   done: string[];
   unfinished: string[];
@@ -55,6 +61,9 @@ export type RebuildResult = {
 
 /** Tx1's lock statements, in order (the lock-order harness runs the same list). The actor's login
  *  (FOR KEY SHARE, recheckServerAdmin) comes after them. */
+/** Card #719 slice 2b: why a company or schedule the file names is skipped when this server erased it. */
+export const ERASED_HERE = "it was erased on this server";
+
 export const REBUILD_TX1_LOCKS: { label: string; sql: string }[] = [
   ...FIRST_RUN_TABLES.map((t, i) => ({ label: `ACCESS SHARE public.${t}`, sql: FIRST_SCHEDULE_LOCK_SQL[i] })),
   { label: "first schedule count", sql: FIRST_SCHEDULE_COUNT_SQL },
@@ -106,10 +115,14 @@ async function insertMissing(client: Client, actor: ActorClaims, payload: Direct
     for (const step of REBUILD_TX1_LOCKS.slice(FIRST_RUN_TABLES.length + 1)) await client.query(step.sql);
     await assertFirstRunClosed(client, firstEmpty);
     const { name: creatorName } = await recheckServerAdmin(client, actor);
+    const db: Db = {
+      query: async <T,>(sql: string, ...p: unknown[]) => (await client.query(sql, p)).rows as T[],
+      exec: async (sql: string, ...p: unknown[]) => (await client.query(sql, p)).rowCount ?? 0,
+    };
 
     const coHere = new Map((await client.query<{ id: string; status: string }>(`SELECT "id", "status" FROM yosched_dir."companies"`)).rows.map((r) => [r.id, r.status]));
     const coSlug = new Map((await client.query<{ slug: string; companyId: string }>(`SELECT "slug", "companyId" FROM yosched_dir."company_addresses"`)).rows.map((r) => [r.slug, r.companyId]));
-    const scHere = new Set((await client.query<{ id: string }>(`SELECT "id" FROM yosched_dir."schedules"`)).rows.map((r) => r.id));
+    const scHere = new Map((await client.query<{ id: string; status: string }>(`SELECT "id", "status" FROM yosched_dir."schedules"`)).rows.map((r) => [r.id, r.status]));
     const scKey = new Map((await client.query<{ companyId: string; slug: string; scheduleId: string }>(`SELECT "companyId", "slug", "scheduleId" FROM yosched_dir."schedule_addresses"`)).rows.map((r) => [key(r.companyId, r.slug), r.scheduleId]));
     const schemas = new Set((await client.query<{ n: string }>(`SELECT nspname AS n FROM pg_namespace`)).rows.map((r) => r.n));
 
@@ -117,6 +130,7 @@ async function insertMissing(client: Client, actor: ActorClaims, payload: Direct
     for (const c of [...d.companies].sort(byId)) {
       const st = coHere.get(c.id);
       if (st === "active") continue; // this server has it
+      if (st === "erased") { out.skipped.push({ kind: "company", id: c.id, name: c.name, reason: ERASED_HERE }); continue; } // card #719 slice 2b
       if (st !== undefined) { out.skipped.push({ kind: "company", id: c.id, name: c.name, reason: "it is here but not in use" }); continue; }
       // Card #719: a company deleted in the file comes back deleted.
       if (coSlug.has(c.slug) || !(await tryInsert(client, `INSERT INTO yosched_dir."companies" ("id", "slug", "name", "status", "deletedAt", "updatedAt") VALUES ($1, $2, $3, 'active', $4::timestamptz, now())`, [c.id, c.slug, c.name, c.deletedAt ?? null]))) {
@@ -133,15 +147,27 @@ async function insertMissing(client: Client, actor: ActorClaims, payload: Direct
       }
     }
 
+    // Card #719 slice 2b: the file's tombstones whose company is here now (recreated just above, or here
+    // before); under Tx1's ROW EXCLUSIVE locks, each in a savepoint of its own (no lock of its own).
+    if (d.erased) {
+      const t = await insertTombstones(db, d.erased);
+      out.reserved += t.reserved; out.erasedInFileKeptHere += t.erasedInFileKeptHere; out.skippedAddresses += t.skippedAddresses;
+      out.skipped.push(...t.skipped);
+    }
+
     const toBuild: { id: string; companyId: string }[] = [];
     // Card #719: which companies are deleted after the inserts above (here, or recreated deleted).
     const coDeleted = new Set((await client.query<{ id: string }>(`SELECT "id" FROM yosched_dir."companies" WHERE "deletedAt" IS NOT NULL`)).rows.map((r) => r.id));
     for (const s of [...d.schedules].sort(byId)) {
-      if (scHere.has(s.id)) continue; // this server has it
       const skip = (reason: string) => { out.skipped.push({ kind: "schedule", id: s.id, name: s.name, reason }); };
+      if (scHere.get(s.id) === "erased") { skip(ERASED_HERE); continue; } // card #719 slice 2b
+      if (scHere.has(s.id)) continue; // this server has it
       if (s.id === FIRST_SCHEDULE_ID || s.schemaName !== `s_${s.id}`) { skip("it is the first schedule"); continue; }
       const co = coHere.get(s.companyId);
-      if (!recreated.has(s.companyId) && co !== "active") { skip(co === undefined ? "its company was not rebuilt" : "its company is here but not in use"); continue; }
+      if (!recreated.has(s.companyId) && co !== "active") {
+        skip(co === undefined ? "its company was not rebuilt" : co === "erased" ? "its company was erased on this server" : "its company is here but not in use");
+        continue;
+      }
       if (schemas.has(s.schemaName)) { skip("its storage area already exists here"); continue; }
       if (scKey.has(key(s.companyId, s.slug)) || !(await tryInsert(client,
         `INSERT INTO yosched_dir."schedules" ("id", "companyId", "slug", "name", "schemaName", "status", "deletedAt", "deletedWithCompany", "updatedAt") VALUES ($1, $2, $3, $4, $5, 'rebuilding', $6::timestamptz, $7, now())`,
@@ -168,10 +194,6 @@ async function insertMissing(client: Client, actor: ActorClaims, payload: Direct
       }
     }
 
-    const db: Db = {
-      query: async <T,>(sql: string, ...p: unknown[]) => (await client.query(sql, p)).rows as T[],
-      exec: async (sql: string, ...p: unknown[]) => (await client.query(sql, p)).rowCount ?? 0,
-    };
     await assertAddressInvariant(db);
     await client.query("COMMIT");
     return { toBuild, creatorName };
@@ -233,7 +255,7 @@ async function withRunClient<T>(limitMs: number, fn: (client: Client) => Promise
 export async function rebuildFromLoginsBackup(actor: ActorClaims, payload: DirectoryPayload, hooks: RebuildHooks = {}): Promise<RebuildResult> {
   if (payload.format < 5 || !payload.directory) throw new BackupFileError("This logins backup is from an older YoSched: it doesn't list the companies and schedules. Make a new logins backup on the old server.");
   validateDirectoryMeta(payload);
-  const out: RebuildResult = { companies: 0, schedules: 0, skipped: [], skippedAddresses: 0, done: [], unfinished: [] };
+  const out: RebuildResult = { companies: 0, schedules: 0, skipped: [], skippedAddresses: 0, reserved: 0, erasedInFileKeptHere: 0, done: [], unfinished: [] };
   return withRunClient(PROVISION_TIMEOUT_MS * Math.max(1, payload.directory.schedules.length), async (client) => {
     const { toBuild, creatorName } = await insertMissing(client, actor, payload, out);
     for (const [i, s] of toBuild.entries()) {

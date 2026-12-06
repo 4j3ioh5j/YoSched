@@ -28,7 +28,7 @@ let mainSlug: string;
 async function file(): Promise<DirectoryPayload> {
   const d = asDb();
   const p = structuredClone(await buildDirectoryPayload(d, await dirMigrations(d), codec, meta));
-  expect(p.format).toBe(6); // card #719: 6 adds the deleted flags
+  expect(p.format).toBe(7); // card #719 2b: 7 adds the tombstones; card #719: 6 adds the deleted flags
   p.format = 4;
   delete p.directory;
   return p;
@@ -112,7 +112,7 @@ describe("card #612 S4: the logins backup carries the company administrators (fo
     const { r, safety } = await replace(p);
     expect(r.skippedCompanyAdmins).toBe(1);
     expect(await roles()).toEqual([`${B}/lca`, `${MAIN}/lcb`].sort());
-    expect(safety.format).toBe(6);
+    expect(safety.format).toBe(7);
     expect(safety.companyAdmins?.map((a) => `${a.companyId}/${a.loginId}`).sort()).toEqual([`${MAIN}/lca`, `${B}/lcb`].sort());
     const back = await replace(safety);
     expect(back.r.skippedCompanyAdmins).toBe(0);

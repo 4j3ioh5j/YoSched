@@ -181,6 +181,6 @@ describe("card #612 S4: who writes company_admins (source)", () => {
       }
     };
     walk("src");
-    expect(hits.sort()).toEqual(["src/lib/backup/directory.ts", "src/lib/directory/company-admin.ts", "src/lib/directory/logins.ts", "src/lib/directory/rebuild.ts"]); // card #686: a rebuild re-applies the file's company administrators
+    expect(hits.sort()).toEqual(["src/lib/backup/directory.ts", "src/lib/directory/company-admin.ts", "src/lib/directory/erase.ts", "src/lib/directory/logins.ts", "src/lib/directory/rebuild.ts"]); // card #686: a rebuild re-applies the file's company administrators; card #719 2b: erasing a company removes its administrators
   });
 });

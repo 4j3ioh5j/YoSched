@@ -21,10 +21,11 @@ const REQUIRED = ["id", "name", "totpEnabled", "failedAttempts", "mustChangePass
 export type ServerSecurity = { requireTotp: boolean; deviceTrustDays: number };
 
 export type DirectoryPayload = {
-  /** 6 (card #719): the directory part also carries the deleted flags. 5 (card #683): carries directory.
+  /** 7 (card #719 slice 2b): the directory part also carries the tombstones (directory.erased). 6 (card
+   *  #719): the directory part also carries the deleted flags. 5 (card #683): carries directory.
    *  4 (S4): also carries companyAdmins. 3 (S3a): carries serverSettings. 2: an older file, without
    *  them (a restore leaves them alone). */
-  format: 2 | 3 | 4 | 5 | 6;
+  format: 2 | 3 | 4 | 5 | 6 | 7;
   kind: "directory";
   appVersion: string;
   createdAt: string;
@@ -92,7 +93,7 @@ export async function buildDirectoryPayload(db: Db, migrations: string[], secret
   const companyAdmins = serverSettings ? await readCompanyAdmins(db) : null;
   const directory = companyAdmins ? await readDirectoryMeta(db) : null;
   const payload: DirectoryPayload = {
-    format: directory ? 6 : companyAdmins ? 4 : serverSettings ? 3 : 2, kind: "directory", ...meta, migrations, counts: { logins: rows.length, links: links.length }, tables: { logins: rows },
+    format: directory ? 7 : companyAdmins ? 4 : serverSettings ? 3 : 2, kind: "directory", ...meta, migrations, counts: { logins: rows.length, links: links.length }, tables: { logins: rows },
     schedules: schedules.map((sc) => sc.id), links,
     ...(serverSettings ? { serverSettings } : {}),
     ...(companyAdmins ? { companyAdmins } : {}),
@@ -112,7 +113,7 @@ export function validateDirectoryPayload(raw: unknown, applied: string[]): Direc
   if ((p as { kind?: unknown }).kind === "schedule-package") fail(SCHEDULE_PACKAGE_REFUSAL); // card #612 S5a
   if ((p as { kind?: unknown }).kind === "company-package") fail(COMPANY_PACKAGE_REFUSAL); // card #612 S5b
   if (p.kind !== "directory") fail("This is a schedule backup, not a logins backup. Restore it as a schedule backup.");
-  if ((p.format !== 2 && p.format !== 3 && p.format !== 4 && p.format !== 5 && p.format !== 6) || !Array.isArray(p.migrations) || !p.tables || !Array.isArray(p.tables.logins) || !p.counts) fail("The backup file's contents are not in the expected shape");
+  if ((p.format !== 2 && p.format !== 3 && p.format !== 4 && p.format !== 5 && p.format !== 6 && p.format !== 7) || !Array.isArray(p.migrations) || !p.tables || !Array.isArray(p.tables.logins) || !p.counts) fail("The backup file's contents are not in the expected shape");
   const known = new Set(applied);
   if (p.migrations.some((m) => !known.has(m))) fail("This backup was made by a newer YoSched. Update YoSched first, then restore it.");
   const logins = p.tables.logins;
@@ -165,8 +166,9 @@ function validateCompanyAdmins(p: DirectoryPayload, loginIds: Set<string>): void
 async function readCompanyAdmins(db: Db): Promise<CompanyAdminEntry[] | null> {
   const [{ t }] = await db.query<{ t: string | null }>(`SELECT to_regclass('yosched_dir."company_admins"')::text AS t`);
   if (!t) return null;
+  // Card #719 slice 2b: never an erased company's (an older build's restore may have put some back).
   return db.query<CompanyAdminEntry>(`SELECT ca."companyId", c."slug" AS "companySlug", ca."loginId" FROM yosched_dir."company_admins" ca
-    JOIN yosched_dir."companies" c ON c."id" = ca."companyId" JOIN yosched_dir."logins" l ON l."id" = ca."loginId" ORDER BY ca."companyId", ca."loginId"`);
+    JOIN yosched_dir."companies" c ON c."id" = ca."companyId" AND c."status" <> 'erased' JOIN yosched_dir."logins" l ON l."id" = ca."loginId" ORDER BY ca."companyId", ca."loginId"`);
 }
 
 /** Card #612 S4: a format-4 restore makes the company administrators exactly the file's, for the
@@ -176,7 +178,8 @@ async function readCompanyAdmins(db: Db): Promise<CompanyAdminEntry[] | null> {
 export async function restoreCompanyAdmins(db: Db, payload: DirectoryPayload): Promise<{ skipped: number }> {
   if (payload.format < 4 || !payload.companyAdmins) return { skipped: 0 };
   await db.exec(`DELETE FROM yosched_dir."company_admins"`);
-  const known = new Set((await db.query<{ id: string }>(`SELECT "id" FROM yosched_dir."companies"`)).map((r) => r.id));
+  // Card #719 slice 2b: an erased company has no administrators (a file naming some is skipped and counted).
+  const known = new Set((await db.query<{ id: string }>(`SELECT "id" FROM yosched_dir."companies" WHERE "status" <> 'erased'`)).map((r) => r.id));
   const keep = payload.companyAdmins.filter((a) => known.has(a.companyId));
   if (keep.length) {
     await db.exec(`INSERT INTO yosched_dir."company_admins" ("companyId", "loginId") SELECT x."companyId", x."loginId" FROM json_to_recordset($1::json) AS x("companyId" text, "loginId" text)`,
