@@ -46,7 +46,7 @@ export function EraseForm({ preview, typed, onTyped, busy, error, onErase, onCan
       <p>
         Its address {shownAddress(preview.address)} and its old addresses stay reserved: they never lead to another {what}, and no new {what} can use them.
       </p>
-      <p>Backups made before now are kept on the server; YoSched won&apos;t list them anymore. A backup file you saved can be restored into a new schedule.</p>
+      <p>Backups made before now stay on the server: you can still download them from the Erased list on this page. A backup file can be restored into a new schedule.</p>
       {preview.people.length > 0 && (
         <div className="space-y-2" data-erase-people="">
           <p>These people could open only {company ? "this company's schedules" : "this schedule"}. They keep their sign-in, but it will open nothing:</p>

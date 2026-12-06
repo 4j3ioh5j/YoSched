@@ -15,13 +15,19 @@ export type RebuildingSchedule = { id: string; companyId: string; companyName: s
  *  their company are not listed apart (the company's restore brings them back). deletedAt is ISO. */
 export type DeletedItem = { kind: "company" | "schedule"; id: string; companyId: string; companyName: string; name: string; slug: string; deletedAt: string; withCompany: boolean;
   /** A company: the names of the schedules deleted with it (its Restore brings them back). A schedule: []. */
-  schedules: string[] };
+  schedules: string[];
+  /** Card #727: a company: every schedule of it that is not erased (also one deleted earlier on its own),
+   *  whose saved backup files a server administrator can download. A schedule: [] (its own id is used). */
+  backupSchedules: { id: string; name: string }[] };
+/** Card #727: one row of the Erased list (server administrators): an erased schedule, whose saved backup
+ *  files stay on the server. erasedAt is ISO. */
+export type ErasedItem = { id: string; name: string; companyName: string; erasedAt: string };
 /** Card #719: deleted: the Deleted list (server administrators only; empty otherwise). firstScheduleId /
  *  firstCompanyId: the server's first schedule (schema public) and its company, which can't be deleted.
  *  companies, schedules and admins never include a deleted company or schedule. */
 export type ManageOverview = {
   companies: ManagedCompany[]; admins: CompanyAdminRow[]; schedules: ManagedSchedule[]; rebuilding: RebuildingSchedule[];
-  deleted: DeletedItem[]; firstScheduleId: string | null; firstCompanyId: string | null;
+  deleted: DeletedItem[]; erased: ErasedItem[]; firstScheduleId: string | null; firstCompanyId: string | null;
 };
 
 /** Card #719: the Deleted list, newest first. */
@@ -29,14 +35,26 @@ async function deletedItems(): Promise<DeletedItem[]> {
   const rows = await dirPrisma().$queryRawUnsafe<(Omit<DeletedItem, "deletedAt"> & { deletedAt: Date | string })[]>(
     `SELECT 'company' AS "kind", c."id", c."id" AS "companyId", c."name" AS "companyName", c."name", c."slug", c."deletedAt", false AS "withCompany",
             ARRAY(SELECT s."name" FROM yosched_dir."schedules" s WHERE s."companyId" = c."id" AND s."deletedWithCompany" AND s."status" = 'ready'
-                   ORDER BY s."name", s."id") AS "schedules"
+                   ORDER BY s."name", s."id") AS "schedules",
+            (SELECT COALESCE(json_agg(json_build_object('id', s."id", 'name', s."name") ORDER BY s."name", s."id"), '[]'::json)
+               FROM yosched_dir."schedules" s WHERE s."companyId" = c."id" AND s."status" = 'ready') AS "backupSchedules"
        FROM yosched_dir."companies" c WHERE c."deletedAt" IS NOT NULL AND c."status" = 'active'
      UNION ALL
-     SELECT 'schedule', s."id", s."companyId", c."name", s."name", s."slug", s."deletedAt", s."deletedWithCompany", ARRAY[]::text[]
+     SELECT 'schedule', s."id", s."companyId", c."name", s."name", s."slug", s."deletedAt", s."deletedWithCompany", ARRAY[]::text[], '[]'::json
        FROM yosched_dir."schedules" s JOIN yosched_dir."companies" c ON c."id" = s."companyId"
       WHERE s."deletedAt" IS NOT NULL AND c."deletedAt" IS NULL AND s."status" = 'ready'
      ORDER BY "deletedAt" DESC, "kind", "name", "id"`);
   return rows.map((r) => ({ ...r, deletedAt: r.deletedAt instanceof Date ? r.deletedAt.toISOString() : new Date(r.deletedAt).toISOString() }));
+}
+
+/** Card #727: the Erased list, newest first. */
+async function erasedItems(): Promise<ErasedItem[]> {
+  const rows = await dirPrisma().$queryRawUnsafe<(Omit<ErasedItem, "erasedAt"> & { erasedAt: Date | string | null })[]>(
+    `SELECT s."id", s."name", c."name" AS "companyName", s."erasedAt"
+       FROM yosched_dir."schedules" s JOIN yosched_dir."companies" c ON c."id" = s."companyId"
+      WHERE s."status" = 'erased'
+      ORDER BY s."erasedAt" DESC NULLS LAST, s."name", s."id"`);
+  return rows.map((r) => ({ ...r, erasedAt: r.erasedAt === null ? "" : (r.erasedAt instanceof Date ? r.erasedAt : new Date(r.erasedAt)).toISOString() }));
 }
 
 export async function manageOverview(loginId: string, opts: { serverAdmin?: boolean } = {}): Promise<ManageOverview> {
@@ -49,9 +67,10 @@ export async function manageOverview(loginId: string, opts: { serverAdmin?: bool
        FROM yosched_dir."schedules" s JOIN yosched_dir."companies" c ON c."id" = s."companyId"
       WHERE s."status" = 'rebuilding' ORDER BY c."name", s."name", s."id"`) : [];
   const deleted = opts.serverAdmin ? await deletedItems() : [];
+  const erased = opts.serverAdmin ? await erasedItems() : [];
   const first = (await dirPrisma().$queryRawUnsafe<{ id: string; companyId: string }[]>(
     `SELECT "id", "companyId" FROM yosched_dir."schedules" WHERE "schemaName" = 'public'`))[0];
-  const base = { rebuilding, deleted, firstScheduleId: first?.id ?? null, firstCompanyId: first?.companyId ?? null };
+  const base = { rebuilding, deleted, erased, firstScheduleId: first?.id ?? null, firstCompanyId: first?.companyId ?? null };
   if (!ids.length) return { companies, admins: [], schedules: [], ...base };
   const admins = await listCompanyAdmins(ids);
   const rows = await dirPrisma().$queryRawUnsafe<{ id: string; companyId: string; slug: string; name: string; schemaName: string }[]>(

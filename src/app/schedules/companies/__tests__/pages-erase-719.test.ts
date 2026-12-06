@@ -29,8 +29,8 @@ const src = (f: string) => readFileSync(path.join(ROOT, "src/app/schedules/compa
 const text = (html: string) => html.replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
 
 const deletedRows: DeletedItem[] = [
-  { kind: "company", id: "c5", companyId: "c5", companyName: "Old Clinic", name: "Old Clinic", slug: "old-clinic", deletedAt: "2026-12-05T22:40:31.000Z", withCompany: false, schedules: ["Days", "Nights"] },
-  { kind: "schedule", id: "s7", companyId: "c1", companyName: "Example Health", name: "Night Shift", slug: "nights", deletedAt: "2026-12-04T08:05:00.000Z", withCompany: false, schedules: [] },
+  { kind: "company", id: "c5", companyId: "c5", companyName: "Old Clinic", name: "Old Clinic", slug: "old-clinic", deletedAt: "2026-12-05T22:40:31.000Z", withCompany: false, schedules: ["Days", "Nights"], backupSchedules: [] },
+  { kind: "schedule", id: "s7", companyId: "c1", companyName: "Example Health", name: "Night Shift", slug: "nights", deletedAt: "2026-12-04T08:05:00.000Z", withCompany: false, schedules: [], backupSchedules: [] },
 ];
 function overviewWith(deleted: unknown[]) {
   return { companies: [{ id: "c1", slug: "example-health", name: "Example Health" }], admins: [], schedules: [], rebuilding: [], deleted, firstScheduleId: "s0", firstCompanyId: "c0" };
@@ -116,7 +116,7 @@ describe("card #719 2b: the erase panel says what happens", () => {
     expect(await panel(schedulePreview)).toContain("Erase Night Shift for good?");
     expect(t).toContain("Everything in it is erased: staff, shifts, requests, settings and history. This can't be undone, and it can't be restored afterward.");
     expect(t).toContain("Its address /example-health/nights and its old addresses stay reserved: they never lead to another schedule, and no new schedule can use them.");
-    expect(t).toContain("Backups made before now are kept on the server; YoSched won't list them anymore. A backup file you saved can be restored into a new schedule.");
+    expect(t).toContain("Backups made before now stay on the server: you can still download them from the Erased list on this page. A backup file can be restored into a new schedule."); // card #727
     expect(t).toContain("These people could open only this schedule. They keep their sign-in, but it will open nothing:");
     expect(html).toMatch(/Casey Doctor[\s\S]*user-3@example\.com[\s\S]*Jamie Nurse[\s\S]*user-4@example\.com/);
     expect(t).not.toContain("Its schedules are erased with it");

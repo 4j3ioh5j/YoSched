@@ -17,7 +17,7 @@ export default async function Companies() {
       <NavHeader />
       <main className="mx-auto mt-12 mb-20 max-w-3xl px-6" data-manage-page>
         <CompaniesView isServerAdmin={isServerAdmin} companies={rows} rebuilding={isServerAdmin ? o.rebuilding : []}
-          deleted={isServerAdmin ? o.deleted : []} />
+          deleted={isServerAdmin ? o.deleted : []} erased={isServerAdmin ? o.erased : []} />
       </main>
     </>
   );

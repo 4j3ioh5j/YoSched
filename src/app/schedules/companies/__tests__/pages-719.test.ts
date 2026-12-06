@@ -247,8 +247,8 @@ describe("card #719: a reopened import box starts fresh", () => {
 
 // Card #719 slice 2a: delete a schedule or a company, the Deleted list, Restore.
 const deletedRows = [
-  { kind: "company", id: "c5", companyId: "c5", companyName: "Old Clinic", name: "Old Clinic", slug: "old-clinic", deletedAt: "2026-12-05T22:40:31.000Z", withCompany: false, schedules: ["Days", "Nights"] },
-  { kind: "schedule", id: "s7", companyId: "c1", companyName: "Example Health", name: "Night Shift", slug: "nights", deletedAt: "2026-12-04T08:05:00.000Z", withCompany: false, schedules: [] },
+  { kind: "company", id: "c5", companyId: "c5", companyName: "Old Clinic", name: "Old Clinic", slug: "old-clinic", deletedAt: "2026-12-05T22:40:31.000Z", withCompany: false, schedules: ["Days", "Nights"], backupSchedules: [] },
+  { kind: "schedule", id: "s7", companyId: "c1", companyName: "Example Health", name: "Night Shift", slug: "nights", deletedAt: "2026-12-04T08:05:00.000Z", withCompany: false, schedules: [], backupSchedules: [] },
 ];
 const people = [
   { loginId: "l1", name: "Alex Admin", email: "user-1@example.com" },

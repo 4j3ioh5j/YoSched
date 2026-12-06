@@ -141,7 +141,7 @@ describe("card #719: deleting a schedule", () => {
     expect(sa.schedules.map((s) => s.id)).not.toContain(A);
     expect(sa.schedules.map((s) => s.id)).toEqual(expect.arrayContaining([B, C, MAIN]));
     expect(sa.deleted).toEqual([{ kind: "schedule", id: A, companyId: NORTH, companyName: "North", name: "Alpha", slug: "alpha",
-      deletedAt: (await row(A)).deletedAt.toISOString(), withCompany: false, schedules: [] }]);
+      deletedAt: (await row(A)).deletedAt.toISOString(), withCompany: false, schedules: [], backupSchedules: [] }]);
     expect(sa.firstScheduleId).toBe(MAIN);
     expect(sa.firstCompanyId).toBe(MAIN_CO);
     const co = await manageOverview("lco");
@@ -260,7 +260,8 @@ describe("card #719: deleting and restoring a company", () => {
     expect(sa.schedules.map((s) => s.id)).not.toContain(B);
     expect(sa.admins.map((a) => a.companyId)).not.toContain(NORTH);
     expect(sa.deleted).toEqual([{ kind: "company", id: NORTH, companyId: NORTH, companyName: "North", name: "North", slug: "north",
-      deletedAt: (await coRow(NORTH)).deletedAt.toISOString(), withCompany: false, schedules: ["Bravo"] }]); // Codex r1 WARNING: what comes back with it
+      deletedAt: (await coRow(NORTH)).deletedAt.toISOString(), withCompany: false, schedules: ["Bravo"],
+      backupSchedules: [{ id: A, name: "Alpha" }, { id: B, name: "Bravo" }] }]); // Codex r1 WARNING; card #727: every schedule's saved backups: what comes back with it
     expect((await manageOverview("lco")).companies).toEqual([]);
   }, 60_000);
 

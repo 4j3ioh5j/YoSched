@@ -5,27 +5,54 @@ import { useRouter } from "next/navigation";
 import { BASE_PATH } from "@/lib/base-path";
 import { Button } from "@/components/ui/button";
 import { ActionPanel, CheckField, Field, FileField, inputClass } from "@/components/ui/field";
-import type { DeletedItem, RebuildingSchedule } from "@/lib/directory/manage-overview";
+import type { DeletedItem, ErasedItem, RebuildingSchedule } from "@/lib/directory/manage-overview";
 import { createRequestGuard } from "@/lib/request-guard";
 import { eraseBody, eraseKey, eraseRoute, formatWhen, loadPreviewFor, rememberErased, takeErased, type EraseLoad } from "./deleting";
 import { ErasedLine, ErasePanel } from "./erase-panel";
 import { formOf, useDirRequest } from "./use-dir-request";
+import { SavedBackupsPanel, savedBackupsKey } from "./saved-backups";
 import { COMPANIES_PATH, ErrorLine, FormButtons, LinkList, NameAndAddress, Section, plural } from "./parts";
 
 // Card #719: the companies page. The list of companies (each opens its own page) and the actions
 // about companies in general: New company, and the server tools (import a company, rebuild from a
 // logins backup and its unfinished schedules), for server administrators only. Card #719 2a: the
 // Deleted list with Restore, for server administrators only. Card #719 2b: Erase for good on each
-// row of the Deleted list (one panel at a time).
+// row of the Deleted list (one panel at a time). Card #727: Saved backups on each deleted schedule (and
+// each schedule of a deleted company) and on the Erased list, to download the files the server kept.
 
 export type CompanyListRow = { id: string; slug: string; name: string; schedules: number; admins: number };
-type Open = "new-company" | "import-company" | "rebuild" | `erase:${string}` | null;
+type Open = "new-company" | "import-company" | "rebuild" | `erase:${string}` | `backups:${string}` | null;
 type Person = { email: string | null; name: string; reason: string };
 type Rebuilt = { companies: number; schedules: number; skipped: { kind: string; id: string; name: string; reason: string }[]; skippedAddresses: number;
+  /** Card #719 2b (shown since card #727); an older server's answer has neither. */
+  reserved?: number; erasedInFileKeptHere?: number;
   done: string[]; unfinished: string[]; error?: string };
 
-export function CompaniesView({ isServerAdmin, companies, rebuilding, deleted = [], zone = "UTC", initialOpen = null }:
-  { isServerAdmin: boolean; companies: CompanyListRow[]; rebuilding: RebuildingSchedule[]; deleted?: DeletedItem[];
+/** What a rebuild made, skipped and kept reserved. */
+export function RebuildResult({ rebuilt }: { rebuilt: Rebuilt }) {
+  return (
+    <>
+      <p>{rebuilt.companies} companies and {rebuilt.schedules} schedules made again; {rebuilt.done.length} schedules ready for their backups.</p>
+      {rebuilt.error && (
+        <p className="text-red-400">
+          {rebuilt.unfinished.length} schedules were not finished ({rebuilt.error}). They are listed below: finish or remove each one.
+        </p>
+      )}
+      {rebuilt.skipped.length > 0 && (
+        <>
+          <p>Not made again:</p>
+          <ul className="list-disc pl-5">{rebuilt.skipped.map((x) => <li key={`${x.kind}:${x.id}`}>{x.name} · {x.reason}</li>)}</ul>
+        </>
+      )}
+      {rebuilt.skippedAddresses > 0 && <p>{rebuilt.skippedAddresses} old addresses are used here by another company or schedule, so they stay with that one.</p>}
+      {(rebuilt.reserved ?? 0) > 0 && <p data-rebuilt-reserved="">Addresses kept reserved for {rebuilt.reserved} erased companies or schedules.</p>}
+      {(rebuilt.erasedInFileKeptHere ?? 0) > 0 && <p data-rebuilt-kept="">Erased in the file but still here, left as they are: {rebuilt.erasedInFileKeptHere}.</p>}
+    </>
+  );
+}
+
+export function CompaniesView({ isServerAdmin, companies, rebuilding, deleted = [], erased = [], zone = "UTC", initialOpen = null }:
+  { isServerAdmin: boolean; companies: CompanyListRow[]; rebuilding: RebuildingSchedule[]; deleted?: DeletedItem[]; erased?: ErasedItem[];
     /** The time zone the Deleted list's times are shown in. */
     zone?: string; initialOpen?: string | null }) {
   const req = useDirRequest();
@@ -147,11 +174,22 @@ export function CompaniesView({ isServerAdmin, companies, rebuilding, deleted = 
                       )}
                     </span>
                     <span className="flex flex-wrap gap-3">
+                      {d.kind === "schedule" && <Button onClick={() => toggle(savedBackupsKey(d.id))} data-backups-open={d.id}>Saved backups</Button>}
                       <Button disabled={req.busy} onClick={() => void restore(d)} data-restore={key}>Restore</Button>
                       <Button variant="danger" disabled={req.busy} onClick={() => toggle(eraseKey(d))} data-erase-open={key}>Erase for good</Button>
                     </span>
                   </div>
+                  {d.kind === "company" && d.backupSchedules.length > 0 && (
+                    <div className="mt-3 flex flex-wrap gap-3">
+                      {d.backupSchedules.map((s) => (
+                        <Button key={s.id} size="small" onClick={() => toggle(savedBackupsKey(s.id))} data-backups-open={s.id}>Saved backups of {s.name}</Button>
+                      ))}
+                    </div>
+                  )}
                   {rowError?.key === key && <ErrorLine error={rowError.error} />}
+                  {[...(d.kind === "schedule" ? [{ id: d.id, name: d.name }] : d.backupSchedules)].filter((s) => open === savedBackupsKey(s.id)).map((s) => (
+                    <SavedBackupsPanel key={s.id} scheduleId={s.id} name={s.name} zone={zone} onClose={() => show(null)} />
+                  ))}
                   {open === eraseKey(d) && (
                     <ErasePanel key={eraseKey(d)} target={d} name={d.name} load={preview} busy={req.busy} error={eraseError}
                       onErase={(name, confirmName) => void erase(d, name, confirmName)} onCancel={() => show(null)} />
@@ -159,6 +197,26 @@ export function CompaniesView({ isServerAdmin, companies, rebuilding, deleted = 
                 </li>
               );
             })}
+          </ul>
+        </Section>
+      )}
+
+      {isServerAdmin && erased.length > 0 && (
+        <Section title={`Erased (${erased.length})`} data-erased-list=""
+          help="Erased for good: nothing of them is left in YoSched. The backup files the server made for them before stay on the server, and you can download them here.">
+          <ul className="divide-y divide-slate-700 rounded-lg border border-slate-700">
+            {erased.map((e) => (
+              <li key={e.id} className="px-5 py-4" data-erased-row={e.id}>
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <span>
+                    <span className="block font-semibold text-slate-200">{e.name}</span>
+                    <span className="block text-sm text-slate-400">Schedule in {e.companyName}{e.erasedAt ? ` · erased ${formatWhen(e.erasedAt, zone)}` : ""}</span>
+                  </span>
+                  <Button onClick={() => toggle(savedBackupsKey(e.id))} data-backups-open={e.id}>Saved backups</Button>
+                </div>
+                {open === savedBackupsKey(e.id) && <SavedBackupsPanel scheduleId={e.id} name={e.name} zone={zone} onClose={() => show(null)} />}
+              </li>
+            ))}
           </ul>
         </Section>
       )}
@@ -237,19 +295,7 @@ export function CompaniesView({ isServerAdmin, companies, rebuilding, deleted = 
               </p>
               {rebuilt ? (
                 <div role="status" className="space-y-2 rounded-md border border-emerald-700 p-4 text-sm text-slate-200" data-rebuilt>
-                  <p>{rebuilt.companies} companies and {rebuilt.schedules} schedules made again; {rebuilt.done.length} schedules ready for their backups.</p>
-                  {rebuilt.error && (
-                    <p className="text-red-400">
-                      {rebuilt.unfinished.length} schedules were not finished ({rebuilt.error}). They are listed below: finish or remove each one.
-                    </p>
-                  )}
-                  {rebuilt.skipped.length > 0 && (
-                    <>
-                      <p>Not made again:</p>
-                      <ul className="list-disc pl-5">{rebuilt.skipped.map((x) => <li key={`${x.kind}:${x.id}`}>{x.name} · {x.reason}</li>)}</ul>
-                    </>
-                  )}
-                  {rebuilt.skippedAddresses > 0 && <p>{rebuilt.skippedAddresses} old addresses are used here by another company or schedule, so they stay with that one.</p>}
+                  <RebuildResult rebuilt={rebuilt} />
                   <Button variant="primary" onClick={() => window.location.reload()}>Done</Button>
                 </div>
               ) : (
