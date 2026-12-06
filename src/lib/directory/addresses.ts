@@ -47,3 +47,19 @@ export async function forwardTarget(company: string, schedule: string, rest: str
   const tail = rest.startsWith("/") ? rest : "/";
   return `/${now}${tail === "/" ? "" : tail}`;
 }
+
+/** Card #733: the company that holds or held this address (every address a company ever had stays
+ *  its own), or null. Only the Admin pages ask, and they show the company only to a login that
+ *  manages it. */
+export async function companyIdByAddress(slug: string): Promise<string | null> {
+  const rows = await dirPrisma().$queryRawUnsafe<{ id: string }[]>(
+    `SELECT "companyId" AS id FROM yosched_dir."company_addresses" WHERE "slug" = $1 LIMIT 1`, slug);
+  return rows[0]?.id ?? null;
+}
+
+/** Card #733: the schedule of this company that holds or held this address, or null. */
+export async function scheduleIdByAddress(companyId: string, slug: string): Promise<string | null> {
+  const rows = await dirPrisma().$queryRawUnsafe<{ id: string }[]>(
+    `SELECT "scheduleId" AS id FROM yosched_dir."schedule_addresses" WHERE "companyId" = $1 AND "slug" = $2 LIMIT 1`, companyId, slug);
+  return rows[0]?.id ?? null;
+}

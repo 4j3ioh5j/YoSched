@@ -15,7 +15,7 @@ vi.mock("next/navigation", () => ({
   redirect: (to: string) => { throw new Redirect(to); },
   notFound: () => { throw new Error("not found"); },
   useRouter: () => ({ refresh() {}, push() {} }),
-  usePathname: () => "/schedules/companies",
+  usePathname: () => "/admin",
 }));
 vi.mock("@/app/nav-header", () => ({ NavHeader: () => null }));
 const session = vi.hoisted(() => ({ value: { loginId: "l1", isServerAdmin: true } as Record<string, unknown> }));
@@ -24,8 +24,8 @@ vi.mock("@/lib/auth-guard", () => ({ getDirectorySession: async () => session.va
 vi.mock("@/lib/directory/manage-overview", () => ({ manageOverview: async () => overview.value }));
 vi.mock("@/lib/directory/logins", () => ({ schedulesForLogin: async () => [] }));
 
-const ROOT = path.resolve(__dirname, "../../../../..");
-const src = (f: string) => readFileSync(path.join(ROOT, "src/app/schedules/companies", f), "utf8");
+const ROOT = path.resolve(__dirname, "../../../..");
+const src = (f: string) => readFileSync(path.join(ROOT, "src/app/admin", f), "utf8");
 const text = (html: string) => html.replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
 
 const deletedRows: DeletedItem[] = [
@@ -70,7 +70,7 @@ beforeEach(() => {
 
 describe("card #719 2b: the Deleted list offers Erase for good", () => {
   it("each row has Erase for good (red outline) beside Restore, and the help says nothing is erased until then", async () => {
-    const mod = await import("@/app/schedules/companies/page");
+    const mod = await import("@/app/admin/page");
     const html = renderToStaticMarkup(await mod.default());
     for (const key of ["company:c5", "schedule:s7"]) {
       expect(html).toContain(`data-restore="${key}"`);
@@ -86,7 +86,7 @@ describe("card #719 2b: the Deleted list offers Erase for good", () => {
     expect(unboxed(html)).toEqual([]);
   });
   it("one panel at a time: opening a row's Erase shows its panel only, loading what will be erased", async () => {
-    const { CompaniesView } = await import("@/app/schedules/companies/companies-view");
+    const { CompaniesView } = await import("@/app/admin/companies-view");
     const html = renderToStaticMarkup(createElement(CompaniesView, { isServerAdmin: true, companies: [], rebuilding: [], deleted: [...deletedRows], initialOpen: "erase:schedule:s7" }));
     expect(html.match(/data-erase-panel=/g)?.length).toBe(1);
     expect(html).toMatch(/data-deleted="schedule:s7"[\s\S]*data-erase-panel="schedule:s7"/);
@@ -101,12 +101,12 @@ describe("card #719 2b: the Deleted list offers Erase for good", () => {
 
 describe("card #719 2b: the erase panel says what happens", () => {
   async function form(preview: unknown, typed: string, extra: Record<string, unknown> = {}) {
-    const { EraseForm } = await import("@/app/schedules/companies/erase-panel");
+    const { EraseForm } = await import("@/app/admin/erase-panel");
     return renderToStaticMarkup(createElement(EraseForm, { preview, typed, onTyped() {}, busy: false, error: null, onErase() {}, onCancel() {}, ...extra } as never));
   }
   /** The whole panel with the preview read (its title is the panel's). */
   async function panel(preview: { kind: string; id: string; name: string }) {
-    const { ErasePanel } = await import("@/app/schedules/companies/erase-panel");
+    const { ErasePanel } = await import("@/app/admin/erase-panel");
     return text(renderToStaticMarkup(createElement(ErasePanel, { target: { kind: preview.kind, id: preview.id }, name: "Row name", load: { ok: true, preview },
       busy: false, error: null, onErase() {}, onCancel() {} } as never)));
   }
@@ -166,7 +166,7 @@ describe("card #719 2b: the erase panel says what happens", () => {
     expect(html).toMatch(/role="alert"[^>]*>This schedule was already erased\./);
   });
   it("the panel: loading, then the preview's error with Cancel, then the form", async () => {
-    const { ErasePanel } = await import("@/app/schedules/companies/erase-panel");
+    const { ErasePanel } = await import("@/app/admin/erase-panel");
     const props = { target: { kind: "schedule", id: "s7" }, name: "Night Shift", busy: false, error: null, onErase() {}, onCancel() {} };
     const loading = renderToStaticMarkup(createElement(ErasePanel, { ...props, load: null } as never));
     expect(loading).toContain("data-erase-loading");
@@ -179,7 +179,7 @@ describe("card #719 2b: the erase panel says what happens", () => {
     expect(ready).toContain('data-erase-panel="schedule:s7"');
   });
   it("after an erase the page says '<name> was erased.'", async () => {
-    const { ErasedLine } = await import("@/app/schedules/companies/erase-panel");
+    const { ErasedLine } = await import("@/app/admin/erase-panel");
     expect(renderToStaticMarkup(createElement(ErasedLine, { name: "Night Shift" }))).toMatch(/role="status"[^>]*>Night Shift was erased\.</);
     expect(renderToStaticMarkup(createElement(ErasedLine, { name: null }))).toBe("");
   });
@@ -187,7 +187,7 @@ describe("card #719 2b: the erase panel says what happens", () => {
 
 describe("card #719 2b: the requests", () => {
   it("the preview is read from its own address (base path, encoded id) and must be for the row asked", async () => {
-    const { fetchErasePreview } = await import("@/app/schedules/companies/deleting");
+    const { fetchErasePreview } = await import("@/app/admin/deleting");
     const calls: [string, RequestInit | undefined][] = [];
     const ok = (body: unknown, status = 200) => async (u: string, i?: RequestInit) => { calls.push([u, i]); return new Response(JSON.stringify(body), { status }); };
     expect(await fetchErasePreview({ kind: "schedule", id: "s 7" }, ok({ ...schedulePreview, id: "s 7" }))).toEqual({ ok: true, preview: { ...schedulePreview, id: "s 7" } });
@@ -206,7 +206,7 @@ describe("card #719 2b: the requests", () => {
       .toEqual({ ok: false, error: "The server couldn't be reached. Try again." });
   });
   it("a late preview for another row is ignored; the open row's answer is shown", async () => {
-    const { loadPreviewFor } = await import("@/app/schedules/companies/deleting");
+    const { loadPreviewFor } = await import("@/app/admin/deleting");
     const guard = createRequestGuard();
     const pending: Record<string, (r: Response) => void> = {};
     const fetchFn = (u: string) => new Promise<Response>((res) => { pending[u.includes("company") ? "c5" : "s7"] = res; });
@@ -228,7 +228,7 @@ describe("card #719 2b: the requests", () => {
     expect(shown).toEqual(["s7"]);
   });
   it("Erase for good posts the row's own id and the typed name to its own route", async () => {
-    const { eraseRoute, eraseBody, eraseKey } = await import("@/app/schedules/companies/deleting");
+    const { eraseRoute, eraseBody, eraseKey } = await import("@/app/admin/deleting");
     expect(eraseRoute({ kind: "schedule", id: "s7" })).toBe("/api/dir/schedules/erase");
     expect(eraseRoute({ kind: "company", id: "c5" })).toBe("/api/dir/companies/erase");
     expect(eraseBody({ kind: "schedule", id: "s7" }, "Night Shift")).toEqual({ scheduleId: "s7", confirmName: "Night Shift" });
@@ -236,7 +236,7 @@ describe("card #719 2b: the requests", () => {
     expect(eraseKey({ kind: "company", id: "c5" })).toBe("erase:company:c5");
   });
   it("the '<name> was erased.' line survives the reload once, then is gone", async () => {
-    const { rememberErased, takeErased } = await import("@/app/schedules/companies/deleting");
+    const { rememberErased, takeErased } = await import("@/app/admin/deleting");
     const m = new Map<string, string>();
     const store = { setItem: (k: string, v: string) => void m.set(k, v), getItem: (k: string) => m.get(k) ?? null, removeItem: (k: string) => void m.delete(k) };
     rememberErased(() => store, "Night Shift");

@@ -8,7 +8,7 @@ export function firstRunLoginsText(counts: Record<string, number> | undefined): 
   if (n(c.renamed)) parts.push(`${c.renamed} company or schedule names and addresses brought back`);
   if (n(c.keptAddresses)) parts.push(`${c.keptAddresses} kept ${c.keptAddresses === 1 ? "its" : "their"} current address (another one uses the saved one here)`);
   if (n(c.skippedAddresses)) parts.push(`${c.skippedAddresses} old addresses used here by another company or schedule skipped`);
-  if (n(c.skippedEntities)) parts.push(`${c.skippedEntities} companies or schedules this server doesn't have skipped (after setup, a server administrator can rebuild them under Server tools on the Companies page)`);
+  if (n(c.skippedEntities)) parts.push(`${c.skippedEntities} companies or schedules this server doesn't have skipped (after setup, a server administrator can rebuild them on the Server maintenance page under Admin)`);
   // Card #719 slice 2b: the tombstones (erased companies and schedules) whose addresses stay reserved.
   if (n(c.reserved)) parts.push(`${c.reserved === 1 ? "1 erased company's or schedule's addresses stay" : `${c.reserved} erased companies' or schedules' addresses stay`} reserved`);
   if (n(c.erasedEntities)) parts.push(`${c.erasedEntities} ${c.erasedEntities === 1 ? "company or schedule was" : "companies or schedules were"} erased on this server and left as ${c.erasedEntities === 1 ? "it is" : "they are"}`);

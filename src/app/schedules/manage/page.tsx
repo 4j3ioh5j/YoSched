@@ -6,5 +6,5 @@ import { getDirectorySession } from "@/lib/auth-guard";
 export default async function Manage() {
   const r = await getDirectorySession();
   if (r.error) redirect(r.mustChangePassword || r.mustSetUpTotp ? "/account" : "/login?relogin=1");
-  redirect("/schedules/companies");
+  redirect("/admin");
 }

@@ -116,13 +116,13 @@ describe("card #683: the manage page offers both renames", () => {
   it("a company rename for server administrators and a schedule rename per schedule, both PATCH, with the forwarding note", async () => {
     const { readFileSync } = await import("node:fs");
     // Card #719: the renames moved to the company's page and the schedule's page.
-    const company = readFileSync("src/app/schedules/companies/[companyId]/company-view.tsx", "utf8");
-    const schedule = readFileSync("src/app/schedules/companies/[companyId]/[scheduleId]/schedule-view.tsx", "utf8");
-    const req = readFileSync("src/app/schedules/companies/use-dir-request.ts", "utf8");
+    const company = readFileSync("src/app/admin/[company]/company-view.tsx", "utf8");
+    const schedule = readFileSync("src/app/admin/[company]/[schedule]/schedule-view.tsx", "utf8");
+    const req = readFileSync("src/app/admin/use-dir-request.ts", "utf8");
     expect(company).toMatch(/\{isServerAdmin && <Button onClick=\{\(\) => toggle\("rename-company"\)\} data-rename-company-open>/);
     expect(company).toMatch(/\{isServerAdmin && open === "rename-company"/);
-    expect(company).toMatch(/req\.post\("\/api\/dir\/companies", \{ companyId: company\.id, name: [^}]*slug: [^}]*\}, true, "PATCH"\)/);
-    expect(schedule).toMatch(/req\.post\("\/api\/dir\/schedules", \{ scheduleId: s\.id, name: [^}]*slug: [^}]*\}, true, "PATCH"\)/);
+    expect(company).toMatch(/req\.post\("\/api\/dir\/companies", \{ companyId: company\.id, name: [^}]*slug: [^}]*\}, false, "PATCH"\)/); // card #733: then to the new address
+    expect(schedule).toMatch(/req\.post\("\/api\/dir\/schedules", \{ scheduleId: s\.id, name: [^}]*slug: [^}]*\}, false, "PATCH"\)/); // card #733: then to the new address
     expect(req).toContain("{ method, headers");
     expect(company + schedule).toMatch(/Old links and bookmarks keep working[\s\S]*Old links and bookmarks keep working/);
   });

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { getDirectorySession } from "@/lib/auth-guard";
 import { schedulesForLogin } from "@/lib/directory/logins";
 import { isAnyCompanyAdmin } from "@/lib/directory/company-admin";
+import { showsAdminLink } from "@/lib/directory/admin-link";
 import { goDestination, LAST_SCHEDULE_COOKIE, safeGoTarget } from "@/lib/address";
 import { NavHeader } from "../nav-header";
 import { currentAddress } from "@/lib/directory/addresses";
@@ -16,12 +17,14 @@ export default async function Go({ searchParams }: { searchParams: Promise<{ to?
   const r = await getDirectorySession();
   if (r.error) redirect(r.mustChangePassword || r.mustSetUpTotp ? "/account" : "/login?relogin=1");
   const sp = await searchParams;
+  // Card #733: the menu's Admin link on the two notice pages below.
+  const admin = sp.erased !== undefined || sp.deleted !== undefined ? await showsAdminLink(r.loginId, r.isServerAdmin) : false;
   // Card #719 2b: the page asked for belongs to a schedule that was erased for good. Its address stays
   // reserved, so it never leads anywhere else.
   if (sp.erased !== undefined) {
     return (
       <>
-        <NavHeader />
+        <NavHeader admin={admin} />
         <main className="max-w-xl mx-auto mt-16 px-6 text-slate-300 space-y-3" data-schedule-erased>
           <h1 className="text-xl font-semibold text-slate-100">This schedule was erased</h1>
           <p>Its data was erased for good and can&apos;t be restored. Its address stays reserved, so it never leads to another schedule.</p>
@@ -35,7 +38,7 @@ export default async function Go({ searchParams }: { searchParams: Promise<{ to?
   if (sp.deleted !== undefined) {
     return (
       <>
-        <NavHeader />
+        <NavHeader admin={admin} />
         <main className="max-w-xl mx-auto mt-16 px-6 text-slate-300 space-y-3" data-schedule-deleted>
           <h1 className="text-xl font-semibold text-slate-100">This schedule was deleted</h1>
           <p>The schedule at this address was deleted. A server administrator can restore it.</p>
@@ -52,10 +55,11 @@ export default async function Go({ searchParams }: { searchParams: Promise<{ to?
   const d = goDestination(to, last, await schedulesForLogin(r.loginId));
   if (d.kind !== "none") redirect(d.path);
   // Card #612 S4: an administrator (server or company) with no schedule of their own manages access.
-  if (r.isServerAdmin || (await isAnyCompanyAdmin(r.loginId))) redirect("/schedules/companies");
+  if (r.isServerAdmin || (await isAnyCompanyAdmin(r.loginId))) redirect("/admin");
   return (
     <>
-      <NavHeader />
+      {/* Reached only by a login that administers nothing: no Admin link. */}
+      <NavHeader admin={false} />
       <main className="max-w-xl mx-auto mt-16 px-6 text-slate-300 space-y-3" data-no-schedule>
         <h1 className="text-xl font-semibold text-slate-100">No schedule yet</h1>
         <p>Your login can&apos;t open any schedule on this server yet. Ask the person who manages your schedule to add you.</p>

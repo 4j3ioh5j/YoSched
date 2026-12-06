@@ -28,7 +28,7 @@ export const RESERVED_SEGMENTS: ReadonlySet<string> = new Set([
   // directory pages and files
   "login", "privacy", "robots.txt", "sitemap.xml", "account", "schedules", "go", "setup", "favicon.ico",
   // the app's other top-level folders (pages and APIs that run under a schedule)
-  "api", "ask", "equity", "manual", "my-requests", "requests", "settings", "staff", "users",
+  "admin", "api", "ask", "equity", "manual", "my-requests", "requests", "settings", "staff", "users",
   // public/
   "file.svg", "fonts", "globe.svg", "next.svg", "vercel.svg", "window.svg",
   // Next.js
@@ -43,9 +43,17 @@ const under = (p: string, prefix: string) => p === prefix || p.startsWith(prefix
 /** Card #719: the companies page, a company's page and a schedule's page (by ids), and nothing deeper. */
 const COMPANY_PAGES_RE = /^\/schedules\/companies(\/[A-Za-z0-9_-]+){0,2}$/;
 
+/** Card #733: the Admin area by web address: /admin, /admin/server, /admin/<company> and
+ *  /admin/<company>/<schedule>, and nothing deeper. */
+const ADMIN_PAGES_RE = /^\/admin(\/[a-z0-9][a-z0-9-]{0,62}){0,2}$/;
+
+/** Card #733: company addresses that /admin/<company> can't show, beyond RESERVED_SEGMENTS:
+ *  /admin/server is the server maintenance page. */
+export const COMPANY_ONLY_RESERVED: ReadonlySet<string> = new Set(["server"]);
+
 /** True for an address that runs with no schedule. */
 export function isDirectoryPath(p: string): boolean {
-  return DIRECTORY_PAGES.has(p) || COMPANY_PAGES_RE.test(p) || DIRECTORY_API_PREFIXES.some((x) => under(p, x));
+  return DIRECTORY_PAGES.has(p) || COMPANY_PAGES_RE.test(p) || ADMIN_PAGES_RE.test(p) || DIRECTORY_API_PREFIXES.some((x) => under(p, x));
 }
 
 export type Address =

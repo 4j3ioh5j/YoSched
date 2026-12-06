@@ -1,7 +1,7 @@
 import type { Client } from "pg";
 import { dirPrisma } from "./client";
 import { dirWrite, type ActorClaims, type DirTx } from "./dir-write";
-import { RESERVED_SEGMENTS, SLUG_RE } from "@/lib/address";
+import { COMPANY_ONLY_RESERVED, RESERVED_SEGMENTS, SLUG_RE } from "@/lib/address";
 import { isUniqueViolation } from "./db-errors";
 
 // Card #612 S4: companies and company administrators. A company administrator makes and copies
@@ -90,7 +90,7 @@ export function checkCompanyInput(body: { name?: unknown; slug?: unknown }): { n
   const slug = typeof body.slug === "string" ? body.slug.trim().toLowerCase() : "";
   if (!name || name.length > 100) return { error: "Give the company a name (at most 100 characters)." };
   if (!SLUG_RE.test(slug)) return { error: "The address may use lowercase letters, digits and dashes, and starts with a letter or digit." };
-  if (RESERVED_SEGMENTS.has(slug)) return { error: "That address is reserved. Choose another." };
+  if (RESERVED_SEGMENTS.has(slug) || COMPANY_ONLY_RESERVED.has(slug)) return { error: "That address is reserved. Choose another." };
   return { name, slug };
 }
 

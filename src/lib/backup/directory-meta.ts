@@ -42,7 +42,7 @@ export type ErasedMeta = {
 };
 /** The first schedule's fixed id: the only one whose tables are in schema public. */
 export const FIRST_SCHEDULE_ID = "smain0000000000000000000";
-import { SLUG_RE } from "@/lib/address";
+import { COMPANY_ONLY_RESERVED, RESERVED_SEGMENTS, SLUG_RE } from "@/lib/address";
 
 const fail = (m: string): never => { throw new BackupFileError(m); };
 
@@ -97,6 +97,12 @@ function exactKeys(x: unknown, keys: Record<string, "string" | "boolean" | "time
 }
 const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$/;
 
+/** Card #733: a company address this YoSched keeps for its own pages (/admin, /admin/server). A file
+ *  from an older YoSched that holds one (live or old) is refused before anything is written, so no
+ *  company is ever hidden behind those pages. */
+const reservedCompanyAddress = (slug: string) => RESERVED_SEGMENTS.has(slug) || COMPANY_ONLY_RESERVED.has(slug);
+const RESERVED_IN_FILE = "The backup has a company whose web address is now reserved by YoSched (admin or server). Rename that company on the old server, make a new logins backup and use that one. Nothing was changed.";
+
 /** Format 5 must carry the names and addresses, whole and consistent; earlier formats must not. Card #719:
  *  format 6 also carries the deleted flags (and 5 must not); a schedule deleted with its company needs its
  *  company deleted and itself deleted. */
@@ -121,6 +127,7 @@ export function validateDirectoryMeta(p: DirectoryPayload): void {
     if (c.deletedAt) deletedCompanies.add(c.id as string);
     if (companies.has(c.id as string) || companySlugs.has(c.slug as string)) fail("The backup repeats a company");
     if (!SLUG_RE.test(c.slug as string) || !(c.name as string).trim()) fail("The backup's companies are damaged");
+    if (reservedCompanyAddress(c.slug as string)) fail(RESERVED_IN_FILE);
     companies.set(c.id as string, c.slug as string); companySlugs.add(c.slug as string);
   }
   const schedules = new Map<string, { companyId: string; slug: string }>();
@@ -149,6 +156,7 @@ export function validateDirectoryMeta(p: DirectoryPayload): void {
     if (coKeys.has(a.slug as string)) fail("The backup repeats an address");
     if (!companies.has(a.companyId as string)) fail("The backup has an address of a company it doesn't have");
     if (!SLUG_RE.test(a.slug as string)) fail("The backup's addresses are damaged");
+    if (reservedCompanyAddress(a.slug as string)) fail(RESERVED_IN_FILE);
     coKeys.add(a.slug as string);
     if (a.live) {
       if (liveCompany.has(a.companyId as string)) fail("The backup gives a company two addresses");

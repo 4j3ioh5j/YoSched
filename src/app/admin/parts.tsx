@@ -9,7 +9,15 @@ import { nameMatches, type StrandedPerson } from "./deleting";
 
 // Card #719: pieces the companies, company and schedule pages share.
 
-export const COMPANIES_PATH = "/schedules/companies";
+/** Card #733: the Admin area, by web address: /admin, /admin/<company>, /admin/<company>/<schedule>. */
+export const ADMIN_PATH = "/admin";
+export const adminHref = (company?: string, schedule?: string) =>
+  [ADMIN_PATH, company, schedule].filter((x) => x !== undefined).map((x, i) => (i ? encodeURIComponent(x as string) : x)).join("/");
+/** Card #733: after a rename the page's own address changed: go to the new one (a stale tab still
+ *  forwards there). */
+export function goToAdmin(company: string, schedule?: string) {
+  window.location.replace(`${BASE_PATH}${adminHref(company, schedule)}`);
+}
 
 export function Crumbs({ items }: { items: { label: string; href?: string }[] }) {
   return (

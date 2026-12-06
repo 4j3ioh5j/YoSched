@@ -118,25 +118,26 @@ describe("card #686: POST /api/dir/rebuild/[id]/resume and DELETE /api/dir/rebui
 describe("card #686: the manage page offers the rebuild to server administrators", () => {
   it("a rebuild form (file, passphrase, key file) and, per unfinished schedule, Resume and a confirmed Discard", async () => {
     const { readFileSync } = await import("node:fs");
-    // Card #719: the rebuild moved to the companies page's server tools.
-    const ui = readFileSync("src/app/schedules/companies/companies-view.tsx", "utf8");
-    expect(ui).toMatch(/\{isServerAdmin && \(\s*<Section title="Server tools"/);
+    // Card #719: the rebuild moved to the companies page's server tools. Card #733: on /admin/server.
+    const ui = readFileSync("src/app/admin/companies-view.tsx", "utf8");
+    expect(ui).toMatch(/\{view === "server" && isServerAdmin && \(\s*<Section title="Server tools"/);
     expect(ui).toMatch(/upload\("\/api\/dir\/rebuild", f\)/);
     expect(ui).toMatch(/name="keyfile"/);
     expect(ui).toMatch(/rebuilding\.map/);
     expect(ui).toMatch(/post\(`\/api\/dir\/rebuild\/\$\{[^}]+\}\/resume`, \{\}\)/);
     expect(ui).toMatch(/window\.confirm\([^)]*\)[^;]*post\(`\/api\/dir\/rebuild\/\$\{[^}]+\}`, \{\}, true, "DELETE"\)/);
-    const load = readFileSync("src/app/schedules/companies/load.ts", "utf8");
+    const load = readFileSync("src/app/admin/load.ts", "utf8");
     expect(load).toMatch(/manageOverview\(r\.loginId, \{ serverAdmin: r\.isServerAdmin \}\)/);
-    const page = readFileSync("src/app/schedules/companies/page.tsx", "utf8");
-    expect(page).toMatch(/rebuilding=\{isServerAdmin \? o\.rebuilding : \[\]\}/);
+    const page = readFileSync("src/app/admin/server/page.tsx", "utf8");
+    expect(page).toMatch(/if \(!isServerAdmin\) notFound\(\);/);
+    expect(page).toMatch(/rebuilding=\{o\.rebuilding\}/);
   });
 });
 
 describe("card #694: unfinished schedules show right after a rebuild", () => {
   it("the page re-reads its data after a rebuild answer (router.refresh), so the list below has the new unfinished rows", async () => {
     const { readFileSync } = await import("node:fs");
-    const ui = readFileSync("src/app/schedules/companies/companies-view.tsx", "utf8");
+    const ui = readFileSync("src/app/admin/companies-view.tsx", "utf8");
     expect(ui).toMatch(/import \{ useRouter \} from "next\/navigation";/);
     expect(ui).toMatch(/const r = await req\.upload\("\/api\/dir\/rebuild", f\);\s*if \(r\) \{ setRebuilt\(r as unknown as Rebuilt\); router\.refresh\(\); \}/);
   });

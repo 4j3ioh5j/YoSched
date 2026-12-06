@@ -12,7 +12,7 @@ vi.mock("next/navigation", () => ({
   redirect: (to: string) => { throw new Error(`redirect ${to}`); },
   notFound: () => { throw new Error("not found"); },
   useRouter: () => ({ refresh() {}, push() {} }),
-  usePathname: () => "/schedules/companies",
+  usePathname: () => "/admin",
 }));
 vi.mock("@/app/nav-header", () => ({ NavHeader: () => null }));
 const session = vi.hoisted(() => ({ value: { loginId: "l1", isServerAdmin: true } as Record<string, unknown> }));
@@ -47,32 +47,39 @@ beforeEach(() => {
 
 describe("card #727: Backups buttons on the Deleted and Erased lists", () => {
   it("a deleted schedule, each schedule of a deleted company, and each erased schedule get a Backups button", async () => {
-    const mod = await import("@/app/schedules/companies/page");
+    const mod = await import("@/app/admin/page");
     const html = renderToStaticMarkup(await mod.default());
-    for (const id of ["s7", "s51", "s52", "s9"]) expect(html, id).toMatch(new RegExp(`<button\\b[^>]*data-backups-open="${id}"`));
+    for (const id of ["s7", "s51", "s52"]) expect(html, id).toMatch(new RegExp(`<button\\b[^>]*data-backups-open="${id}"`));
     expect(html).toMatch(/data-deleted="schedule:s7"[\s\S]*data-backups-open="s7"/);
     expect(html).toMatch(/data-deleted="company:c5"[\s\S]*data-backups-open="s51"[\s\S]*data-backups-open="s52"/);
-    expect(html).toMatch(/data-erased-list=""[\s\S]*data-erased-row="s9"[\s\S]*data-backups-open="s9"/);
-    const t = text(html);
+    expect(text(html)).toContain("Saved backups of Days");
+    expect(unboxed(html)).toEqual([]);
+    // Card #733: the Erased list is on Server maintenance (/admin/server).
+    expect(html).not.toContain("data-erased-list");
+    const server = renderToStaticMarkup(await (await import("@/app/admin/server/page")).default());
+    expect(server).toMatch(new RegExp(`<button\\b[^>]*data-backups-open="s9"`));
+    expect(server).toMatch(/data-erased-list=""[\s\S]*data-erased-row="s9"[\s\S]*data-backups-open="s9"/);
+    expect(server).not.toContain("data-deleted-list");
+    const t = text(server);
     expect(t).toContain("Erased (1)");
     expect(t).toContain("Old Rota");
     expect(t).toMatch(/Schedule in Example Health · erased \w{3} 2026-12-05 10:00/);
-    expect(t).toContain("Saved backups of Days");
-    expect(unboxed(html)).toEqual([]);
+    expect(unboxed(server)).toEqual([]);
   });
   it("no erased schedules: no Erased list; a company administrator sees neither list", async () => {
     overview.value = { ...(overview.value as object), erased: [] };
-    const mod = await import("@/app/schedules/companies/page");
-    expect(renderToStaticMarkup(await mod.default())).not.toContain("data-erased-list");
+    const server = await import("@/app/admin/server/page");
+    expect(renderToStaticMarkup(await server.default())).not.toContain("data-erased-list");
     session.value = { loginId: "l2", isServerAdmin: false };
     overview.value = { ...(overview.value as object), companies: [{ id: "c1", slug: "a", name: "A" }, { id: "c2", slug: "b", name: "B" }], erased: [...erasedRows] };
-    const html = renderToStaticMarkup(await mod.default());
+    const html = renderToStaticMarkup(await (await import("@/app/admin/page")).default());
     expect(html).not.toContain("data-erased-list");
     expect(html).not.toContain("data-backups-open");
+    await expect(server.default()).rejects.toThrow("not found"); // for a company administrator
   });
   it("opening one shows its panel only, reading the list", async () => {
-    const { CompaniesView } = await import("@/app/schedules/companies/companies-view");
-    const html = renderToStaticMarkup(createElement(CompaniesView, { isServerAdmin: true, companies: [], rebuilding: [], deleted: [...deletedRows], erased: [...erasedRows], initialOpen: "backups:s9" }));
+    const { CompaniesView } = await import("@/app/admin/companies-view");
+    const html = renderToStaticMarkup(createElement(CompaniesView, { view: "server", isServerAdmin: true, companies: [], rebuilding: [], deleted: [...deletedRows], erased: [...erasedRows], initialOpen: "backups:s9" }));
     expect(html.match(/data-backups-panel=/g)?.length).toBe(1);
     expect(html).toMatch(/data-erased-row="s9"[\s\S]*data-backups-panel="s9"/);
     expect(text(html)).toContain("Reading the saved backups…");
@@ -81,7 +88,7 @@ describe("card #727: Backups buttons on the Deleted and Erased lists", () => {
 
 describe("card #727: the backups panel", () => {
   async function list(load: unknown) {
-    const { SavedBackupsList } = await import("@/app/schedules/companies/saved-backups");
+    const { SavedBackupsList } = await import("@/app/admin/saved-backups");
     return renderToStaticMarkup(createElement(SavedBackupsList, { scheduleId: "s 9", name: "Old Rota", load, zone: "UTC", onClose() {} } as never));
   }
   it("lists each file (time and size) with a Download button to its own address", async () => {
@@ -105,7 +112,7 @@ describe("card #727: the backups panel", () => {
     expect(text(await list(null))).toContain("Reading the saved backups…");
   });
   it("reads its own address and accepts only a well-formed answer", async () => {
-    const { fetchSavedBackups } = await import("@/app/schedules/companies/saved-backups");
+    const { fetchSavedBackups } = await import("@/app/admin/saved-backups");
     const calls: string[] = [];
     const ok = (body: unknown, status = 200) => async (u: string) => { calls.push(u); return new Response(JSON.stringify(body), { status }); };
     expect(await fetchSavedBackups("s 9", ok({ files }))).toEqual({ ok: true, files });
@@ -120,14 +127,14 @@ describe("card #727: the backups panel", () => {
 
 describe("card #727: the erase panel and the rebuild result", () => {
   it("the erase panel says the backups stay and where to download them", async () => {
-    const { EraseForm } = await import("@/app/schedules/companies/erase-panel");
+    const { EraseForm } = await import("@/app/admin/erase-panel");
     const preview = { kind: "schedule", id: "s7", name: "Night Shift", address: "example-health/nights", people: [], schedules: [], companyAdmins: [] };
     const t = text(renderToStaticMarkup(createElement(EraseForm, { preview, typed: "", onTyped() {}, busy: false, error: null, onErase() {}, onCancel() {} } as never)));
     expect(t).toContain("Backups made before now stay on the server: you can still download them from the Erased list on this page.");
     expect(t).not.toContain("won't list them anymore");
   });
   it("the rebuild result shows both counts when above 0, and neither at 0", async () => {
-    const { RebuildResult } = await import("@/app/schedules/companies/companies-view");
+    const { RebuildResult } = await import("@/app/admin/companies-view");
     const base = { companies: 1, schedules: 2, skipped: [], skippedAddresses: 0, done: ["a", "b"], unfinished: [] };
     const some = text(renderToStaticMarkup(createElement(RebuildResult, { rebuilt: { ...base, reserved: 3, erasedInFileKeptHere: 1 } })));
     expect(some).toContain("Addresses kept reserved for 3 erased companies or schedules.");

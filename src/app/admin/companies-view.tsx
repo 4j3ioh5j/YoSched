@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { BASE_PATH } from "@/lib/base-path";
-import { Button } from "@/components/ui/button";
+import { Button, buttonClass } from "@/components/ui/button";
 import { ActionPanel, CheckField, Field, FileField, inputClass } from "@/components/ui/field";
 import type { DeletedItem, ErasedItem, RebuildingSchedule } from "@/lib/directory/manage-overview";
 import { createRequestGuard } from "@/lib/request-guard";
@@ -11,7 +11,7 @@ import { eraseBody, eraseKey, eraseRoute, formatWhen, loadPreviewFor, rememberEr
 import { ErasedLine, ErasePanel } from "./erase-panel";
 import { formOf, useDirRequest } from "./use-dir-request";
 import { SavedBackupsPanel, savedBackupsKey } from "./saved-backups";
-import { COMPANIES_PATH, ErrorLine, FormButtons, LinkList, NameAndAddress, Section, plural } from "./parts";
+import { ADMIN_PATH, adminHref, Crumbs, ErrorLine, FormButtons, LinkList, NameAndAddress, Section, plural } from "./parts";
 
 // Card #719: the companies page. The list of companies (each opens its own page) and the actions
 // about companies in general: New company, and the server tools (import a company, rebuild from a
@@ -19,6 +19,9 @@ import { COMPANIES_PATH, ErrorLine, FormButtons, LinkList, NameAndAddress, Secti
 // Deleted list with Restore, for server administrators only. Card #719 2b: Erase for good on each
 // row of the Deleted list (one panel at a time). Card #727: Saved backups on each deleted schedule (and
 // each schedule of a deleted company) and on the Erased list, to download the files the server kept.
+// Card #733: two pages share it. /admin (view "admin"): the companies, New company, the Deleted list
+// and a Server maintenance button. /admin/server (view "server", server administrators only): the
+// server tools and the Erased list.
 
 export type CompanyListRow = { id: string; slug: string; name: string; schedules: number; admins: number };
 type Open = "new-company" | "import-company" | "rebuild" | `erase:${string}` | `backups:${string}` | null;
@@ -51,8 +54,8 @@ export function RebuildResult({ rebuilt }: { rebuilt: Rebuilt }) {
   );
 }
 
-export function CompaniesView({ isServerAdmin, companies, rebuilding, deleted = [], erased = [], zone = "UTC", initialOpen = null }:
-  { isServerAdmin: boolean; companies: CompanyListRow[]; rebuilding: RebuildingSchedule[]; deleted?: DeletedItem[]; erased?: ErasedItem[];
+export function CompaniesView({ view = "admin", isServerAdmin, companies, rebuilding, deleted = [], erased = [], zone = "UTC", initialOpen = null }:
+  { view?: "admin" | "server"; isServerAdmin: boolean; companies: CompanyListRow[]; rebuilding: RebuildingSchedule[]; deleted?: DeletedItem[]; erased?: ErasedItem[];
     /** The time zone the Deleted list's times are shown in. */
     zone?: string; initialOpen?: string | null }) {
   const req = useDirRequest();
@@ -129,18 +132,31 @@ export function CompaniesView({ isServerAdmin, companies, rebuilding, deleted = 
   }
 
   return (
-    <div data-companies>
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-semibold text-slate-100">Companies</h1>
-          <p className="mt-1 text-sm text-slate-400">Click a company to see its schedules.</p>
+    <div data-companies data-admin-view={view}>
+      {view === "server" ? (
+        <>
+          <Crumbs items={[{ label: "Admin", href: ADMIN_PATH }, { label: "Server maintenance" }]} />
+          <h1 className="text-2xl font-semibold text-slate-100">Server maintenance</h1>
+          <p className="mt-1 text-sm text-slate-400">Tools for the whole server, for server administrators.</p>
+        </>
+      ) : (
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <h1 className="text-2xl font-semibold text-slate-100">Companies</h1>
+            <p className="mt-1 text-sm text-slate-400">Click a company to see its schedules.</p>
+          </div>
+          {isServerAdmin && (
+            <div className="flex flex-wrap gap-3">
+              <a href={`${BASE_PATH}${ADMIN_PATH}/server`} className={buttonClass("secondary")} data-server-maintenance-link="">Server maintenance</a>
+              <Button variant="primary" onClick={() => toggle("new-company")} data-new-company-open>+ New company</Button>
+            </div>
+          )}
         </div>
-        {isServerAdmin && <Button variant="primary" onClick={() => toggle("new-company")} data-new-company-open>+ New company</Button>}
-      </div>
+      )}
       <ErrorLine error={req.error} />
       <ErasedLine name={erasedName} />
 
-      {isServerAdmin && open === "new-company" && (
+      {view === "admin" && isServerAdmin && open === "new-company" && (
         <ActionPanel title="New company">
           <form className="space-y-4" data-new-company-form onSubmit={(e) => { const f = formOf(e); void req.post("/api/dir/companies", { name: String(f.get("name") ?? ""), slug: String(f.get("slug") ?? "") }); }}>
             <NameAndAddress nameLabel="Company name" maxName={100} prefix={`${BASE_PATH}/`} />
@@ -149,13 +165,15 @@ export function CompaniesView({ isServerAdmin, companies, rebuilding, deleted = 
         </ActionPanel>
       )}
 
-      <div className="mt-8">
-        <LinkList empty="No companies yet."
-          rows={companies.map((c) => ({ key: c.id, href: `${COMPANIES_PATH}/${c.id}`, name: c.name,
-            meta: `${c.slug} · ${plural(c.schedules, "schedule", "schedules")} · ${plural(c.admins, "administrator", "administrators")}` }))} />
-      </div>
+      {view === "admin" && (
+        <div className="mt-8">
+          <LinkList empty="No companies yet."
+            rows={companies.map((c) => ({ key: c.id, href: adminHref(c.slug), name: c.name,
+              meta: `${c.slug} · ${plural(c.schedules, "schedule", "schedules")} · ${plural(c.admins, "administrator", "administrators")}` }))} />
+        </div>
+      )}
 
-      {isServerAdmin && deleted.length > 0 && (
+      {view === "admin" && isServerAdmin && deleted.length > 0 && (
         <Section title={`Deleted (${deleted.length})`} data-deleted-list=""
           help="Nothing in them is erased until you choose Erase for good. Restore brings one back as it was, with its address. Restoring a company also brings back the schedules deleted with it.">
           <ul className="divide-y divide-slate-700 rounded-lg border border-slate-700">
@@ -201,7 +219,7 @@ export function CompaniesView({ isServerAdmin, companies, rebuilding, deleted = 
         </Section>
       )}
 
-      {isServerAdmin && erased.length > 0 && (
+      {view === "server" && isServerAdmin && erased.length > 0 && (
         <Section title={`Erased (${erased.length})`} data-erased-list=""
           help="Erased for good: nothing of them is left in YoSched. The backup files the server made for them before stay on the server, and you can download them here.">
           <ul className="divide-y divide-slate-700 rounded-lg border border-slate-700">
@@ -221,7 +239,7 @@ export function CompaniesView({ isServerAdmin, companies, rebuilding, deleted = 
         </Section>
       )}
 
-      {isServerAdmin && (
+      {view === "server" && isServerAdmin && (
         <Section title="Server tools" help="For server administrators. Each one opens its own box." data-server-tools=""
           actions={<>
             <Button onClick={() => toggle("import-company")} data-import-company-open>Import a company</Button>

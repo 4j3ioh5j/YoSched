@@ -173,3 +173,21 @@ describe("card #683: who may rename, and when", () => {
     expect((await q(`SELECT slug FROM yosched_dir.companies WHERE id = $1`, [main])).rows[0].slug).toBe("main");
   });
 });
+
+describe("card #733: the Admin pages find a company or schedule by any address it held", () => {
+  it("every address a company or schedule held (current or old) names it; anything else names nothing", async () => {
+    const { companyIdByAddress, scheduleIdByAddress } = await import("@/lib/directory/addresses");
+    const { provisionSchedule } = await import("@/lib/directory/provision");
+    const { renameSchedule } = await import("@/lib/directory/rename");
+    const a = await provisionSchedule({ companyId: main, name: "Lookup", slug: "lookup-733", creator: { loginId: "ladmin", name: "Server Admin" } });
+    await renameSchedule(await actor(), { scheduleId: a.id, name: "Lookup", slug: "lookup-733b" });
+    expect(await scheduleIdByAddress(main, "lookup-733")).toBe(a.id);
+    expect(await scheduleIdByAddress(main, "lookup-733b")).toBe(a.id);
+    expect(await scheduleIdByAddress("cnone", "lookup-733")).toBeNull();
+    expect(await scheduleIdByAddress(main, "nothing-733")).toBeNull();
+    const held = await coAddrs();
+    expect(held.length).toBeGreaterThan(0);
+    for (const r of held) expect(await companyIdByAddress(r.slug as string), r.slug as string).toBe(r.companyId);
+    expect(await companyIdByAddress("nothing-733")).toBeNull();
+  }, 60_000);
+});

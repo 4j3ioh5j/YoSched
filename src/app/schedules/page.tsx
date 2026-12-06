@@ -5,7 +5,7 @@ import { safeGoTarget } from "@/lib/address";
 import { BASE_PATH } from "@/lib/base-path";
 import { NavHeader } from "../nav-header";
 import { managedCompanies } from "@/lib/directory/company-admin";
-import { buttonClass } from "@/components/ui/button";
+import { showsAdminLink } from "@/lib/directory/admin-link";
 
 export const dynamic = "force-dynamic";
 
@@ -17,20 +17,18 @@ export default async function Schedules({ searchParams }: { searchParams: Promis
   const sp = await searchParams;
   const to = safeGoTarget(Array.isArray(sp.to) ? sp.to[0] : sp.to);
   const mine = await schedulesForLogin(r.loginId);
-  // Card #612 S4 / #719: server and company administrators also reach the companies pages (where
-  // schedules are made, copied, renamed and given access to).
+  // Card #612 S4 / #719: server and company administrators also reach the Admin pages (where
+  // schedules are made, copied, renamed and given access to). Card #733: through the menu's Admin link.
   const companies = await managedCompanies(r.loginId);
+  const admin = await showsAdminLink(r.loginId, r.isServerAdmin);
   if (!mine.length && !companies.length) redirect("/go");
   const several = new Set(mine.map((s) => s.companySlug)).size > 1;
   return (
     <>
-      <NavHeader />
+      <NavHeader admin={admin} />
       <main className="max-w-xl mx-auto mt-12 px-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <h1 className="text-xl font-semibold text-slate-100">Choose a schedule</h1>
-          {companies.length > 0 && <a href={`${BASE_PATH}/schedules/companies`} className={buttonClass("secondary")} data-manage-link>Companies</a>}
-        </div>
-        {mine.length === 0 && <p className="text-slate-400" data-no-schedule>You have no schedule of your own yet. Give yourself access on a schedule&apos;s page under Companies.</p>}
+        <h1 className="text-xl font-semibold text-slate-100">Choose a schedule</h1>
+        {mine.length === 0 && <p className="text-slate-400" data-no-schedule>You have no schedule of your own yet. Give yourself access on a schedule&apos;s page under Admin.</p>}
         <ul className="divide-y divide-slate-800 border border-slate-700 rounded" data-schedule-list>
           {mine.map((s) => (
             <li key={s.id}>

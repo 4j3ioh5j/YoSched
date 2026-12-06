@@ -20,6 +20,8 @@ export type ScheduleInfo = {
   first: boolean;
   /** Every schedule this login may open (the header's switcher shows them when there are 2 or more). */
   schedules: { name: string; companySlug: string; prefix: string }[];
+  /** Card #733: the top menu shows the Admin link (a server or company administrator). */
+  admin: boolean;
 };
 
 const ScheduleContext = createContext<ScheduleInfo | null>(null);

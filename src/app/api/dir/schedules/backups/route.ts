@@ -4,7 +4,7 @@ import { dirRoute } from "@/lib/write-gate";
 import { savedBackupsOf, SavedBackupsError } from "@/lib/backup/saved-files";
 
 // Card #727: a server administrator lists the saved backup files of a deleted or erased schedule
-// (the Deleted and Erased lists on the Companies page). Never resolves a schedule context: those
+// (the Deleted list on the Admin page and the Erased list on Server maintenance). Never resolves a schedule context: those
 // refuse a deleted or erased schedule.
 
 const NO_STORE = { "cache-control": "no-store" };

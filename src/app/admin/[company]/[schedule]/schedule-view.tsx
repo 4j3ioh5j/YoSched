@@ -8,7 +8,7 @@ import { ActionPanel, CheckField, Field, inputClass } from "@/components/ui/fiel
 import type { ManagedSchedule } from "@/lib/directory/manage-overview";
 import { formOf, useDirRequest } from "../../use-dir-request";
 import { createRequestGuard } from "@/lib/request-guard";
-import { COMPANIES_PATH, Crumbs, DeleteForm, ErrorLine, ExportForm, FormButtons, NameAndAddress, PeopleLeft, Section } from "../../parts";
+import { ADMIN_PATH, adminHref, goToAdmin, Crumbs, DeleteForm, ErrorLine, ExportForm, FormButtons, NameAndAddress, PeopleLeft, Section } from "../../parts";
 import type { StrandedPerson } from "../../deleting";
 
 // Card #719: a schedule's page. Who has access (give or remove), and the actions on the schedule
@@ -41,13 +41,13 @@ export function ScheduleView({ isServerAdmin, company, schedule, canOpen, canCop
     const t = guard.begin();
     const r = await req.send("/api/dir/schedules", { scheduleId: s.id, confirmName }, "DELETE");
     if (!r) return;
-    if (r.ok) { router.push(`${COMPANIES_PATH}/${company.id}`); router.refresh(); return; }
+    if (r.ok) { router.push(adminHref(company.slug)); router.refresh(); return; }
     if (guard.isCurrent(t)) setPanelError(r.error);
   }
 
   return (
     <div data-schedule={s.id}>
-      <Crumbs items={[{ label: "Companies", href: COMPANIES_PATH }, { label: company.name, href: `${COMPANIES_PATH}/${company.id}` }, { label: s.name }]} />
+      <Crumbs items={[{ label: "Admin", href: ADMIN_PATH }, { label: company.name, href: adminHref(company.slug) }, { label: s.name }]} />
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold text-slate-100">{s.name}</h1>
@@ -117,7 +117,8 @@ export function ScheduleView({ isServerAdmin, company, schedule, canOpen, canCop
         {!canDelete && <p className="text-sm text-slate-400" data-first-schedule="">{FIRST_SCHEDULE_LINE}</p>}
         {open === "rename-schedule" && (
           <ActionPanel title="Rename or change web address">
-            <form className="space-y-4" data-rename-schedule-form onSubmit={(e) => { const f = formOf(e); void req.post("/api/dir/schedules", { scheduleId: s.id, name: String(f.get("name") ?? ""), slug: String(f.get("slug") ?? "") }, true, "PATCH"); }}>
+            <form className="space-y-4" data-rename-schedule-form onSubmit={(e) => { const f = formOf(e); void req.post("/api/dir/schedules", { scheduleId: s.id, name: String(f.get("name") ?? ""), slug: String(f.get("slug") ?? "") }, false, "PATCH")
+              .then((r) => { if (typeof r?.slug === "string") goToAdmin(company.slug, r.slug); }); }}>
               <NameAndAddress nameLabel="Schedule name" name={s.name} slug={s.slug} maxName={80} prefix={prefix} />
               <p className="text-sm text-slate-400">
                 Old links and bookmarks keep working: they lead to the new address. Pages already open at the old address ask to be
@@ -153,7 +154,7 @@ export function ScheduleView({ isServerAdmin, company, schedule, canOpen, canCop
                 Nobody can open it until it is restored.
               </p>
               <p>
-                Nothing is erased. A server administrator can restore it, as it was, from the Deleted list on the Companies page.
+                Nothing is erased. A server administrator can restore it, as it was, from the Deleted list on the Admin page.
               </p>
             </div>
             <PeopleLeft people={stranded}

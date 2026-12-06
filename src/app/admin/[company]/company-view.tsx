@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { ActionPanel, CheckField, Field, FileField, inputClass } from "@/components/ui/field";
 import { formOf, useDirRequest } from "../use-dir-request";
 import { createRequestGuard } from "@/lib/request-guard";
-import { COMPANIES_PATH, Crumbs, DeleteForm, ErrorLine, ExportForm, FormButtons, LinkList, NameAndAddress, PeopleLeft, Section } from "../parts";
+import { ADMIN_PATH, adminHref, goToAdmin, Crumbs, DeleteForm, ErrorLine, ExportForm, FormButtons, LinkList, NameAndAddress, PeopleLeft, Section } from "../parts";
 import type { StrandedPerson } from "../deleting";
 
 // Card #719: a company's page. Its schedules (each opens its own page), New schedule and Import a
@@ -38,12 +38,12 @@ export function CompanyView({ isServerAdmin, company, admins, schedules, canDele
   const importForm = useRef<HTMLFormElement>(null);
   const importPath = (p: string) => `${p}?companyId=${encodeURIComponent(company.id)}`;
 
-  /** Delete: on success the company is gone, so the page goes to the Companies page. */
+  /** Delete: on success the company is gone, so the page goes to the Admin page. */
   async function deleteCompany(confirmName: string) {
     const t = guard.begin();
     const r = await req.send("/api/dir/companies", { companyId: company.id, confirmName }, "DELETE");
     if (!r) return;
-    if (r.ok) { router.push(COMPANIES_PATH); router.refresh(); return; }
+    if (r.ok) { router.push(ADMIN_PATH); router.refresh(); return; }
     if (guard.isCurrent(t)) setPanelError(r.error);
   }
 
@@ -67,7 +67,7 @@ export function CompanyView({ isServerAdmin, company, admins, schedules, canDele
 
   return (
     <div data-company={company.id}>
-      <Crumbs items={[{ label: "Companies", href: COMPANIES_PATH }, { label: company.name }]} />
+      <Crumbs items={[{ label: "Admin", href: ADMIN_PATH }, { label: company.name }]} />
       <h1 className="text-2xl font-semibold text-slate-100">{company.name}</h1>
       <p className="mt-1 text-sm text-slate-400">Web address: {BASE_PATH}/{company.slug}</p>
       <ErrorLine error={req.error} />
@@ -133,7 +133,7 @@ export function CompanyView({ isServerAdmin, company, admins, schedules, canDele
         )}
         <div className="mt-4">
           <LinkList empty="No schedules in this company yet."
-            rows={schedules.map((s) => ({ key: s.id, href: `${COMPANIES_PATH}/${company.id}/${s.id}`, name: s.name,
+            rows={schedules.map((s) => ({ key: s.id, href: adminHref(company.slug, s.slug), name: s.name,
               meta: `${s.slug} · ${s.people === 1 ? "1 person has" : `${s.people} people have`} access` }))} />
         </div>
       </Section>
@@ -173,7 +173,8 @@ export function CompanyView({ isServerAdmin, company, admins, schedules, canDele
         )}
         {isServerAdmin && open === "rename-company" && (
           <ActionPanel title="Rename or change web address">
-            <form className="space-y-4" data-rename-company-form onSubmit={(e) => { const f = formOf(e); void req.post("/api/dir/companies", { companyId: company.id, name: String(f.get("name") ?? ""), slug: String(f.get("slug") ?? "") }, true, "PATCH"); }}>
+            <form className="space-y-4" data-rename-company-form onSubmit={(e) => { const f = formOf(e); void req.post("/api/dir/companies", { companyId: company.id, name: String(f.get("name") ?? ""), slug: String(f.get("slug") ?? "") }, false, "PATCH")
+              .then((r) => { if (typeof r?.slug === "string") goToAdmin(r.slug); }); }}>
               <NameAndAddress nameLabel="Company name" name={company.name} slug={company.slug} maxName={100} prefix={`${BASE_PATH}/`} />
               <p className="text-sm text-slate-400">
                 The address is the first part of every schedule address in this company. Old links and bookmarks keep working: they
@@ -196,7 +197,7 @@ export function CompanyView({ isServerAdmin, company, admins, schedules, canDele
                 Nobody can open them until the company is restored.
               </p>
               <p>
-                Nothing is erased. A server administrator can restore the company from the Deleted list on the Companies page; that brings
+                Nothing is erased. A server administrator can restore the company from the Deleted list on the Admin page; that brings
                 back these schedules with it, as they were.
               </p>
             </div>

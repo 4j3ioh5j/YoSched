@@ -27,7 +27,9 @@ const GROUP_BADGE: Record<string, string> = {
   Staff: "bg-slate-600 text-slate-300",
 };
 
-export function NavHeader() {
+/** `admin` (card #733): a page with no schedule says whether this login sees the Admin link (a server or
+ *  company administrator, from the directory). Inside a schedule, the schedule's own info says it. */
+export function NavHeader({ admin = false }: { admin?: boolean }) {
   const pathname = usePathname();
   const { data: session } = useSession();
   // Card #612 S3a: permissions and group are this schedule's (ScheduleProviders), never the
@@ -69,6 +71,12 @@ export function NavHeader() {
             </Link>
           );
         })}
+        {(schedule ? schedule.admin : admin) && (
+          // Card #733: the Admin area has no schedule: leaving one is a full page load, as for the logo.
+          <a href={`${BASE_PATH}/admin`} data-admin-link=""
+            className={["px-3 py-1 text-sm rounded transition-colors", !schedule && (pathname === "/admin" || pathname.startsWith("/admin/"))
+              ? "bg-slate-700 text-slate-100 font-medium" : "text-slate-400 hover:text-slate-200"].join(" ")}>Admin</a>
+        )}
       </nav>
       {schedule && schedule.schedules.length >= 2 && (
         // Card #612 S3a: switching schedules is a full page load (the browser's state is per schedule).
