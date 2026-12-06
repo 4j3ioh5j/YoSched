@@ -5032,7 +5032,10 @@ export function ScheduleGrid({
       <div className="flex-1 flex overflow-hidden">
       {/* Scrollable grid area (full width — the old alerts sidebar is now a modal) */}
       <div ref={scrollRef} className="flex-1 overflow-auto">
-        <table className="border-collapse text-sm w-full">
+        {/* Card #732: the Date and Day columns keep their set widths; spare window width
+            goes to the staff columns (min width only). With no staff column nothing can
+            take it, so the table then ends after its last column. */}
+        <table className={["border-collapse text-sm", gridStaff.length > 0 ? "w-full" : ""].join(" ")}>
           <thead className="sticky top-0 z-10">
             <tr className="bg-slate-800">
               {printLayout.splitDateDay ? (
@@ -5074,7 +5077,7 @@ export function ScheduleGrid({
                   <th
                     key={p.id}
                     data-print-rule-hide={printHiddenIds.has(p.id) ? "" : undefined}
-                    className="px-1 py-1 text-center text-xs font-medium border-b border-slate-700 w-[44px] min-w-[44px] transition-colors cursor-pointer bg-slate-800"
+                    className="px-1 py-1 text-center text-xs font-medium border-b border-slate-700 min-w-[44px] transition-colors cursor-pointer bg-slate-800"
                     style={isActiveCol ? { backgroundColor: "rgba(29,78,216,0.7)" } : hoverCol === p.id ? HOVER_OUTLINE : undefined}
                     onClick={() => { clearDedFocus(); setActiveCol(activeCol === p.id ? null : p.id); }}
                     onMouseEnter={(e) => {
