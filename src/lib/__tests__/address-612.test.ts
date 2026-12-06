@@ -58,7 +58,8 @@ describe("the reserved list covers every top-level name of the app", () => {
   it("every folder and route file of src/app, and every file of public/", () => {
     const app = path.join(ROOT, "src/app");
     const names = readdirSync(app).flatMap((n) => {
-      if (statSync(path.join(app, n)).isDirectory()) return n.startsWith("__") ? [] : [n];
+      // Card #733 slice 2: a dynamic folder ([company]) is not a name.
+      if (statSync(path.join(app, n)).isDirectory()) return n.startsWith("__") || n.startsWith("[") ? [] : [n];
       if (n === "robots.ts") return ["robots.txt"];
       if (n === "sitemap.ts") return ["sitemap.xml"];
       if (n === "favicon.ico") return [n];

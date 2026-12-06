@@ -70,6 +70,9 @@ export function CompanyView({ isServerAdmin, company, admins, schedules, canDele
       <Crumbs items={[{ label: "Admin", href: ADMIN_PATH }, { label: company.name }]} />
       <h1 className="text-2xl font-semibold text-slate-100">{company.name}</h1>
       <p className="mt-1 text-sm text-slate-400">Web address: {BASE_PATH}/{company.slug}</p>
+      {/* Card #733 slice 2: the company's schedule list, as its people see it. */}
+      <p className="mt-3"><a href={`${BASE_PATH}/${company.slug}/schedules`} data-schedule-list-link
+        className="rounded border border-slate-600 px-2 py-1 text-xs text-slate-200 hover:bg-slate-800">Schedule list</a></p>
       <ErrorLine error={req.error} />
 
       <Section title="Schedules" data-schedules=""

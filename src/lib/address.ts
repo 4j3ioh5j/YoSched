@@ -51,9 +51,21 @@ const ADMIN_PAGES_RE = /^\/admin(\/[a-z0-9][a-z0-9-]{0,62}){0,2}$/;
  *  /admin/server is the server maintenance page. */
 export const COMPANY_ONLY_RESERVED: ReadonlySet<string> = new Set(["server"]);
 
+/** Card #733 slice 2: schedule addresses that /<company>/schedules (a company's schedule list) can't
+ *  be. Only "schedules": every other name of RESERVED_SEGMENTS is a harmless schedule address
+ *  (/<company>/admin), and a backup from before the Admin area may hold one. */
+export const SCHEDULE_ONLY_RESERVED: ReadonlySet<string> = new Set(["schedules"]);
+
+/** Card #733 slice 2: exactly /<company>/schedules, for a name that can be a company's address. Deeper
+ *  paths stay schedule addresses, so an old schedule address "schedules" keeps forwarding. */
+function isCompanyListPath(p: string): boolean {
+  const m = /^\/([^/]+)\/schedules$/.exec(p);
+  return !!m && SLUG_RE.test(m[1]) && !RESERVED_SEGMENTS.has(m[1]);
+}
+
 /** True for an address that runs with no schedule. */
 export function isDirectoryPath(p: string): boolean {
-  return DIRECTORY_PAGES.has(p) || COMPANY_PAGES_RE.test(p) || ADMIN_PAGES_RE.test(p) || DIRECTORY_API_PREFIXES.some((x) => under(p, x));
+  return DIRECTORY_PAGES.has(p) || COMPANY_PAGES_RE.test(p) || ADMIN_PAGES_RE.test(p) || isCompanyListPath(p) || DIRECTORY_API_PREFIXES.some((x) => under(p, x));
 }
 
 export type Address =
@@ -65,6 +77,7 @@ export type Address =
 
 export function classifyAddress(p: string): Address {
   const segs = p.split("/").filter(Boolean);
+  if (isCompanyListPath(p)) return { kind: "directory" };
   if (segs.length >= 2 && !RESERVED_SEGMENTS.has(segs[0]) && SLUG_RE.test(segs[0]) && SLUG_RE.test(segs[1])) {
     return { kind: "schedule", company: segs[0], schedule: segs[1], rest: "/" + segs.slice(2).join("/") };
   }

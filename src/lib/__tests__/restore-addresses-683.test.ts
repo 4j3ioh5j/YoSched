@@ -225,3 +225,40 @@ describe("card #683: a restore merges the names and addresses", () => {
     }
   });
 });
+
+describe("card #733 slice 2: a restore keeps old reserved addresses, and refuses one in use", () => {
+  it("a company once called \"server\" and a schedule once called \"schedules\": the file restores, both old links forward, the next backup validates", async () => {
+    // What the old server does when told to rename them: the old names stay as retired addresses.
+    await renameCo("server", "Server Co"); await renameCo("acme", "Acme");
+    await renameSb("schedules", "Sched"); await renameSb("icu", "ICU");
+    const p = await file();
+    expect(p.directory!.companyAddresses).toContainEqual({ slug: "server", companyId: CO, live: false });
+    expect(p.directory!.scheduleAddresses).toContainEqual({ companyId: CO, slug: "schedules", scheduleId: SB, live: false });
+    const applied = await dirMigrations(asDb());
+    expect(() => validateDirectoryPayload(structuredClone(p) as unknown, applied)).not.toThrow();
+    await renameSb("night", "Night"); await renameCo("acme-west", "Acme West");
+    const { r } = await replace(p);
+    expect(r).toMatchObject({ renamed: 2, skippedAddresses: 0 });
+    const after = await names();
+    expect(after.coAddr).toContainEqual({ slug: "server", companyId: CO, live: false });
+    expect(after.scAddr).toContainEqual({ companyId: CO, slug: "schedules", scheduleId: SB, live: false });
+    const { forwardTarget } = await import("@/lib/directory/addresses");
+    expect(await forwardTarget("server", "icu", "/staff")).toBe("/acme/icu/staff");
+    expect(await forwardTarget("acme", "schedules", "/staff")).toBe("/acme/icu/staff");
+    const next = await file();
+    expect(() => validateDirectoryPayload(next as unknown, applied)).not.toThrow();
+  }, 60_000);
+
+  it("a file where a company or schedule USES a reserved address: refused, nothing changed", async () => {
+    const before = await names();
+    const co = await file();
+    co.directory!.companies.find((c) => c.id === CO)!.slug = "server";
+    for (const a of co.directory!.companyAddresses) if (a.companyId === CO) a.live = a.slug === "server";
+    await expect(replace(co)).rejects.toThrow(/Rename that company on the old server/);
+    const sc = await file();
+    sc.directory!.schedules.find((s) => s.id === SB)!.slug = "schedules";
+    for (const a of sc.directory!.scheduleAddresses) if (a.scheduleId === SB) a.live = a.slug === "schedules";
+    await expect(replace(sc)).rejects.toThrow(/Rename that schedule on the old server/);
+    expect(await names()).toEqual(before);
+  }, 60_000);
+});

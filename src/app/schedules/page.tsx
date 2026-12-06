@@ -32,10 +32,11 @@ export default async function Schedules({ searchParams }: { searchParams: Promis
         <ul className="divide-y divide-slate-800 border border-slate-700 rounded" data-schedule-list>
           {mine.map((s) => (
             <li key={s.id}>
-              <a href={`${BASE_PATH}/${s.companySlug}/${s.slug}${to === "/" ? "/" : to}`} className="flex items-center justify-between px-4 py-3 hover:bg-slate-800 text-slate-200">
-                <span>{s.name}</span>
-                {several && <span className="text-xs text-slate-500">{s.companySlug}</span>}
-              </a>
+              <div className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-slate-800 text-slate-200">
+                <a href={`${BASE_PATH}/${s.companySlug}/${s.slug}${to === "/" ? "/" : to}`} className="flex-1">{s.name}</a>
+                {/* Card #733 slice 2: the company's own schedule list. */}
+                {several && <a href={`${BASE_PATH}/${s.companySlug}/schedules`} className="text-xs text-slate-500 hover:underline" data-company-list={s.companySlug}>{s.companySlug}</a>}
+              </div>
             </li>
           ))}
         </ul>

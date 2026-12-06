@@ -77,7 +77,8 @@ describe("card #733: reserved company addresses", () => {
     expect(() => validateDirectoryMeta(payload("example-health"))).not.toThrow();
     for (const slug of ["admin", "server"]) {
       expect(() => validateDirectoryMeta(payload(slug)), slug).toThrow(/reserved/);
-      expect(() => validateDirectoryMeta(payload("example-health", [slug])), `retired ${slug}`).toThrow(/reserved/);
+      // Slice 2: an old (retired) reserved address is kept; it still forwards old links.
+      expect(() => validateDirectoryMeta(payload("example-health", [slug])), `retired ${slug}`).not.toThrow();
     }
   });
   it("the rebuild validates the file first (before its first database call)", () => {

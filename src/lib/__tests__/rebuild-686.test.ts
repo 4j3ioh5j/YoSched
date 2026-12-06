@@ -269,3 +269,42 @@ describe("card #686: rebuilding the companies and schedules a logins backup name
     expect([...FIRST_RUN_TABLES]).toEqual(order.filter((t) => (FIRST_RUN_TABLES as readonly string[]).includes(t)));
   }, 60_000);
 });
+
+describe("card #733 slice 2: a rebuild keeps old reserved addresses, and refuses one in use", () => {
+  it("a retired company address \"server\" and a retired schedule address \"schedules\" are rebuilt and forward; the next backup validates", async () => {
+    await reset();
+    const { rebuildFromLoginsBackup } = await import("@/lib/directory/rebuild");
+    const f = await file();
+    f.directory!.companyAddresses.push({ slug: "server", companyId: NORTH, live: false });
+    f.directory!.scheduleAddresses.push({ companyId: NORTH, slug: "schedules", scheduleId: SA, live: false });
+    const r = await rebuildFromLoginsBackup(await actor(), f);
+    expect(r).toMatchObject({ companies: 2, schedules: 3, unfinished: [] });
+    expect((await q(`SELECT slug, live FROM yosched_dir.company_addresses WHERE "companyId" = $1 ORDER BY slug`, [NORTH])).rows).toEqual([
+      { slug: "north", live: true }, { slug: "north-old", live: false }, { slug: "server", live: false }]);
+    expect((await q(`SELECT slug, live FROM yosched_dir.schedule_addresses WHERE "scheduleId" = $1 ORDER BY slug`, [SA])).rows).toEqual([
+      { slug: "a", live: true }, { slug: "a-old", live: false }, { slug: "schedules", live: false }]);
+    const { forwardTarget } = await import("@/lib/directory/addresses");
+    expect(await forwardTarget("server", "a", "/staff")).toBe("/north/a/staff");
+    expect(await forwardTarget("north", "schedules", "/staff")).toBe("/north/a/staff");
+    const { validateDirectoryMeta } = await import("@/lib/backup/directory-meta");
+    const d = asDb();
+    const next = await buildDirectoryPayload(d, await dirMigrations(d), codec, meta);
+    expect(() => validateDirectoryMeta(next)).not.toThrow();
+  }, 60_000);
+
+  it("a company or schedule USING a reserved address: refused before anything is written", async () => {
+    await reset();
+    const { rebuildFromLoginsBackup } = await import("@/lib/directory/rebuild");
+    const count = async () => (await q(`SELECT (SELECT count(*) FROM yosched_dir.companies)::int c, (SELECT count(*) FROM yosched_dir.schedules)::int s`)).rows[0];
+    const before = await count();
+    const co = await file();
+    co.directory!.companies.find((c) => c.id === SOUTH)!.slug = "server";
+    co.directory!.companyAddresses.find((a) => a.companyId === SOUTH && a.live)!.slug = "server";
+    await expect(rebuildFromLoginsBackup(await actor(), co)).rejects.toThrow(/Rename that company on the old server/);
+    const sc = await file();
+    sc.directory!.schedules.find((s) => s.id === SC)!.slug = "schedules";
+    sc.directory!.scheduleAddresses.find((a) => a.scheduleId === SC && a.live)!.slug = "schedules";
+    await expect(rebuildFromLoginsBackup(await actor(), sc)).rejects.toThrow(/Rename that schedule on the old server/);
+    expect(await count()).toEqual(before);
+  }, 60_000);
+});
