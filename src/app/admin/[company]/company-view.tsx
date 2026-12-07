@@ -10,6 +10,7 @@ import { createRequestGuard } from "@/lib/request-guard";
 import { ADMIN_PATH, adminHref, goToAdmin, Crumbs, DeleteForm, ErrorLine, ExportForm, FormButtons, LinkList, NameAndAddress, PeopleLeft, Section } from "../parts";
 import type { StrandedPerson } from "../deleting";
 import { RestoreCompany } from "./restore-company";
+import { CompanyKeySection } from "./company-key";
 
 // Card #719: a company's page. Its schedules (each opens its own page), New schedule and Import a
 // schedule, its administrators, and the actions on the company itself (rename, export, restore, delete).
@@ -163,6 +164,9 @@ export function CompanyView({ isServerAdmin, company, admins, schedules, canDele
           </form>
         )}
       </Section>
+
+      {/* Card #796 S3: the company's own backup key. */}
+      <CompanyKeySection companyId={company.id} />
 
       <Section title="Company" data-company-actions=""
         actions={<>
