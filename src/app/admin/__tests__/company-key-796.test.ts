@@ -2,7 +2,7 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { companyKeySentence } from "../[company]/company-key";
+import { companyKeySentence, keyViewOf } from "../[company]/company-key";
 
 const server = { keyId: "5555555555555555", createdAt: "2026-11-17T01:00:00.000Z" };
 const key = { keyId: "cccccccccccccccc", createdAt: "2026-12-01T01:00:00.000Z", verifiedAt: "2026-12-01T01:05:00.000Z" };
@@ -19,6 +19,15 @@ describe("the company's backup key section", () => {
   });
   it("the company page shows the section", () => {
     const src = readFileSync(path.join(__dirname, "../[company]/company-view.tsx"), "utf8");
-    expect(src).toMatch(/<CompanyKeySection companyId=\{company\.id\} \/>/);
+    expect(src).toMatch(/<CompanyKeySection companyId=\{company\.id\}[ />]/);
+  });
+  it("a broken or cut-off answer is null, never a throw (review #5317)", async () => {
+    const res = (body: string) => new Response(body, { status: 200 });
+    expect(await keyViewOf(res(JSON.stringify({ key, pendingKey: null, serverKey: server })))).toEqual({ key, pendingKey: null, serverKey: server });
+    expect(await keyViewOf(res('{"key": nu'))).toBeNull();
+    expect(await keyViewOf(res("null"))).toBeNull();
+    expect(await keyViewOf(res(JSON.stringify({ error: "x" })))).toBeNull();
+    const src = readFileSync(path.join(__dirname, "../[company]/company-key.tsx"), "utf8");
+    expect(src).not.toMatch(/\(await res\.json\(\)\) as CompanyKeyView/);
   });
 });

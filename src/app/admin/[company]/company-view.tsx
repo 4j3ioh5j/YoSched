@@ -30,6 +30,8 @@ export function CompanyView({ isServerAdmin, company, admins, schedules, canDele
   // Card #719 2a: a box's answer lands only in that box (a late answer from a closed one is dropped).
   const [guard] = useState(createRequestGuard);
   const [panelError, setPanelError] = useState<string | null>(null);
+  // Card #796 S4b (review #5317): the automatic backup section reads again after the company's key changes.
+  const [keyRev, setKeyRev] = useState(0);
   // Opening, switching or closing a panel drops the last "Check file" result, so a reopened box starts fresh.
   const show = (o: Open) => { setChecked(null); guard.invalidate(o); setPanelError(null); setOpen(o); };
   const toggle = (o: Exclude<Open, null>) => { req.setError(null); show(open === o ? null : o); };
@@ -167,8 +169,8 @@ export function CompanyView({ isServerAdmin, company, admins, schedules, canDele
       </Section>
 
       {/* Card #796 S3: the company's own backup key. */}
-      <CompanyKeySection companyId={company.id} />
-      <CompanyAutoSection companyId={company.id} />
+      <CompanyKeySection companyId={company.id} onChanged={() => setKeyRev((n) => n + 1)} />
+      <CompanyAutoSection companyId={company.id} refresh={keyRev} />
 
       <Section title="Company" data-company-actions=""
         actions={<>

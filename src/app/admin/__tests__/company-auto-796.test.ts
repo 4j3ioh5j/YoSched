@@ -7,7 +7,7 @@ import path from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { CompanyAutoView } from "@/lib/backup/company-auto";
-import { CompanyAutoSection, companyAutoBody, companyAutoSentence, companyFileHref, fetchCompanyBackups } from "../[company]/company-auto";
+import { CompanyAutoSection, companyAutoBody, companyAutoSentence, companyFileHref, fetchCompanyBackups, viewAnswer } from "../[company]/company-auto";
 
 const NOW = new Date("2026-12-07T12:00:00Z");
 const server = { keyId: "5555555555555555", createdAt: "2026-11-17T01:00:00.000Z" };
@@ -101,8 +101,29 @@ describe("card #796 S4b: the section", () => {
     expect(await fetchCompanyBackups("co1", ok({ files: [{ name: 3 }] }))).toMatchObject({ ok: false });
     expect(await fetchCompanyBackups("co1", ok({ error: "Forbidden" }, 403))).toEqual({ ok: false, error: "Forbidden" });
   });
-  it("the company page shows the section", () => {
+  it("the company page shows the section, read again whenever the company's key changes (review #5317)", () => {
     const src = readFileSync(path.join(__dirname, "../[company]/company-view.tsx"), "utf8");
-    expect(src).toMatch(/<CompanyAutoSection companyId=\{company\.id\} \/>/);
+    expect(src).toMatch(/<CompanyKeySection companyId=\{company\.id\} onChanged=\{\(\) => setKeyRev\(\(n\) => n \+ 1\)\} \/>/);
+    expect(src).toMatch(/<CompanyAutoSection companyId=\{company\.id\} refresh=\{keyRev\} \/>/);
+    const auto = readFileSync(path.join(__dirname, "../[company]/company-auto.tsx"), "utf8");
+    expect(auto).toMatch(/\}, \[companyId, refresh\]\);/);
+    // The key section tells the page after each change it made (make, check, remove), never after a refusal.
+    const key = readFileSync(path.join(__dirname, "../[company]/company-key.tsx"), "utf8");
+    expect(key.match(/onChanged\?\.\(\)/g)).toHaveLength(2);
+    expect(key).toMatch(/setNote\(done\);\n\s*onChanged\?\.\(\);/);
+    expect(key).toMatch(/await reload\(\);\n\s*onChanged\?\.\(\);/);
+  });
+});
+
+describe("card #796 S4b: a broken or cut-off answer is an error, never a hang (review #5317)", () => {
+  const res = (body: string, status = 200) => new Response(body, { status, headers: { "content-type": "application/json" } });
+  it("reads the view, or says why not", async () => {
+    expect(await viewAnswer(res(JSON.stringify(base)))).toEqual({ view: base });
+    expect(await viewAnswer(null)).toEqual({ error: "The server couldn't be reached. Try again." });
+    expect(await viewAnswer(res('{"enabled": tr'))).toEqual({ error: "The server's answer couldn't be read. Reload the page." });
+    expect(await viewAnswer(res(JSON.stringify({ enabled: "yes" })))).toEqual({ error: "The server's answer couldn't be read. Reload the page." });
+    expect(await viewAnswer(res("null"))).toEqual({ error: "The server's answer couldn't be read. Reload the page." });
+    expect(await viewAnswer(res(JSON.stringify({ error: "Forbidden" }), 403))).toEqual({ error: "Forbidden", status: 403 });
+    expect(await viewAnswer(res("<html>", 502))).toEqual({ error: "The server answered 502", status: 502 });
   });
 });

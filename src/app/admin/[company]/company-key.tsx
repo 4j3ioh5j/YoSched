@@ -36,7 +36,15 @@ async function errorOf(res: Response): Promise<string> {
   return body?.error ?? `The server answered ${res.status}`;
 }
 
-export function CompanyKeySection({ companyId }: { companyId: string }) {
+/** `onChanged`: called after each change this section made, so the page can read what depends on the key again. */
+const UNREADABLE = "The server's answer couldn't be read. Reload the page.";
+/** Review #5317: a broken or cut-off answer is null (shown as an error), never a throw. */
+export async function keyViewOf(res: Response): Promise<CompanyKeyView | null> {
+  const v = (await res.json().catch(() => null)) as CompanyKeyView | null;
+  return v && typeof v === "object" && "key" in v && "pendingKey" in v && "serverKey" in v ? v : null;
+}
+
+export function CompanyKeySection({ companyId, onChanged }: { companyId: string; onChanged?: () => void }) {
   const api = `${BASE_PATH}/api/dir/companies/backup-key`;
   const [view, setView] = useState<CompanyKeyView | null>(null);
   const [busy, setBusy] = useState<null | "key" | "verify" | "remove">(null);
@@ -55,7 +63,8 @@ export function CompanyKeySection({ companyId }: { companyId: string }) {
     const res = await fetch(`${api}?companyId=${encodeURIComponent(companyId)}`, { cache: "no-store" }).catch(() => null);
     if (!res) return { error: "The server couldn't be reached. Reload the page." };
     if (!res.ok) return { error: await errorOf(res) };
-    return { view: (await res.json()) as CompanyKeyView };
+    const v = await keyViewOf(res);
+    return v ? { view: v } : { error: UNREADABLE };
   }
   const show = (mine: number) => (r: { view: CompanyKeyView } | { error: string }) => {
     if (!alive.current || mine !== seq.current) return;
@@ -75,9 +84,13 @@ export function CompanyKeySection({ companyId }: { companyId: string }) {
     if (!alive.current) return;
     if (!res) { setError("The server couldn't be reached. Try again."); return; }
     if (!res.ok) { setError(await errorOf(res)); if (res.status === 409) await reload(); return; }
+    const v = await keyViewOf(res);
+    if (!alive.current) return;
+    if (!v) { setError(UNREADABLE); return; }
     seq.current++;
-    setView((await res.json()) as CompanyKeyView);
+    setView(v);
     setNote(done);
+    onChanged?.();
   }
 
   async function makeKey() {
@@ -95,6 +108,7 @@ export function CompanyKeySection({ companyId }: { companyId: string }) {
       setKpass(""); setKpass2("");
       setNote(`The key file "${name}" was downloaded. Now check it below: choose that file and enter its passphrase.`);
       await reload();
+      onChanged?.();
     } finally { if (alive.current) setBusy(null); }
   }
 

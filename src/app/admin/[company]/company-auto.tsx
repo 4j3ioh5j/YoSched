@@ -50,15 +50,32 @@ export function fetchCompanyBackups(companyId: string, fetchFn: (url: string, in
 
 async function errorOf(res: Response): Promise<string> {
   const body = (await res.json().catch(() => null)) as { error?: string } | null;
-  return body?.error ?? `The server answered ${res.status}`;
+  return typeof body?.error === "string" ? body.error : `The server answered ${res.status}`;
+}
+
+const UNREADABLE = "The server's answer couldn't be read. Reload the page.";
+const isView = (x: unknown): x is CompanyAutoView => {
+  const v = x as CompanyAutoView | null;
+  return !!v && typeof v === "object" && typeof v.enabled === "boolean" && typeof v.effectiveTime === "string" && typeof v.zone === "string"
+    && typeof v.canSwitchOff === "boolean" && !!v.lockedTo && typeof v.lockedTo === "object";
+};
+
+/** Review #5317: one answer holding the view, or why there is none: unreachable, refused (with its status), or a
+ *  broken or cut-off body. Never a throw, so the section never hangs on "Loading…". */
+export async function viewAnswer(res: Response | null): Promise<{ view: CompanyAutoView } | { error: string; status?: number }> {
+  if (!res) return { error: "The server couldn't be reached. Try again." };
+  if (!res.ok) return { error: await errorOf(res), status: res.status };
+  const v = await res.json().catch(() => null);
+  return isView(v) ? { view: v } : { error: UNREADABLE };
 }
 
 const lastLine = (v: CompanyAutoView) =>
   `Last automatic backup: ${v.lastSuccessAt ? formatWhen(v.lastSuccessAt, v.zone) : "never"}`
   + (v.lastError && v.lastAttemptAt ? `; last try ${formatWhen(v.lastAttemptAt, v.zone)} failed: ${v.lastError}` : "") + ".";
 
-/** `initial` only for a test's render; the page reads the view itself. */
-export function CompanyAutoSection({ companyId, initial }: { companyId: string; initial?: { view: CompanyAutoView; files: SavedBackupsLoad | null } }) {
+/** `initial` only for a test's render; the page reads the view itself, and again when `refresh` changes (the
+ *  company's key changed in the section above: review #5317). */
+export function CompanyAutoSection({ companyId, refresh = 0, initial }: { companyId: string; refresh?: number; initial?: { view: CompanyAutoView; files: SavedBackupsLoad | null } }) {
   const api = `${BASE_PATH}/api/dir/companies/backup-auto?companyId=${encodeURIComponent(companyId)}`;
   const [view, setView] = useState<CompanyAutoView | null>(initial?.view ?? null);
   const [form, setForm] = useState<CompanyAutoForm | null>(initial ? formOf(initial.view) : null);
@@ -75,9 +92,8 @@ export function CompanyAutoSection({ companyId, initial }: { companyId: string; 
       fetch(api, { cache: "no-store" }).catch(() => null),
       fetchCompanyBackups(companyId, (u, i) => fetch(u, i)),
     ]);
-    if (!res) return { error: "The server couldn't be reached. Reload the page." };
-    if (!res.ok) return { error: await errorOf(res) };
-    return { view: (await res.json()) as CompanyAutoView, files: list };
+    const a = await viewAnswer(res);
+    return "view" in a ? { view: a.view, files: list } : { error: a.error };
   }
   const shown = (v: CompanyAutoView) => { setView(v); setForm(formOf(v)); };
   const show = (mine: number) => (r: Awaited<ReturnType<typeof read>>) => {
@@ -91,18 +107,18 @@ export function CompanyAutoSection({ companyId, initial }: { companyId: string; 
     read().then(show(mine));
     return () => { alive.current = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [companyId]);
+  }, [companyId, refresh]);
 
   /** A change's answer is the new view (or a refusal); a 409 means the page was out of date, so it is read again. */
   async function put(body: unknown, kind: "toggle" | "save", done: string) {
     setBusy(kind); setError(null); setNote(null);
     try {
       const res = await fetch(api, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
+      const a = await viewAnswer(res);
       if (!alive.current) return;
-      if (!res) { setError("The server couldn't be reached. Try again."); return; }
-      if (!res.ok) { setError(await errorOf(res)); if (res.status === 409) await reload(); return; }
+      if ("error" in a) { setError(a.error); if (a.status === 409) await reload(); return; }
       seq.current++;
-      shown((await res.json()) as CompanyAutoView);
+      shown(a.view);
       setNote(done);
     } finally { if (alive.current) setBusy(null); }
   }
