@@ -6,7 +6,8 @@ import { NavHeader } from "../nav-header";
 import { loadManaged } from "./load";
 import { CompaniesView } from "./companies-view";
 import { adminHref } from "./admin-path";
-import { companyCounts, thisServerRow } from "./list-rows";
+import { companyCounts, otherServerRows, thisServerRow } from "./list-rows";
+import { listOtherServers } from "@/lib/directory/other-servers";
 import { autoBackupNotices } from "@/lib/backup/auto-notices";
 import { AutoBackupNotices } from "./auto-backup-notices";
 
@@ -23,7 +24,10 @@ export default async function Admin() {
   // Card #796 S5b: automatic backups waiting for the server's key, and (server administrators) the schedules off
   // with nobody's choice, each with Turn on.
   const notices = await autoBackupNotices();
-  const servers = isServerAdmin ? [thisServerRow(await thisServer(), publicAddress()?.siteUrl ?? null, o.companies.length)] : [];
+  // Card #613 slice 2: this server first, then the other servers added here (by name), each opening at its own address.
+  const servers = isServerAdmin
+    ? [thisServerRow(await thisServer(), publicAddress()?.siteUrl ?? null, o.companies.length), ...otherServerRows(await listOtherServers())]
+    : [];
   return (
     <>
       <NavHeader admin={true} />

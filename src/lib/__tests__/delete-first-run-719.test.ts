@@ -45,7 +45,7 @@ describe("card #719: fresh-server recovery with deleted flags in the logins back
     // The old server's two backups.
     const schedulePayload = await runInSchedule(first, () => svc.snapshotPayload());
     const logins = structuredClone(await svc.directoryPayload());
-    expect(logins.format).toBe(9); // card #796: 9 adds the company backup part; card #753: 8 adds the server part; card #719 2b: 7 adds the tombstones
+    expect(logins.format).toBe(10); // card #796 (card #613 slice 2: 10 adds the other servers): 9 adds the company backup part; card #753: 8 adds the server part; card #719 2b: 7 adds the tombstones
     const d = logins.directory!;
     d.schedules.find((s) => s.id === MAIN)!.deletedAt = "2026-12-01T00:00:00.000Z";
     d.companies.find((c) => c.id === MAIN_CO)!.deletedAt = "2026-12-01T00:00:00.000Z";

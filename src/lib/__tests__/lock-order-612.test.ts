@@ -27,6 +27,8 @@ import { ERASE_SQL, dropSchemaSql } from "@/lib/directory/erase";
 import { COMPANY_RESTORE_SQL } from "@/lib/directory/company-restore";
 import { REBUILD_TX1_LOCKS } from "@/lib/directory/rebuild";
 import { FIRST_RUN_LOCK_SQL, FIRST_RUN_READY_SQL, scheduleRowsSql } from "@/lib/directory/provision";
+import { OTHER_SERVERS_ADD_LOCK_SQL, OTHER_SERVERS_WRITE_LOCK_SQL } from "@/lib/directory/other-servers";
+import { OTHER_SERVERS_RESTORE_LOCK_SQL } from "@/lib/backup/other-servers-part";
 
 type Variant = "r3" | "r4" | "r5";
 type Step = { label: string; sql: string; params?: unknown[] };
@@ -827,6 +829,53 @@ describe("card #753 slice D2: a company restore's directory transaction and eras
       }
     }
     expect(runs).toBeGreaterThan(60);
+    expect(findings.map(describeFinding)).toEqual([]);
+  }, 600_000);
+});
+
+/** Card #613 slice 2: the other servers' list. Its writers run in dirWrite (actor login, epoch), then lock the list
+ *  (an add SHARE ROW EXCLUSIVE, so two adds count one after the other; an edit or a remove ROW EXCLUSIVE). Both
+ *  logins restores take the list EXCLUSIVE last, after the logins and the company backup tables. */
+function otherServerWriter(kind: "add" | "edit"): Actor {
+  return dirWriter("r5", `${kind}OtherServer`, { logins: ["lC"], write: kind === "add"
+    ? [s("SHARE ROW EXCLUSIVE other_servers", OTHER_SERVERS_ADD_LOCK_SQL),
+      s("count", `SELECT count(*) FROM yosched_dir."other_servers"`),
+      s("INSERT", `INSERT INTO yosched_dir."other_servers" ("id", "name", "address", "updatedAt") VALUES (md5(random()::text), 'X', 'https://' || md5(random()::text) || '.example.com', now())`)]
+    : [s("ROW EXCLUSIVE other_servers", OTHER_SERVERS_WRITE_LOCK_SQL),
+      s("UPDATE", `UPDATE yosched_dir."other_servers" SET "name" = 'Y', "updatedAt" = now() WHERE "id" = 'os-harness'`)] });
+}
+const listRestoreSteps = (): Step[] => [
+  s("EXCLUSIVE company_backup_keys", `LOCK TABLE yosched_dir."company_backup_keys" IN EXCLUSIVE MODE`),
+  s("EXCLUSIVE company_backup_settings", `LOCK TABLE yosched_dir."company_backup_settings" IN EXCLUSIVE MODE`),
+  s("EXCLUSIVE other_servers", OTHER_SERVERS_RESTORE_LOCK_SQL),
+  s("replace the list", `CREATE TEMP TABLE os_snap ON COMMIT DROP AS SELECT * FROM yosched_dir."other_servers"; DELETE FROM yosched_dir."other_servers";
+    INSERT INTO yosched_dir."other_servers" SELECT * FROM os_snap`),
+];
+function replaceDirectoryWithList(): Actor {
+  const base = replaceDirectory("r5");
+  const at = base.steps.findIndex((x) => x.label === "rotate the epoch");
+  return { ...base, name: "replaceDirectory (with the other servers)", steps: [...base.steps.slice(0, at), ...listRestoreSteps(), ...base.steps.slice(at)] };
+}
+function firstRunDirectoryWithList(): Actor {
+  return { name: "first-run logins restore (with the other servers)", restore: true, steps: [
+    s("ACCESS EXCLUSIVE logins", `LOCK TABLE yosched_dir."logins" IN ACCESS EXCLUSIVE MODE`),
+    s("count logins", `SELECT count(*) FROM yosched_dir."logins"`),
+    ...listRestoreSteps(),
+  ] };
+}
+
+describe("card #613 slice 2: the other servers' writes and the logins restores", () => {
+  it("an add and an edit against both logins restores and against each other, both start orders, every pause point: no finding", async () => {
+    await pg.admin.query(`INSERT INTO yosched_dir."other_servers" ("id", "name", "address", "updatedAt") VALUES ('os-harness', 'H', 'https://harness.example.com', now()) ON CONFLICT DO NOTHING`);
+    const add = otherServerWriter("add"), edit = otherServerWriter("edit");
+    const findings: Finding[] = [];
+    let runs = 0;
+    for (const [A, B] of [[add, replaceDirectoryWithList()], [edit, replaceDirectoryWithList()], [add, firstRunDirectoryWithList()], [edit, firstRunDirectoryWithList()], [add, add], [add, edit]] as const) {
+      for (const [x, y] of [[A, B], [B, A]]) {
+        for (let k = 0; k <= x.steps.length; k++) { runs++; findings.push(...await runPair(x, y, k)); }
+      }
+    }
+    expect(runs).toBeGreaterThan(100);
     expect(findings.map(describeFinding)).toEqual([]);
   }, 600_000);
 });

@@ -263,3 +263,15 @@ model CompanyBackupStatus {
 
   @@map("company_backup_status")
 }
+
+/// Card #613 slice 2: another server, as a link on this server's Admin home (its name and its own web address, an
+/// http or https origin). Carried in the server's backup (directory format 10).
+model OtherServer {
+  id        String   @id @default(cuid())
+  name      String   @db.VarChar(100)
+  address   String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
+
+  @@map("other_servers")
+}

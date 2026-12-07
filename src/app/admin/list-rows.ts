@@ -1,4 +1,6 @@
 import type { ThisServer } from "@/lib/directory/server-overview";
+import type { OtherServer } from "@/lib/directory/other-servers";
+import { otherServerOpenHref } from "@/lib/other-server-href";
 import { ADMIN_PATH, adminHref } from "./admin-path";
 
 // Card #613: the rows of the Servers and Companies lists (the Admin home and the All pages). Plain (no
@@ -29,3 +31,13 @@ export function companyRows(companies: CompanyListRow[]) {
   return companies.map((c) => ({ key: c.id, href: adminHref(c.slug), name: c.name,
     meta: `${c.slug} · ${count(c.schedules, "schedule", "schedules")} · ${count(c.admins, "administrator", "administrators")}` }));
 }
+
+/** Card #613 slice 2: another server: its name and address, opening its own Admin page at its own address. */
+export function otherServerRows(servers: Pick<OtherServer, "id" | "name" | "address">[]) {
+  return servers.map((s) => ({ key: s.id, href: otherServerOpenHref(s.address), name: s.name, meta: `${s.address} · sign in there`, external: true }));
+}
+
+/** What the page hands the browser about another server (Edit and Remove send updatedAt back). */
+export type OtherServerView = { id: string; name: string; address: string; updatedAt: string };
+export const otherServerViews = (servers: OtherServer[]): OtherServerView[] =>
+  servers.map((s) => ({ id: s.id, name: s.name, address: s.address, updatedAt: s.updatedAt.toISOString() }));

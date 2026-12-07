@@ -83,7 +83,7 @@ describe("card #683: the logins backup carries the names and addresses (format 5
   it("every active company, ready schedule and address they ever had", async () => {
     await renameSb("b2", "B two");
     const p = await file();
-    expect(p.format).toBe(9); // card #796: 9 adds the company backup part; card #753: 8 adds the server part; card #719 2b: 7 adds the tombstones; card #719: 6 adds the deleted flags
+    expect(p.format).toBe(10); // card #796 (card #613 slice 2: 10 adds the other servers): 9 adds the company backup part; card #753: 8 adds the server part; card #719 2b: 7 adds the tombstones; card #719: 6 adds the deleted flags
     expect(p.directory).toEqual({
       companies: [{ id: CO, slug: "main", name: "Main", deletedAt: null }],
       schedules: [{ id: SB, companyId: CO, slug: "b2", name: "B two", schemaName: SB_SCHEMA, deletedAt: null, deletedWithCompany: false },
@@ -105,7 +105,7 @@ describe("card #683: the logins backup carries the names and addresses (format 5
     expect(() => validateDirectoryPayload(structuredClone(good), migrations)).not.toThrow();
     const bad: ((p: DirectoryPayload) => void)[] = [
       (p) => { delete p.directory; },
-      (p) => { p.format = 4; delete p.server; delete p.companyBackup; },
+      (p) => { p.format = 4; delete p.server; delete p.companyBackup; delete p.otherServers; },
       (p) => { (p.directory as unknown as Record<string, unknown>).extra = []; },
       (p) => { p.directory!.companies[0].name = " "; },
       (p) => { p.directory!.companies.push({ ...p.directory!.companies[0] }); },
@@ -205,7 +205,7 @@ describe("card #683: a restore merges the names and addresses", () => {
 
   it("a format-4 file leaves the names and addresses alone", async () => {
     const p = await file();
-    p.format = 4; delete p.server; delete p.companyBackup;
+    p.format = 4; delete p.server; delete p.companyBackup; delete p.otherServers;
     delete p.directory;
     await renameSb("later", "Later");
     const before = await names();

@@ -95,12 +95,15 @@ export function LinkList({ rows, empty }: { rows: ListRow[]; empty: string }) {
     <ul className="divide-y divide-slate-700 overflow-hidden rounded-lg border border-slate-700">
       {rows.map((r) => (
         <li key={r.key}>
-          <a href={`${BASE_PATH}${r.href}`} className="flex items-center justify-between gap-4 px-5 py-4 hover:bg-slate-800/70">
+          <a href={rowHref(r)} {...(r.external ? { target: "_blank", rel: "noopener noreferrer", "data-other-server": r.key } : {})}
+            className="flex items-center justify-between gap-4 px-5 py-4 hover:bg-slate-800/70">
             <span>
               <span className="block font-semibold text-slate-100">{r.name}</span>
               <span className="block text-sm text-slate-400">{r.meta}</span>
             </span>
-            <span aria-hidden className="text-2xl text-slate-500">›</span>
+            {r.external
+              ? <span className="text-sm text-sky-400">Open <span aria-hidden>↗</span></span>
+              : <span aria-hidden className="text-2xl text-slate-500">›</span>}
           </a>
         </li>
       ))}
@@ -110,7 +113,12 @@ export function LinkList({ rows, empty }: { rows: ListRow[]; empty: string }) {
 
 export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-export type ListRow = { key: string; href: string; name: string; meta: string };
+/** external (card #613 slice 2): another server's page, at that server's own address (an absolute href, opened in
+ *  a new tab with no opener and no referrer); every other row is a path on this server. */
+export type ListRow = { key: string; href: string; name: string; meta: string; external?: boolean };
+
+/** Where a row goes: an external row's own address, else the path under this server's BASE_PATH. */
+export const rowHref = (r: ListRow) => (r.external ? r.href : `${BASE_PATH}${r.href}`);
 
 /** Card #613: how many rows a list on the Admin home shows before the rest go into its dropdown and its
  *  All page. A fixed display size, not a setting. */
@@ -135,7 +143,13 @@ function JumpMenu({ rows, label }: { rows: ListRow[]; label: string }) {
   const [to, setTo] = useState("");
   return (
     <form className="flex flex-wrap items-center gap-2" data-jump-menu=""
-      onSubmit={(e) => { e.preventDefault(); if (to) window.location.assign(`${BASE_PATH}${to}`); }}>
+      onSubmit={(e) => {
+        e.preventDefault();
+        const r = rows.find((x) => x.href === to);
+        if (!r) return;
+        if (r.external) window.open(r.href, "_blank", "noopener,noreferrer"); // card #613 slice 2: another server
+        else window.location.assign(rowHref(r));
+      }}>
       <select aria-label={label} value={to} onChange={(e) => setTo(e.target.value)} className={`${inputClass} w-72 max-w-full`}>
         <option value="">{label}</option>
         {rows.map((r) => <option key={r.key} value={r.href}>{r.name}</option>)}

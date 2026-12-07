@@ -26,6 +26,8 @@ vi.mock("@/lib/auth-guard", () => ({ getDirectorySession: async () => session.va
 vi.mock("@/lib/directory/manage-overview", () => ({ manageOverview: async () => overview.value }));
 // Card #613: the Servers section and this server's page read the server's own data.
 vi.mock("@/lib/directory/server-overview", () => ({ thisServer: async () => ({ id: "a".repeat(24), name: "Main Server", admins: [{ id: "l1", name: "Alex Admin", email: "user-1@example.com" }] }) }));
+// Card #613 slice 2: the Admin home also lists the other servers (none here).
+vi.mock("@/lib/directory/other-servers", async (orig) => ({ ...(await orig<typeof import("@/lib/directory/other-servers")>()), listOtherServers: async () => [] }));
 vi.mock("@/lib/directory/logins", () => ({ schedulesForLogin: async () => [] }));
 
 const ROOT = path.resolve(__dirname, "../../../..");

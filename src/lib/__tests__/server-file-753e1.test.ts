@@ -578,7 +578,7 @@ describe("card #753 E1: the server file", () => {
     ]);
     const next = await (await sb()).buildServerBackup(); // PLAN test 13
     const nd = next.directory as unknown as { format: number; companyBackup: unknown; server: { backup: { autoChosenAt: string | null } } };
-    expect(nd.format).toBe(9);
+    expect(nd.format).toBe(10); // card #613 slice 2
     expect(nd.companyBackup).toEqual((F.directory as { companyBackup: unknown }).companyBackup);
     expect(nd.server.backup.autoChosenAt).toBe("2026-11-17T02:00:00.000Z");
   }, T);

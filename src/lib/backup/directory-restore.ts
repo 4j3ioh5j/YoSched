@@ -16,13 +16,16 @@ import { buildDirectoryPayload, dirMigrations, readyScheduleSchemas, restoreServ
 import { blankCredentials } from "./logins-restore";
 import { restoreServerPart } from "./server-part";
 import { lockCompanyBackupTables, restoreCompanyBackupPart } from "./company-backup-part";
+import { restoreOtherServersPart } from "./other-servers-part";
 import { ensureServerBackupRows } from "./server-rows";
 import { lockAddresses, lockDirectoryMeta, restoreDirectoryMeta, type MetaRestoreResult } from "./directory-meta";
 import { ROTATE_DIR_EPOCH_SQL, isServerAdminGuardViolation, newEpochValue } from "../directory/logins";
 
 /** skippedCompanyAdmins (card #612 S4): roles in a format-4 file for companies this server doesn't have. */
 /** Card #683: plus the names and addresses a format-5 file changed or couldn't apply (MetaRestoreResult). */
-export type DirectoryRestoreResult = { logins: number; linksSet: number; unlinked: number; skippedLinks: number; skippedCompanyAdmins: number; safetyFile: string } & MetaRestoreResult;
+export type DirectoryRestoreResult = { logins: number; linksSet: number; unlinked: number; skippedLinks: number; skippedCompanyAdmins: number; safetyFile: string;
+  /** Card #613 slice 2: entries of the file's list of other servers left out (this server's own address). */
+  otherServersSkipped: number } & MetaRestoreResult;
 
 export const NO_USABLE_ADMIN = "Restoring this logins backup would leave no server administrator who can sign in. Nothing was changed.";
 export const CALLER_LOCKED_OUT = "After this restore you could not manage sign-ins yourself, so it wasn't done. Nothing was changed.";
@@ -123,6 +126,8 @@ export async function replaceDirectory(db: Db, payload: DirectoryPayload, secret
   const meta = await restoreDirectoryMeta(db, payload);
   // Card #796: a format-9 file also sets each company's backup key and settings (companies here only).
   if (payload.format >= 9) { await lockCompanyBackupTables(db, "EXCLUSIVE"); await restoreCompanyBackupPart(db, payload); }
+  // Card #613 slice 2: a format-10 file also replaces the list of other servers (its lock last).
+  const { skipped: otherServersSkipped } = await restoreOtherServersPart(db, payload);
   // Every session and trusted device on the server ends, the caller's included.
   await db.exec(ROTATE_DIR_EPOCH_SQL, newEpochValue());
 
@@ -138,5 +143,5 @@ export async function replaceDirectory(db: Db, payload: DirectoryPayload, secret
     opts.actor.loginId);
   if (!ok) throw new BackupConflictError(CALLER_LOCKED_OUT);
 
-  return { logins: rows.length, linksSet, unlinked, skippedLinks, skippedCompanyAdmins, safetyFile, ...meta };
+  return { logins: rows.length, linksSet, unlinked, skippedLinks, skippedCompanyAdmins, safetyFile, otherServersSkipped, ...meta };
 }

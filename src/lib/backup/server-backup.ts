@@ -207,7 +207,7 @@ export function validateServerBackup(raw: unknown, dirApplied: string[]): Server
   const server = sv as { id: string; name: string };
 
   const dir = validateDirectoryPayload(p.directory, dirApplied);
-  if ((dir.format !== 8 && dir.format !== 9) || !dir.directory || !dir.server) fail("The server backup's sign-ins part is damaged"); // card #796: 9 adds company backup keys and settings
+  if ((dir.format !== 8 && dir.format !== 9 && dir.format !== 10) || !dir.directory || !dir.server) fail("The server backup's sign-ins part is damaged"); // card #796: 9 adds company backup keys and settings; card #613 slice 2: 10 adds the other servers
   if (dir.server!.id !== server.id || dir.server!.name !== server.name) fail("The server backup's parts name different servers");
   const meta = dir.directory!;
   const metaCompanies = new Set(meta.companies.map((c) => c.id));

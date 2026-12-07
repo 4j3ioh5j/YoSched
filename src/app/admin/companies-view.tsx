@@ -12,6 +12,7 @@ import { ErasedLine, ErasePanel } from "./erase-panel";
 import { formOf, useDirRequest } from "./use-dir-request";
 import { SavedBackupsPanel, savedBackupsKey } from "./saved-backups";
 import { ErrorLine, FormButtons, NameAndAddress, Section, ShortList, plural, type ListRow } from "./parts";
+import { AddServerPanel, OTHER_SERVERS_HELP } from "./other-servers";
 import { ALL_COMPANIES_HREF, ALL_SERVERS_HREF, THIS_SERVER_HREF, companyRows, type CompanyListRow } from "./list-rows";
 
 // Card #719: the companies page. The list of companies (each opens its own page) and the actions
@@ -27,7 +28,7 @@ import { ALL_COMPANIES_HREF, ALL_SERVERS_HREF, THIS_SERVER_HREF, companyRows, ty
 // title and crumbs are its header (server-header.tsx).
 
 export type { CompanyListRow };
-type Open = "new-company" | "import-company" | "rebuild" | `erase:${string}` | `backups:${string}` | null;
+type Open = "add-server" | "new-company" | "import-company" | "rebuild" | `erase:${string}` | `backups:${string}` | null;
 type Person = { email: string | null; name: string; reason: string };
 type Rebuilt = { companies: number; schedules: number; skipped: { kind: string; id: string; name: string; reason: string }[]; skippedAddresses: number;
   /** Card #719 2b (shown since card #727); an older server's answer has neither. */
@@ -59,7 +60,7 @@ export function RebuildResult({ rebuilt }: { rebuilt: Rebuilt }) {
 
 export function CompaniesView({ view = "admin", isServerAdmin, servers = [], companies, rebuilding, deleted = [], erased = [], zone = "UTC", initialOpen = null }:
   { view?: "admin" | "server"; isServerAdmin: boolean;
-    /** Card #613: the Servers list (server administrators only; this server's row today). */
+    /** Card #613: the Servers list (server administrators only): this server's row, then (slice 2) the others. */
     servers?: ListRow[];
     companies: CompanyListRow[]; rebuilding: RebuildingSchedule[]; deleted?: DeletedItem[]; erased?: ErasedItem[];
     /** The time zone the Deleted list's times are shown in. */
@@ -153,8 +154,12 @@ export function CompaniesView({ view = "admin", isServerAdmin, servers = [], com
       <ErasedLine name={erasedName} />
 
       {view === "admin" && isServerAdmin && (
-        <Section title="Servers" data-servers-section=""
-          actions={<a href={`${BASE_PATH}${THIS_SERVER_HREF}`} className={buttonClass("secondary")} data-server-maintenance-link="">Server maintenance</a>}>
+        <Section title="Servers" help={OTHER_SERVERS_HELP} data-servers-section=""
+          actions={<>
+            <Button variant="primary" onClick={() => toggle("add-server")} data-add-server-open="">Add server</Button>
+            <a href={`${BASE_PATH}${THIS_SERVER_HREF}`} className={buttonClass("secondary")} data-server-maintenance-link="">Server maintenance</a>
+          </>}>
+          {open === "add-server" && <div className="mb-6"><AddServerPanel req={req} onCancel={() => show(null)} /></div>}
           <ShortList rows={servers} empty="No servers." pick="Open a server…" all={{ href: ALL_SERVERS_HREF, label: "All servers" }} />
         </Section>
       )}

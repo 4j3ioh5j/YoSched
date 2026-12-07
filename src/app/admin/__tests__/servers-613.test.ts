@@ -41,6 +41,8 @@ vi.mock("@/lib/directory/server-overview", () => ({
 }));
 const address = vi.hoisted(() => ({ value: "https://devbox-1.example" as string | null }));
 vi.mock("@/lib/public-address", () => ({ publicAddress: () => (address.value ? { siteUrl: address.value } : null) }));
+// Card #613 slice 2: the other servers (none here; their own tests are servers-other-613s2).
+vi.mock("@/lib/directory/other-servers", async (orig) => ({ ...(await orig<typeof import("@/lib/directory/other-servers")>()), listOtherServers: async () => [] }));
 
 const ROOT = path.resolve(__dirname, "../../../..");
 const company = (i: number) => ({ id: `c${i}`, slug: `company-${String(i).padStart(2, "0")}`, name: `Company ${String(i).padStart(2, "0")}` });
