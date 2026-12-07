@@ -85,19 +85,50 @@ describe("the server's own settings and backup", () => {
     expect(again.zone).toBe("America/Chicago");
   }, T);
 
+  it("once made, the server's rows are read without touching the first schedule's tables (review W1)", async () => {
+    const { readServerAutoState } = await import("../backup/server-auto");
+    await readServerAutoState();
+    await q("BEGIN");
+    await q(`LOCK TABLE public.backup_settings, public.scheduling_preferences, public.backup_status IN ACCESS EXCLUSIVE MODE`);
+    try {
+      const r = await Promise.race([readServerAutoState().then(() => "read"), new Promise((res) => setTimeout(() => res("waited"), 3000))]);
+      expect(r).toBe("read");
+    } finally { await q("ROLLBACK"); }
+  }, T);
+
+  it("a page opened before another change of the server's backup settings is refused (409) and changes nothing (review W2)", async () => {
+    const { saveServerAutoSettings, readServerAutoState, getServerAutoView } = await import("../backup/server-auto");
+    const { AutoConflictError } = await import("../backup/auto-service");
+    const zone = (await readServerAutoState()).storedZone;
+    const before = (await getServerAutoView()).version;
+    expect(typeof before).toBe("string");
+    const a = { autoTime: "03:30", keepDaily: 9, keepWeekly: 2, keepMonthly: 1, keepSafety: 3 };
+    await saveServerAutoSettings(await actor(), a, zone, zone, before);
+    const after = (await getServerAutoView()).version;
+    expect(after).not.toBe(before);
+    // The other tab still shows the old version: its save is refused, the newer keep count stays.
+    await expect(saveServerAutoSettings(await actor(), { ...a, keepDaily: 4 }, zone, zone, before)).rejects.toBeInstanceOf(AutoConflictError);
+    // A page from before this check (no version) is refused too, and reloads.
+    await expect(saveServerAutoSettings(await actor(), { ...a, keepDaily: 4 }, zone, zone, undefined)).rejects.toBeInstanceOf(AutoConflictError);
+    expect((await readServerAutoState()).settings.keepDaily).toBe(9);
+    await saveServerAutoSettings(await actor(), { ...a, keepDaily: 5 }, zone, zone, after);
+    expect((await readServerAutoState()).settings.keepDaily).toBe(5);
+  }, T);
+
   it("a change rechecks the session and the server-administrator role, and refuses a stale time zone", async () => {
-    const { saveServerAutoSettings, readServerAutoState, setServerName } = await import("../backup/server-auto");
+    const { saveServerAutoSettings, readServerAutoState, setServerName, getServerAutoView: svcView } = await import("../backup/server-auto");
     const { NotServerAdminError, SessionEndedError } = await import("@/lib/directory/dir-write");
     const { AutoConflictError } = await import("../backup/auto-service");
+    const ver = async () => (await svcView()).version;
     const v = { autoTime: "05:00", keepDaily: 1, keepWeekly: 0, keepMonthly: 0, keepSafety: 3 };
-    await expect(saveServerAutoSettings(await actor("luser"), v, "America/Chicago", "America/Chicago")).rejects.toBeInstanceOf(NotServerAdminError);
-    await expect(saveServerAutoSettings({ ...(await actor()), sv: 999 }, v, "America/Chicago", "America/Chicago")).rejects.toBeInstanceOf(SessionEndedError);
-    await expect(saveServerAutoSettings(await actor(), v, "UTC", "America/Chicago")).rejects.toBeInstanceOf(AutoConflictError);
-    await expect(saveServerAutoSettings(await actor(), v, "America/Chicago", "Not/AZone")).rejects.toThrow(/time zone/);
+    await expect(saveServerAutoSettings(await actor("luser"), v, "America/Chicago", "America/Chicago", await ver())).rejects.toBeInstanceOf(NotServerAdminError);
+    await expect(saveServerAutoSettings({ ...(await actor()), sv: 999 }, v, "America/Chicago", "America/Chicago", await ver())).rejects.toBeInstanceOf(SessionEndedError);
+    await expect(saveServerAutoSettings(await actor(), v, "UTC", "America/Chicago", await ver())).rejects.toBeInstanceOf(AutoConflictError);
+    await expect(saveServerAutoSettings(await actor(), v, "America/Chicago", "Not/AZone", await ver())).rejects.toThrow(/time zone/);
     await expect(setServerName(await actor("luser"), "Mine")).rejects.toBeInstanceOf(NotServerAdminError);
     await expect(setServerName(await actor(), "   ")).rejects.toThrow(/name/);
     expect((await readServerAutoState()).settings.autoTime).toBe("03:30");
-    await saveServerAutoSettings(await actor(), v, "America/Chicago", "UTC");
+    await saveServerAutoSettings(await actor(), v, "America/Chicago", "UTC", await ver());
     const s = await readServerAutoState();
     expect(s.settings).toMatchObject(v);
     expect(s.zone).toBe("UTC");
@@ -147,7 +178,7 @@ describe("the server's own settings and backup", () => {
     const me = await ident();
     file.server!.id = "a".repeat(24); // another server's id: a restore never takes it
     await server.setServerName(await actor(), "Renamed");
-    await server.saveServerAutoSettings(await actor(), { autoTime: "06:00", keepDaily: 2, keepWeekly: 0, keepMonthly: 0, keepSafety: 1 }, "UTC", "UTC");
+    await server.saveServerAutoSettings(await actor(), { autoTime: "06:00", keepDaily: 2, keepWeekly: 0, keepMonthly: 0, keepSafety: 1 }, "UTC", "UTC", (await server.getServerAutoView()).version);
     for (const d of ["01", "02", "03", "04"]) writeFileSync(path.join(logins(), `pre-restore-2020-01-${d}T00-00-00-000Z.yosched-backup`), "old");
 
     const r = await svc.restoreDirectory(await encodeBackup(file, PASS), PASS, null, await actor());

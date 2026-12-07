@@ -20,6 +20,11 @@ export const dirDb = (): Db => ({
  *  Idempotent and safe to run concurrently (ON CONFLICT DO NOTHING). Never inside a REPEATABLE READ
  *  transaction (a concurrent insert would fail it): run it first, on its own or in a READ COMMITTED one. */
 export async function ensureServerBackupRows(db: Db = dirDb()): Promise<void> {
+  // Once both rows exist, never touch the first schedule's tables again (a lock there must not hold up
+  // the server's reads: code review of card #753 slice A, W1).
+  const [made] = await db.query<{ n: number }>(`SELECT ((SELECT count(*) FROM yosched_dir."server_backup_settings" WHERE "id" = 'default')
+    + (SELECT count(*) FROM yosched_dir."server_backup_status" WHERE "id" = 'default'))::int AS n`);
+  if (made?.n === 2) return;
   const [{ b, p, s }] = await db.query<{ b: string | null; p: string | null; s: string | null }>(
     `SELECT to_regclass('public."backup_settings"')::text AS b, to_regclass('public."scheduling_preferences"')::text AS p, to_regclass('public."backup_status"')::text AS s`);
   const zone = p ? `(SELECT sp."timeZone" FROM public."scheduling_preferences" sp ORDER BY sp."id" LIMIT 1)` : `NULL::text`;

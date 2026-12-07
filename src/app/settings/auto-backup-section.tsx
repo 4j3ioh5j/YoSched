@@ -19,6 +19,8 @@ export type AutoView = {
   /** Card #320: the stored zone (sent back as zoneAtLoad) and the zone in use (UTC while none is chosen). */
   storedZone: string | null;
   zone: string;
+  /** Card #753: the server's settings only: their version, sent back as versionAtLoad (a stale page gets a 409). */
+  version?: string;
   keepDaily: number; keepWeekly: number; keepMonthly: number; keepSafety: number;
   key: { keyId: string; createdAt: string | null; verifiedAt: string | null } | null;
   pendingKey: { keyId: string; createdAt: string | null } | null;
@@ -295,7 +297,7 @@ export function AutoBackupSection({ onError, api = "/api/backup/auto", serverZon
         <p className="text-xs text-slate-500">The newest backup is always kept. Backups you download yourself are never removed.</p>
         <button
           type="button" className={BTN} disabled={busy !== null || !dirty}
-          onClick={() => put({ zoneAtLoad: view.storedZone, ...(serverZone ? { timeZone: form.timeZone } : {}), autoTime: form.autoTime.trim(), keepDaily: Number(form.keepDaily), keepWeekly: Number(form.keepWeekly), keepMonthly: Number(form.keepMonthly), keepSafety: Number(form.keepSafety) }, "save")}
+          onClick={() => put({ zoneAtLoad: view.storedZone, ...(serverZone ? { timeZone: form.timeZone, versionAtLoad: view.version } : {}), autoTime: form.autoTime.trim(), keepDaily: Number(form.keepDaily), keepWeekly: Number(form.keepWeekly), keepMonthly: Number(form.keepMonthly), keepSafety: Number(form.keepSafety) }, "save")}
         >{busy === "save" ? "Saving…" : "Save"}</button>
       </div>
 

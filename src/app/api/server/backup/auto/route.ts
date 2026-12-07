@@ -27,7 +27,7 @@ async function handlePUT(req: Request) {
       if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 });
       const zone = body?.timeZone;
       if (zone !== null && typeof zone !== "string") return NextResponse.json({ error: "Choose a time zone from the list" }, { status: 400 });
-      await saveServerAutoSettings(r.actor, parsed.value, body?.zoneAtLoad, zone);
+      await saveServerAutoSettings(r.actor, parsed.value, body?.zoneAtLoad, zone, body?.versionAtLoad);
     }
   } catch (e) {
     return refusal(e);

@@ -49,9 +49,9 @@ describe("the server's backup routes", () => {
     const auto = await import("@/app/api/server/backup/auto/route");
     const { AutoConflictError } = await import("@/lib/backup/auto-service");
     const { SessionEndedError } = await import("@/lib/directory/dir-write");
-    const body = { zoneAtLoad: null, timeZone: "UTC", autoTime: "03:00", keepDaily: 7, keepWeekly: 4, keepMonthly: 12, keepSafety: 10 };
+    const body = { zoneAtLoad: null, versionAtLoad: "2026-12-07T00:00:00.000Z", timeZone: "UTC", autoTime: "03:00", keepDaily: 7, keepWeekly: 4, keepMonthly: 12, keepSafety: 10 };
     expect((await auto.PUT(put(body))).status).toBe(200);
-    expect(st.calls[0]).toEqual(["save", { loginId: "l1", sv: 1, ep: "e" }, { autoTime: "03:00", keepDaily: 7, keepWeekly: 4, keepMonthly: 12, keepSafety: 10 }, null, "UTC"]);
+    expect(st.calls[0]).toEqual(["save", { loginId: "l1", sv: 1, ep: "e" }, { autoTime: "03:00", keepDaily: 7, keepWeekly: 4, keepMonthly: 12, keepSafety: 10 }, null, "UTC", "2026-12-07T00:00:00.000Z"]);
     expect((await auto.PUT(put({ ...body, keepDaily: 0 }))).status).toBe(400);
     st.fail = new AutoConflictError("The time zone was changed since this page was opened. Reload the page.");
     expect((await auto.PUT(put(body))).status).toBe(409);

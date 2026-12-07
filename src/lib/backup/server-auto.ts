@@ -30,6 +30,7 @@ type SettingsRow = {
   keepDaily: number; keepWeekly: number; keepMonthly: number; keepSafety: number;
   publicKey: string | null; keyId: string | null; keyCreatedAt: Date | null; verifiedAt: Date | null;
   pendingPublicKey: string | null; pendingKeyId: string | null; pendingKeyCreatedAt: Date | null;
+  updatedAt: Date;
 };
 type StatusRow = { lastAutoAttemptAt: Date | null; lastAutoSuccessAt: Date | null; lastAutoError: string | null; lastBackupAt: Date | null };
 
@@ -103,6 +104,7 @@ export async function getServerAutoView(now = new Date()): Promise<AutoView> {
   }
   return {
     enabled: s.autoEnabled, autoTime: s.autoTime, storedZone, zone,
+    version: pending ? pending.updatedAt.toISOString() : undefined, // sent back as versionAtLoad
     keepDaily: s.keepDaily, keepWeekly: s.keepWeekly, keepMonthly: s.keepMonthly, keepSafety: s.keepSafety,
     key: s.keyId ? { keyId: s.keyId, createdAt: iso(s.keyCreatedAt), verifiedAt: iso(s.verifiedAt) } : null,
     pendingKey: pending?.pendingKeyId ? { keyId: pending.pendingKeyId, createdAt: iso(pending.pendingKeyCreatedAt) } : null,
@@ -119,13 +121,19 @@ async function serverWrite<T>(actor: ActorClaims, fn: Parameters<typeof dirWrite
 }
 
 /** The time, the zone and the keep counts. zoneAtLoad: the zone the page showed (null = none chosen);
- *  a page opened before another change of the zone is refused (409), as a schedule's is. */
-export async function saveServerAutoSettings(actor: ActorClaims, v: AutoSettingsInput, zoneAtLoad: unknown, timeZone: string | null): Promise<void> {
+ *  versionAtLoad: the settings' version the page showed (getServerAutoView's `version`). A page opened
+ *  before another change of these settings is refused (409) and reloads: it never overwrites newer
+ *  values (code review of card #753 slice A, W2). */
+export async function saveServerAutoSettings(actor: ActorClaims, v: AutoSettingsInput, zoneAtLoad: unknown, timeZone: string | null, versionAtLoad: unknown): Promise<void> {
   if (timeZone !== null && !isValidZone(timeZone)) throw new BackupFileError("Choose a time zone from the list");
   await serverWrite(actor, async (tx) => {
-    const [row] = await tx.$queryRawUnsafe<{ timeZone: string | null }[]>(`SELECT "timeZone" FROM yosched_dir."server_backup_settings" WHERE "id" = 'default' FOR UPDATE`);
+    const [row] = await tx.$queryRawUnsafe<{ timeZone: string | null; updatedAt: Date }[]>(`SELECT "timeZone", "updatedAt" FROM yosched_dir."server_backup_settings" WHERE "id" = 'default' FOR UPDATE`);
     if (zoneAtLoad === undefined || (zoneAtLoad ?? null) !== (row?.timeZone ?? null)) {
       throw new AutoConflictError("The time zone was changed since this page was opened. Reload the page.");
+    }
+    const shown = typeof versionAtLoad === "string" ? Date.parse(versionAtLoad) : NaN;
+    if (!row || shown !== row.updatedAt.getTime()) {
+      throw new AutoConflictError("The server's backup settings were changed since this page was opened. Reload the page.");
     }
     await tx.serverBackupSettings.update({ where: { id: ID }, data: { ...v, timeZone } });
   });

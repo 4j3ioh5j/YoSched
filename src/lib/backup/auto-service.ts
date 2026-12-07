@@ -147,6 +147,8 @@ export type AutoView = {
   /** Card #320: the stored zone (null = none chosen; send back as zoneAtLoad) and the zone in use. */
   storedZone: string | null;
   zone: string;
+  /** Card #753: the server's settings only: their version (sent back as versionAtLoad). */
+  version?: string;
   keepDaily: number; keepWeekly: number; keepMonthly: number; keepSafety: number;
   key: { keyId: string; createdAt: string | null; verifiedAt: string | null } | null;
   pendingKey: { keyId: string; createdAt: string | null } | null;
