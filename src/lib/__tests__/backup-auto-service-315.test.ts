@@ -38,6 +38,8 @@ vi.mock("@/lib/prisma", () => {
     if (!sql.includes("FOR UPDATE")) throw new Error("lock read without FOR UPDATE");
     return sql.includes('"autoTime"') ? [{ autoTime: h.settings!.autoTime }] : [{ timeZone: h.prefs!.timeZone }];
   };
+  // Card #796 S5: the switch-off rule reads the login's server administrator flag (only "ladmin" here).
+  p.$queryRawUnsafe = async (sql: string, id: string) => { if (!sql.includes("isServerAdmin")) throw new Error(`unexpected ${sql}`); return [{ sa: id === "ladmin" }]; };
   p.$transaction = async (fn: (tx: unknown) => unknown, opts?: unknown) => { h.txOpts.push(opts); return fn(p); };
   return { prisma: p };
 });
@@ -61,7 +63,11 @@ describe("automatic backup settings (card #315)", () => {
     const on = h.settings!.autoChosenAt as Date;
     expect(on).toBeInstanceOf(Date);
     h.settings!.autoChosenAt = null;
-    await setAutoEnabled(false);
+    // Card #796 S5 (decision #116): off only by a server administrator; nothing changes for anyone else.
+    await expect(setAutoEnabled(false)).rejects.toThrow(/Only a server administrator/);
+    await expect(setAutoEnabled(false, { loginId: "lsa" })).rejects.toThrow(/Only a server administrator/);
+    expect(h.settings).toMatchObject({ autoEnabled: true, autoChosenAt: null });
+    await setAutoEnabled(false, { loginId: "ladmin" });
     expect(h.settings!.autoEnabled).toBe(false);
     expect(h.settings!.autoChosenAt).toBeInstanceOf(Date);
   });
@@ -79,7 +85,7 @@ describe("automatic backup settings (card #315)", () => {
 
   it("saves the time and how many copies to keep", async () => {
     await saveAutoSettings({ autoTime: "01:00", keepDaily: 5, keepWeekly: 2, keepMonthly: 6, keepSafety: 3 }, null);
-    expect(await getAutoView()).toMatchObject({ autoTime: "01:00", keepDaily: 5, keepWeekly: 2, keepMonthly: 6, keepSafety: 3, enabled: false });
+    expect(await getAutoView()).toMatchObject({ autoTime: "01:00", keepDaily: 5, keepWeekly: 2, keepMonthly: 6, keepSafety: 3, enabled: true }); // card #796 S5: a row made by a save is nobody's choice: on
   });
 
   it("reads settings and status in one consistent (repeatable read) transaction", async () => {

@@ -1,7 +1,7 @@
 import { ScheduleRestoreError } from "@/lib/directory/schedule-restore";
 import { NextResponse } from "next/server";
 import { BackupConflictError, BackupFileError, MAX_KEY_FILE_BYTES } from "@/lib/backup/format";
-import { AutoConflictError } from "@/lib/backup/auto-service";
+import { AutoConflictError, AutoOffError } from "@/lib/backup/auto-service";
 import { MAX_UPLOAD_BYTES, NotEmptyError } from "@/lib/backup/service";
 
 // Card #314: shared request parsing and error mapping for the backup routes.
@@ -81,5 +81,6 @@ export function refusal(e: unknown): NextResponse {
   if (e instanceof BackupFileError) return NextResponse.json({ error: e.message }, { status: 422 });
   if (e instanceof NotEmptyError) return NextResponse.json({ error: e.message }, { status: 409 });
   if (e instanceof AutoConflictError) return NextResponse.json({ error: e.message }, { status: 409 });
+  if (e instanceof AutoOffError) return NextResponse.json({ error: e.message }, { status: 403 }); // card #796 S5
   throw e;
 }

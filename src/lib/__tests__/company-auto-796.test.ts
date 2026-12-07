@@ -293,7 +293,7 @@ describe("card #796 S4: the company's automatic backup settings (the company pag
     let res = await get(co.id);
     expect(res.status).toBe(200);
     let v = await res.json();
-    expect(v).toMatchObject({ enabled: false, chosen: false, autoTime: null, timeZone: null, effectiveTime: "00:00", zone: "UTC", keepDaily: 7, keepWeekly: 4, keepMonthly: 12, canSwitchOff: false });
+    expect(v).toMatchObject({ enabled: true, chosen: false, autoTime: null, timeZone: null, effectiveTime: "00:00", zone: "UTC", keepDaily: 7, keepWeekly: 4, keepMonthly: 12, canSwitchOff: false });
 
     res = await put(co.id, { enabled: true });
     expect(res.status).toBe(200);

@@ -69,7 +69,9 @@ export async function readCompanyAutoState(companyId: string): Promise<CompanyAu
   const live = !!c && c.status === "active" && !c.deletedAt;
   const settings: AutoSettings = {
     ...DEFAULT_AUTO,
-    autoEnabled: live && !!row?.autoEnabled,
+    // Card #796 S5: on until a person chooses (no row, or a row nobody chose for: this table was made with the
+    // "chosen" record, so a NULL there is never a choice). No migration, so a rollback build reads every file.
+    autoEnabled: live && (!row || !row.autoChosenAt || row.autoEnabled),
     autoTime: row?.autoTime ?? server?.autoTime ?? DEFAULT_AUTO.autoTime,
     keepDaily: row?.keepDaily ?? DEFAULT_AUTO.keepDaily, keepWeekly: row?.keepWeekly ?? DEFAULT_AUTO.keepWeekly, keepMonthly: row?.keepMonthly ?? DEFAULT_AUTO.keepMonthly,
     autoChosenAt: row?.autoChosenAt ?? null,
@@ -304,7 +306,7 @@ export async function saveCompanyAutoSettings(actor: ActorClaims, companyId: str
       ? typeof versionAtLoad === "string" && Date.parse(versionAtLoad) === row.updatedAt.getTime()
       : versionAtLoad === null;
     if (!fresh) throw new AutoConflictError(STALE);
-    await tx.companyBackupSettings.upsert({ where: { companyId }, create: { companyId, ...v }, update: v });
+    await tx.companyBackupSettings.upsert({ where: { companyId }, create: { companyId, ...v, autoEnabled: true }, update: v }); // card #796 S5: nobody's choice = on
   });
 }
 

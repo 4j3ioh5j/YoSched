@@ -34,7 +34,16 @@ export type AutoView = {
   autoFiles: number;
   keyFilesInFolder: string[];
   folderError: string | null;
+  /** Card #796 S5: a schedule's view only: false = the reader isn't a server administrator, who alone switches it off. */
+  canSwitchOff?: boolean;
 };
+
+/** Card #796 S5 (decision #116): what the section offers while automatic backups are on. */
+export function offControl(view: Pick<AutoView, "enabled" | "canSwitchOff">): "switch-off" | "server-admin-only" | null {
+  if (!view.enabled) return null;
+  return view.canSwitchOff === false ? "server-admin-only" : "switch-off";
+}
+export const OFF_SERVER_ADMIN_ONLY = "Only a server administrator can switch them off.";
 
 type LockedKey = { keyId: string; createdAt: string };
 export type LockedTo = { server: LockedKey | null; company: LockedKey | null };
@@ -258,7 +267,9 @@ export function AutoBackupSection({ onError, api = "/api/backup/auto", serverZon
           : <p>Key: {view.key ? `made ${day(view.key.createdAt, view.zone)} (${view.key.keyId})` : "none yet"}.</p>}
         <div className="flex gap-2 pt-1">
           {view.enabled
-            ? <button type="button" className={BTN_QUIET} disabled={busy !== null} onClick={() => put({ enabled: false }, "toggle")}>Switch off</button>
+            ? offControl(view) === "switch-off"
+              ? <button type="button" className={BTN_QUIET} disabled={busy !== null} onClick={() => put({ enabled: false }, "toggle")}>Switch off</button>
+              : <p className="text-xs text-slate-500" data-off-server-admin-only>{OFF_SERVER_ADMIN_ONLY}</p>
             : <button type="button" className={BTN} disabled={busy !== null || !canEnable} onClick={() => put({ enabled: true }, "toggle")}>Switch on</button>}
         </div>
       </div>

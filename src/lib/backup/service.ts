@@ -107,6 +107,21 @@ async function writeSafetyFile(bytes: Buffer, dir?: string): Promise<string> {
   return writeAtomic(dir ?? await backupDir(), `pre-restore-${stamp}.yosched-backup`, bytes);
 }
 
+type AutoSwitch = { autoEnabled: boolean; autoChosenAt: Date | null };
+const autoSwitchRow = async (db: Db): Promise<AutoSwitch | null> =>
+  (await db.query<AutoSwitch>(`SELECT "autoEnabled", "autoChosenAt" FROM "backup_settings" WHERE "id" = 'default'`))[0] ?? null;
+
+/** Card #796 S5: put the automatic backup's switch back as it was before the restore (no row then = on, nobody's
+ *  choice), writing only when the file changed it, so a restore that leaves the switch alone changes nothing else. */
+async function keepAutoSwitch(db: Db, before: AutoSwitch | null): Promise<void> {
+  const after = await autoSwitchRow(db);
+  const want = before ?? { autoEnabled: true, autoChosenAt: null };
+  const same = (a: AutoSwitch) => a.autoEnabled === want.autoEnabled && (a.autoChosenAt?.getTime() ?? null) === (want.autoChosenAt?.getTime() ?? null);
+  if (after ? same(after) : before === null) return;
+  await db.exec(`INSERT INTO "backup_settings" ("id", "autoEnabled", "autoChosenAt", "updatedAt") VALUES ('default', $1, $2, now())
+    ON CONFLICT ("id") DO UPDATE SET "autoEnabled" = EXCLUDED."autoEnabled", "autoChosenAt" = EXCLUDED."autoChosenAt"`, want.autoEnabled, want.autoChosenAt);
+}
+
 /** Replace everything with the file's contents. "initial" only on an empty install;
  *  "replace" first saves what is there now (encrypted with the same passphrase). */
 export async function restoreBackup(bytes: Buffer, passphrase: string, mode: "initial" | "replace", keyFile: Buffer | null = null, decoded?: unknown,
@@ -141,6 +156,9 @@ export async function restoreBackup(bytes: Buffer, passphrase: string, mode: "in
     const counts = validatePayload(payload, catalog, await appliedMigrations(db));
     let safetyFile: string | null = null;
     const loginsBefore = await linkedLogins(db);
+    // Card #796 S5 (review #5286 NOTE, decision #116): the automatic backup's switch as it is now, kept below
+    // unless a server administrator restores (no row = on, nobody's choice).
+    const autoBefore = await autoSwitchRow(db);
     await replaceAll(db, catalog, payload, secrets, async () => {
       if (mode === "initial") {
         const [row] = await db.query<{ n: number }>(`SELECT ((SELECT count(*) FROM "users") + (SELECT count(*) FROM "staff") + (SELECT count(*) FROM "assignments"))::int AS n`);
@@ -164,6 +182,8 @@ export async function restoreBackup(bytes: Buffer, passphrase: string, mode: "in
     const serverAdmin = by === true || (by !== undefined && (await db.query<{ sa: boolean }>(
       `SELECT "isServerAdmin" AS sa FROM yosched_dir."logins" WHERE "id" = $1`, by.loginId))[0]?.sa === true);
     if (serverAdmin) await reconcileServerSettingsAfterScheduleRestore(db, payload);
+    // Card #796 S5: only a server administrator switches automatic backups off, so a file never does it for anyone else.
+    else await keepAutoSwitch(db, autoBefore);
     const signInRulesSkipped = !serverAdmin && carriesOldSignInRules(payload);
     // Card #319 / #612 S2: every session of this schedule's logins ended above (their session
     // version moved). First-run setup also starts a new epoch for the whole server; a restore of

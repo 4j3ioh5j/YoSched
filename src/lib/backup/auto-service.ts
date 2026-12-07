@@ -25,8 +25,16 @@ export class AutoConflictError extends Error {
 type SettingsRow = Prisma.BackupSettingsGetPayload<object>;
 type StatusRow = Prisma.BackupStatusGetPayload<object>;
 
+/** Card #796 S5: only a server administrator may switch a schedule's automatic backups off (the owner's decision #116). */
+export const AUTO_OFF_NEEDS_SERVER_ADMIN = "Only a server administrator can switch off automatic backups.";
+export class AutoOffError extends Error {
+  readonly status = 403;
+  constructor() { super(AUTO_OFF_NEEDS_SERVER_ADMIN); this.name = "AutoOffError"; }
+}
+
 function toSettings(row: SettingsRow | null): AutoSettings {
-  if (!row) return { ...DEFAULT_AUTO };
+  // Card #796 S5: no row = nobody chose = on (no migration: a rollback build reads every file this one writes).
+  if (!row) return { ...DEFAULT_AUTO, autoEnabled: true };
   return {
     autoEnabled: row.autoEnabled, autoTime: row.autoTime,
     keepDaily: row.keepDaily, keepWeekly: row.keepWeekly, keepMonthly: row.keepMonthly, keepSafety: row.keepSafety,
@@ -57,7 +65,8 @@ export async function readAutoState(): Promise<AutoState & { pending: SettingsRo
  *  scheduling_preferences. Both rows exist afterwards, so FOR UPDATE always locks something. */
 async function lockTimeRows(tx: Prisma.TransactionClient): Promise<{ autoTime: string; storedZone: string | null }> {
   // Prisma upserts (not raw INSERTs): they fill @updatedAt, which has no database default.
-  await tx.backupSettings.upsert({ where: { id: ID }, create: { id: ID }, update: {} });
+  // Card #796 S5: a row made here is nobody's choice, so it is on, as no row was.
+  await tx.backupSettings.upsert({ where: { id: ID }, create: { id: ID, autoEnabled: true }, update: {} });
   if (!(await tx.schedulingPreferences.findFirst({ select: { id: true } }))) {
     await tx.schedulingPreferences.upsert({ where: { id: "default" }, create: { id: "default" }, update: {} });
   }
@@ -176,12 +185,15 @@ export type AutoView = {
   autoFiles: number;
   keyFilesInFolder: string[];
   folderError: string | null;
+  /** Card #796 S5: the schedule's view for a person only: whether they may switch it off (a server administrator). */
+  canSwitchOff?: boolean;
 };
 
 const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
 const shown = (k: ScheduleLockKeys["server"]) => (k ? { keyId: k.keyId, createdAt: k.keyCreatedAt } : null);
 
-export async function getAutoView(now = new Date()): Promise<AutoView> {
+/** viewer: who reads it (the schedule's Settings): the view then says whether they may switch it off (decision #116). */
+export async function getAutoView(now = new Date(), viewer?: { loginId: string }): Promise<AutoView> {
   const { settings: s, status: st, zone, storedZone } = await readAutoState();
   const lock = await scheduleLockKeys((await resolveSchedule()).id);
   const folder = await backupDir();
@@ -203,6 +215,7 @@ export async function getAutoView(now = new Date()): Promise<AutoView> {
     lastSuccessAt: iso(st.lastAutoSuccessAt), lastAttemptAt: iso(st.lastAutoAttemptAt), lastError: st.lastAutoError,
     health: autoHealth(now, s, st),
     folder, autoFiles, keyFilesInFolder, folderError,
+    ...(viewer ? { canSwitchOff: await isServerAdminTx(prisma, viewer.loginId) } : {}),
   };
 }
 
@@ -218,9 +231,19 @@ export async function saveAutoSettings(v: AutoSettingsInput, zoneAtLoad: unknown
 /** Switch on or off. Card #796: a person's switch records when (autoChosenAt), so switching on by default later
  *  never overrides a choice. Card #796 S2: switching on needs no key of the schedule's own (its files lock to the
  *  server's key; until that is made, each run records that it waits for it). */
-export async function setAutoEnabled(on: boolean): Promise<void> {
+export async function setAutoEnabled(on: boolean, by?: { loginId: string }): Promise<void> {
   const autoChosenAt = new Date();
-  await prisma.backupSettings.upsert({ where: { id: ID }, create: { id: ID, autoEnabled: on, autoChosenAt }, update: { autoEnabled: on, autoChosenAt } });
+  await prisma.$transaction(async (tx) => {
+    // Card #796 S5 (decision #116): off only by a server administrator, read here under that login's row lock.
+    if (!on && !(by && (await isServerAdminTx(tx, by.loginId, true)))) throw new AutoOffError();
+    await tx.backupSettings.upsert({ where: { id: ID }, create: { id: ID, autoEnabled: on, autoChosenAt }, update: { autoEnabled: on, autoChosenAt } });
+  }, { timeout: 10_000 });
+}
+
+async function isServerAdminTx(tx: Prisma.TransactionClient | typeof prisma, loginId: string, lock = false): Promise<boolean> {
+  const rows = await tx.$queryRawUnsafe<{ sa: boolean }[]>(
+    `SELECT "isServerAdmin" AS sa FROM yosched_dir."logins" WHERE "id" = $1${lock ? " FOR SHARE" : ""}`, loginId);
+  return rows[0]?.sa === true;
 }
 
 const p2 = (n: number) => String(n).padStart(2, "0");

@@ -320,7 +320,7 @@ describe("card #612 S5b: importing a company package", () => {
         expect({ t, n: await n(`SELECT count(*)::int n FROM ${s.schemaName}."${t}"`) }).toEqual({ t, n: rows.length });
       }
       expect((await q(`SELECT u."isActive", g.name FROM ${s.schemaName}.users u JOIN ${s.schemaName}.groups g ON g.id = u."groupId" WHERE u."loginId" = 'ladmin'`)).rows).toEqual([{ isActive: true, name: "Admin" }]);
-      expect(await n(`SELECT count(*)::int n FROM ${s.schemaName}.backup_settings WHERE "autoEnabled" OR "publicKey" IS NOT NULL`)).toBe(0);
+      expect(await n(`SELECT count(*)::int n FROM ${s.schemaName}.backup_settings WHERE NOT "autoEnabled" OR "autoChosenAt" IS NOT NULL OR "publicKey" IS NOT NULL`)).toBe(0); // card #796 S5: on, nobody's choice, no key
       const linked = (await q(`SELECT "loginId" FROM ${s.schemaName}.users WHERE "loginId" IS NOT NULL AND "loginId" <> 'ladmin' ORDER BY "loginId"`)).rows.map((r) => r.loginId);
       const log = (await q(`SELECT "targetLoginId" FROM yosched_dir.access_log WHERE "scheduleId" = $1 AND action = 'grant' AND "actorLoginId" = 'ladmin' ORDER BY "targetLoginId"`, [s.id])).rows.map((r) => r.targetLoginId);
       expect(log).toEqual(linked);

@@ -7,19 +7,19 @@ import { refusal } from "../http";
 
 // Card #315: automatic daily backups — what is set, how it is going, and changing it.
 async function handleGET() {
-  const { error } = await getSession("data:backup");
+  const { error, loginId } = await getSession("data:backup");
   if (error) return error;
-  return NextResponse.json(await getAutoView());
+  return NextResponse.json(await getAutoView(new Date(), { loginId }));
 }
 
 /** { enabled: boolean } switches on or off; otherwise the time and how many copies to keep. */
 async function handlePUT(req: Request) {
-  const { error } = await getSession("data:backup");
+  const { error, loginId } = await getSession("data:backup");
   if (error) return error;
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   try {
     if (body && typeof body.enabled === "boolean" && Object.keys(body).length === 1) {
-      await setAutoEnabled(body.enabled);
+      await setAutoEnabled(body.enabled, { loginId }); // card #796 S5: off only by a server administrator
     } else {
       const parsed = parseAutoSettings(body);
       if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 });
@@ -29,7 +29,7 @@ async function handlePUT(req: Request) {
   } catch (e) {
     return refusal(e);
   }
-  return NextResponse.json(await getAutoView());
+  return NextResponse.json(await getAutoView(new Date(), { loginId }));
 }
 
 export const GET = gated(handleGET);

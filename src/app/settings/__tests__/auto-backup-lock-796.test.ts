@@ -24,3 +24,17 @@ describe("which keys lock a schedule's automatic backups", () => {
     expect(src).toMatch(/const canEnable = !!view\.lockedTo \|\| !!view\.key\?\.verifiedAt;/);
   });
 });
+
+// Card #796 S5 (decision #116): only a server administrator switches a schedule's automatic backups off.
+describe("the Switch off control", () => {
+  it("shows for a server administrator, and for the server's own section (no canSwitchOff); others are told who can", async () => {
+    const { offControl, OFF_SERVER_ADMIN_ONLY } = await import("../auto-backup-section");
+    expect(offControl({ enabled: true, canSwitchOff: true })).toBe("switch-off");
+    expect(offControl({ enabled: true })).toBe("switch-off");
+    expect(offControl({ enabled: true, canSwitchOff: false })).toBe("server-admin-only");
+    expect(offControl({ enabled: false, canSwitchOff: false })).toBeNull();
+    expect(OFF_SERVER_ADMIN_ONLY).toBe("Only a server administrator can switch them off.");
+    const src = readFileSync(path.join(__dirname, "../auto-backup-section.tsx"), "utf8");
+    expect(src).toMatch(/offControl\(view\) === "switch-off"\s*\? <button[^>]*onClick=\{\(\) => put\(\{ enabled: false \}, "toggle"\)\}>Switch off<\/button>\s*: <p[^>]*data-off-server-admin-only>\{OFF_SERVER_ADMIN_ONLY\}<\/p>/);
+  });
+});

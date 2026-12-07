@@ -55,8 +55,8 @@ export async function copySchedule(o: {
         const catalog = await readCatalog(db);
         validatePayload(payload, catalog, await appliedMigrations(db));
         await replaceAll(db, catalog, payload, secrets, async () => {});
-        // The copy never backs up with the source's key: its administrator sets its own.
-        await db.exec(`UPDATE "backup_settings" SET "autoEnabled" = false, "autoChosenAt" = NULL, "publicKey" = NULL, "keyId" = NULL, "keyCreatedAt" = NULL, "verifiedAt" = NULL,
+        // The copy never backs up with the source's key. Card #796 S5: its automatic backup is on and nobody's choice yet.
+        await db.exec(`UPDATE "backup_settings" SET "autoEnabled" = true, "autoChosenAt" = NULL, "publicKey" = NULL, "keyId" = NULL, "keyCreatedAt" = NULL, "verifiedAt" = NULL,
           "pendingPublicKey" = NULL, "pendingKeyId" = NULL, "pendingKeyCreatedAt" = NULL, "updatedAt" = now()`);
         if (!o.withAccess) {
           // Nobody else signs in; their rows stay for history and staff links. The flip then gives the creator Admin.

@@ -231,8 +231,8 @@ export async function fillFromPackage(client: Client, backup: BackupPayload, tar
     validatePayload(backup, catalog, await appliedMigrations(db));
     await replaceAll(db, catalog, backup, secrets, async () => {});
     await hooks.afterReplace?.();
-    // The new schedule never backs up with the other server's key: its administrator sets its own.
-    await db.exec(`UPDATE "backup_settings" SET "autoEnabled" = false, "autoChosenAt" = NULL, "publicKey" = NULL, "keyId" = NULL, "keyCreatedAt" = NULL, "verifiedAt" = NULL,
+    // The new schedule never backs up with the other server's key. Card #796 S5: its automatic backup is on and nobody's choice yet.
+    await db.exec(`UPDATE "backup_settings" SET "autoEnabled" = true, "autoChosenAt" = NULL, "publicKey" = NULL, "keyId" = NULL, "keyCreatedAt" = NULL, "verifiedAt" = NULL,
       "pendingPublicKey" = NULL, "pendingKeyId" = NULL, "pendingKeyCreatedAt" = NULL, "updatedAt" = now()`);
     // The package's login ids are the other server's: every link is rewritten. In two steps, because
     // users.loginId is unique and a new id may be another row's old one.

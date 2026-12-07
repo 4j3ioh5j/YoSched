@@ -190,7 +190,7 @@ describe("card #612 S5a: importing a schedule package", () => {
       expect({ t, n: (await q(`SELECT count(*)::int n FROM ${s}."${t}"`)).rows[0].n }).toEqual({ t, n: rows.length });
     }
     expect((await q(`SELECT name FROM ${s}.staff ORDER BY id`)).rows).toEqual((await q(`SELECT name FROM public.staff ORDER BY id`)).rows);
-    expect((await q(`SELECT "autoEnabled", "publicKey", "keyId" FROM ${s}.backup_settings`)).rows).toEqual([{ autoEnabled: false, publicKey: null, keyId: null }]);
+    expect((await q(`SELECT "autoEnabled", "publicKey", "keyId" FROM ${s}.backup_settings`)).rows).toEqual([{ autoEnabled: true, publicKey: null, keyId: null }]); // card #796 S5: on, nobody's choice
     expect((await q(`SELECT u."isActive", g.name FROM ${s}.users u JOIN ${s}.groups g ON g.id = u."groupId" WHERE u."loginId" = 'ladmin'`)).rows).toEqual([{ isActive: true, name: "Admin" }]);
     expect(await versions()).toEqual(before);
     expect((await q(`SELECT "loginId" FROM public.users WHERE id = 'ustf'`)).rows[0].loginId).toBe("lstaff"); // the source is untouched

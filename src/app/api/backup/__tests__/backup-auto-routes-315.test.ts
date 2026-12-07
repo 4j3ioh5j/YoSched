@@ -20,7 +20,8 @@ vi.mock("@/lib/auth-guard", () => ({
 }));
 vi.mock("@/lib/backup/auto-service", async () => {
   class AutoConflictError extends Error {}
-  return { AutoConflictError, getAutoView: async () => h.view, saveAutoSettings: h.save, setAutoEnabled: h.enable, createPendingKey: h.makeKey, verifyPendingKey: h.verify };
+  class AutoOffError extends Error {} // card #796 S5
+  return { AutoConflictError, AutoOffError, getAutoView: async () => h.view, saveAutoSettings: h.save, setAutoEnabled: h.enable, createPendingKey: h.makeKey, verifyPendingKey: h.verify };
 });
 vi.mock("@/lib/backup/service", async () => {
   const fmt = await import("@/lib/backup/format");
@@ -59,7 +60,7 @@ describe("automatic backup routes (card #315)", () => {
 
   it("switches on or off, or saves the time and copies; bad values are refused", async () => {
     expect((await PUT(json("PUT", { enabled: true }))).status).toBe(200);
-    expect(h.enable).toHaveBeenCalledWith(true);
+    expect(h.enable).toHaveBeenCalledWith(true, { loginId: "l1" }); // card #796 S5: who, for the switch-off rule
     expect((await PUT(json("PUT", { autoTime: "1:00", keepDaily: 7, keepWeekly: 4, keepMonthly: 12, keepSafety: 10 }))).status).toBe(400);
     expect((await PUT(json("PUT", { autoTime: "01:00", keepDaily: 7, keepWeekly: 4, keepMonthly: 12, keepSafety: 10, zoneAtLoad: "America/Los_Angeles" }))).status).toBe(200);
     // Card #320: the zone the page showed goes to the service, which refuses a stale page.

@@ -39,7 +39,7 @@ afterAll(async () => {
 const versions = async () => (await q(`SELECT id, "sessionVersion" FROM yosched_dir.logins ORDER BY id`)).rows;
 
 describe("card #612 S3b: Copy schedule", () => {
-  it("with access: the same people reach the copy; no key, no auto backup; nobody signed out", async () => {
+  it("with access: the same people reach the copy; no key, automatic backup on and nobody's choice yet; nobody signed out", async () => {
     const { copySchedule } = await import("@/lib/directory/copy-schedule");
     const before = await versions();
     const made = await copySchedule({ sourceScheduleId: SOURCE.id, companyId: company, name: "Copy", slug: "copy", withAccess: true, creator: { loginId: "ladmin", name: "Server Admin" } });
@@ -47,7 +47,7 @@ describe("card #612 S3b: Copy schedule", () => {
     expect((await q(`SELECT status FROM yosched_dir.schedules WHERE id = $1`, [made.id])).rows[0].status).toBe("ready");
     expect((await q(`SELECT id, "loginId", "isActive" FROM ${s}.users ORDER BY id`)).rows).toEqual([
       { id: "uadm", loginId: "ladmin", isActive: true }, { id: "uplain", loginId: "lplain", isActive: true }, { id: "ustf", loginId: "lstaff", isActive: true }]);
-    expect((await q(`SELECT "autoEnabled", "autoChosenAt", "publicKey", "keyId" FROM ${s}.backup_settings`)).rows).toEqual([{ autoEnabled: false, autoChosenAt: null, publicKey: null, keyId: null }]); // card #796: a reset, not a choice
+    expect((await q(`SELECT "autoEnabled", "autoChosenAt", "publicKey", "keyId" FROM ${s}.backup_settings`)).rows).toEqual([{ autoEnabled: true, autoChosenAt: null, publicKey: null, keyId: null }]); // card #796 S5: on, nobody's choice
     expect((await q(`SELECT permissions FROM ${s}.groups WHERE id = 'gadm'`)).rows[0].permissions).toEqual(["data:backup", "users:view", "users:edit"]); // the source's own groups
     expect(await versions()).toEqual(before);
   });
