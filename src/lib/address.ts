@@ -49,8 +49,9 @@ const COMPANY_PAGES_RE = /^\/schedules\/companies(\/[A-Za-z0-9_-]+){0,2}$/;
 const ADMIN_PAGES_RE = /^\/admin(\/[a-z0-9][a-z0-9-]{0,62}){0,2}$/;
 
 /** Card #733: company addresses that /admin/<company> can't show, beyond RESERVED_SEGMENTS:
- *  /admin/server is the server maintenance page. */
-export const COMPANY_ONLY_RESERVED: ReadonlySet<string> = new Set(["server"]);
+ *  /admin/server is this server's page. Card #613: /admin/servers and /admin/companies are the full
+ *  lists (the deploy check refuses a company that is here or deleted at one of them). */
+export const COMPANY_ONLY_RESERVED: ReadonlySet<string> = new Set(["server", "servers", "companies"]);
 
 /** Card #733 slice 2: schedule addresses that /<company>/schedules (a company's schedule list) can't
  *  be. Only "schedules": every other name of RESERVED_SEGMENTS is a harmless schedule address

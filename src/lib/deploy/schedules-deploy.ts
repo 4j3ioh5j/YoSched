@@ -2,12 +2,26 @@ import type { Db } from "../backup/engine";
 import type { Client } from "pg";
 import { SCHEMA_NAME_RE } from "../directory/db-url";
 import { grantManualView, lockProvisioning, unlockProvisioning } from "../directory/provision-lock";
+import { COMPANY_ONLY_RESERVED } from "../address";
 
 // Card #612 S3a (B11): the deploy's steps that touch the directory (prisma/deploy-schedules.ts
 // runs them; deploy.sh calls that script). Pure over a Db, so the tests run them on a real Postgres.
 
 export class DeployRefusedError extends Error {
   constructor(m: string) { super(m); this.name = "DeployRefusedError"; }
+}
+
+/** Card #613: a company that is here or deleted (Restore brings it back with its address) must not use an
+ *  address this YoSched's own pages take (/admin/server, /admin/servers, /admin/companies): its page would
+ *  be hidden. Refused before the build. An old (retired) address and an erased company's tombstone only
+ *  reserve or forward, so they pass, as in the server backup's own check (directory-meta). */
+export async function refuseReservedCompanyAddresses(db: Db): Promise<void> {
+  const rows = await db.query<{ slug: string; name: string }>(
+    `SELECT slug, name FROM yosched_dir."companies" WHERE "erasedAt" IS NULL AND slug = ANY($1::text[]) ORDER BY slug`, [...COMPANY_ONLY_RESERVED]);
+  if (rows.length) {
+    throw new DeployRefusedError(`A company uses a web address YoSched now keeps for its own pages: ${rows.map((r) => `${r.name} (/${r.slug})`).join(", ")}. `
+      + `Rename that company first (bring it back first if it was deleted), then deploy again. Nothing was restarted.`);
+  }
 }
 
 /** The ready schedules' schemas: public first when a schedule's data is still there, then the others in id

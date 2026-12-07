@@ -47,7 +47,7 @@ export function topoOrder(catalog: Catalog): string[] {
 /** Card #612 S5a: a schedule package is never restored over a schedule; it becomes a new one. */
 export const SCHEDULE_PACKAGE_REFUSAL = "This is a schedule package, not a backup. Import it as a new schedule on its company's page (Companies, then the company).";
 /** Card #612 S5b: a company package is never restored either; it becomes a new company. */
-export const COMPANY_PACKAGE_REFUSAL = "This is a company package, not a backup. Import it as a new company on the Server maintenance page under Admin.";
+export const COMPANY_PACKAGE_REFUSAL = "This is a company package, not a backup. Import it as a new company on this server's page under Admin › Servers.";
 /** Card #753 E1: the server backup file (sign-ins and every company in one file, src/lib/backup/server-backup.ts). */
 export const SERVER_BACKUP_KIND = "server-backup";
 export const SERVER_BACKUP_REFUSAL = "This is a server backup: restore it on Admin › Server (sign-ins, one company or one schedule from it).";

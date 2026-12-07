@@ -20,6 +20,8 @@ vi.mock("@/lib/directory/manage-overview", () => ({
   manageOverview: async () => ({ companies: [], admins: [], schedules: [], rebuilding: [], deleted: [], erased: [], firstScheduleId: "s0", firstCompanyId: "c0" }),
 }));
 vi.mock("@/lib/directory/logins", () => ({ schedulesForLogin: async () => [] }));
+// Card #613: the Servers section and this server's page read the server's own data.
+vi.mock("@/lib/directory/server-overview", () => ({ thisServer: async () => ({ id: "a".repeat(24), name: "Main Server", admins: [{ id: "l1", name: "Alex Admin", email: "user-1@example.com" }] }) }));
 
 const src = (p: string) => readFileSync(path.resolve(__dirname, "../../..", p), "utf8");
 

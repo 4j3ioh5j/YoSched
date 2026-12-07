@@ -11,7 +11,8 @@ import { eraseBody, eraseKey, eraseRoute, formatWhen, loadPreviewFor, rememberEr
 import { ErasedLine, ErasePanel } from "./erase-panel";
 import { formOf, useDirRequest } from "./use-dir-request";
 import { SavedBackupsPanel, savedBackupsKey } from "./saved-backups";
-import { ADMIN_PATH, adminHref, Crumbs, ErrorLine, FormButtons, LinkList, NameAndAddress, Section, plural } from "./parts";
+import { ErrorLine, FormButtons, NameAndAddress, Section, ShortList, plural, type ListRow } from "./parts";
+import { ALL_COMPANIES_HREF, ALL_SERVERS_HREF, THIS_SERVER_HREF, companyRows, type CompanyListRow } from "./list-rows";
 
 // Card #719: the companies page. The list of companies (each opens its own page) and the actions
 // about companies in general: New company, and the server tools (import a company, rebuild from a
@@ -21,9 +22,11 @@ import { ADMIN_PATH, adminHref, Crumbs, ErrorLine, FormButtons, LinkList, NameAn
 // each schedule of a deleted company) and on the Erased list, to download the files the server kept.
 // Card #733: two pages share it. /admin (view "admin"): the companies, New company, the Deleted list
 // and a Server maintenance button. /admin/server (view "server", server administrators only): the
-// server tools and the Erased list.
+// server tools and the Erased list. Card #613: on /admin, a Servers section (server administrators only)
+// above the Companies section, built the same way; Server maintenance moved into it. /admin/server's own
+// title and crumbs are its header (server-header.tsx).
 
-export type CompanyListRow = { id: string; slug: string; name: string; schedules: number; admins: number };
+export type { CompanyListRow };
 type Open = "new-company" | "import-company" | "rebuild" | `erase:${string}` | `backups:${string}` | null;
 type Person = { email: string | null; name: string; reason: string };
 type Rebuilt = { companies: number; schedules: number; skipped: { kind: string; id: string; name: string; reason: string }[]; skippedAddresses: number;
@@ -54,8 +57,11 @@ export function RebuildResult({ rebuilt }: { rebuilt: Rebuilt }) {
   );
 }
 
-export function CompaniesView({ view = "admin", isServerAdmin, companies, rebuilding, deleted = [], erased = [], zone = "UTC", initialOpen = null }:
-  { view?: "admin" | "server"; isServerAdmin: boolean; companies: CompanyListRow[]; rebuilding: RebuildingSchedule[]; deleted?: DeletedItem[]; erased?: ErasedItem[];
+export function CompaniesView({ view = "admin", isServerAdmin, servers = [], companies, rebuilding, deleted = [], erased = [], zone = "UTC", initialOpen = null }:
+  { view?: "admin" | "server"; isServerAdmin: boolean;
+    /** Card #613: the Servers list (server administrators only; this server's row today). */
+    servers?: ListRow[];
+    companies: CompanyListRow[]; rebuilding: RebuildingSchedule[]; deleted?: DeletedItem[]; erased?: ErasedItem[];
     /** The time zone the Deleted list's times are shown in. */
     zone?: string; initialOpen?: string | null }) {
   const req = useDirRequest();
@@ -137,44 +143,37 @@ export function CompaniesView({ view = "admin", isServerAdmin, companies, rebuil
 
   return (
     <div data-companies data-admin-view={view}>
-      {view === "server" ? (
+      {view === "admin" && (
         <>
-          <Crumbs items={[{ label: "Admin", href: ADMIN_PATH }, { label: "Server maintenance" }]} />
-          <h1 className="text-2xl font-semibold text-slate-100">Server maintenance</h1>
-          <p className="mt-1 text-sm text-slate-400">Tools for the whole server, for server administrators.</p>
+          <h1 className="text-2xl font-semibold text-slate-100">Admin</h1>
+          <p className="mt-1 text-sm text-slate-400">{isServerAdmin ? "This server and its companies." : "The companies you manage."}</p>
         </>
-      ) : (
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <h1 className="text-2xl font-semibold text-slate-100">Companies</h1>
-            <p className="mt-1 text-sm text-slate-400">Click a company to see its schedules.</p>
-          </div>
-          {isServerAdmin && (
-            <div className="flex flex-wrap gap-3">
-              <a href={`${BASE_PATH}${ADMIN_PATH}/server`} className={buttonClass("secondary")} data-server-maintenance-link="">Server maintenance</a>
-              <Button variant="primary" onClick={() => toggle("new-company")} data-new-company-open>+ New company</Button>
-            </div>
-          )}
-        </div>
       )}
       <ErrorLine error={req.error} />
       <ErasedLine name={erasedName} />
 
-      {view === "admin" && isServerAdmin && open === "new-company" && (
-        <ActionPanel title="New company">
-          <form className="space-y-4" data-new-company-form onSubmit={(e) => { const f = formOf(e); void req.post("/api/dir/companies", { name: String(f.get("name") ?? ""), slug: String(f.get("slug") ?? "") }); }}>
-            <NameAndAddress nameLabel="Company name" maxName={100} prefix={`${BASE_PATH}/`} />
-            <FormButtons busy={req.busy} submit="Make company" onCancel={() => show(null)} />
-          </form>
-        </ActionPanel>
+      {view === "admin" && isServerAdmin && (
+        <Section title="Servers" data-servers-section=""
+          actions={<a href={`${BASE_PATH}${THIS_SERVER_HREF}`} className={buttonClass("secondary")} data-server-maintenance-link="">Server maintenance</a>}>
+          <ShortList rows={servers} empty="No servers." pick="Open a server…" all={{ href: ALL_SERVERS_HREF, label: "All servers" }} />
+        </Section>
       )}
 
       {view === "admin" && (
-        <div className="mt-8">
-          <LinkList empty="No companies yet."
-            rows={companies.map((c) => ({ key: c.id, href: adminHref(c.slug), name: c.name,
-              meta: `${c.slug} · ${plural(c.schedules, "schedule", "schedules")} · ${plural(c.admins, "administrator", "administrators")}` }))} />
-        </div>
+        <Section title="Companies" help="Click a company to see its schedules." data-companies-section=""
+          actions={isServerAdmin ? <Button variant="primary" onClick={() => toggle("new-company")} data-new-company-open>+ New company</Button> : undefined}>
+          {isServerAdmin && open === "new-company" && (
+            <ActionPanel title="New company">
+              <form className="space-y-4" data-new-company-form onSubmit={(e) => { const f = formOf(e); void req.post("/api/dir/companies", { name: String(f.get("name") ?? ""), slug: String(f.get("slug") ?? "") }); }}>
+                <NameAndAddress nameLabel="Company name" maxName={100} prefix={`${BASE_PATH}/`} />
+                <FormButtons busy={req.busy} submit="Make company" onCancel={() => show(null)} />
+              </form>
+            </ActionPanel>
+          )}
+          <div className={isServerAdmin && open === "new-company" ? "mt-6" : ""}>
+            <ShortList rows={companyRows(companies)} empty="No companies yet." pick="Open a company…" all={{ href: ALL_COMPANIES_HREF, label: "All companies" }} />
+          </div>
+        </Section>
       )}
 
       {view === "admin" && isServerAdmin && deleted.length > 0 && (

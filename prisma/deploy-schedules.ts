@@ -13,7 +13,7 @@
 import "dotenv/config";
 import { execFileSync } from "node:child_process";
 import pg from "pg";
-import { readySchemasForDeploy, migrateOthersForDeploy, DeployRefusedError } from "../src/lib/deploy/schedules-deploy";
+import { readySchemasForDeploy, migrateOthersForDeploy, refuseReservedCompanyAddresses, DeployRefusedError } from "../src/lib/deploy/schedules-deploy";
 import { firstStorageWord, moveExitCode, moveFirstSchedule, MOVE_EXIT, rereadFirstStorage } from "../src/lib/deploy/move-first-schedule";
 import { backupRoot } from "../src/lib/backup/root";
 import { loadMigrationsFromDisk } from "../src/lib/directory/schedule-migrate";
@@ -35,6 +35,7 @@ async function main() {
   };
   try {
     if (cmd === "check") {
+      await refuseReservedCompanyAddresses(db); // card #613
       const s = await readySchemasForDeploy(db);
       console.log(`    ready schedules: ${s.length} (${s.join(", ")})`);
     } else if (cmd === "migrate-others") {

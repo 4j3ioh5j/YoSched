@@ -23,6 +23,8 @@ const overview = vi.hoisted(() => ({ value: null as unknown }));
 const mine = vi.hoisted(() => ({ value: [] as unknown[] }));
 vi.mock("@/lib/auth-guard", () => ({ getDirectorySession: async () => session.value }));
 vi.mock("@/lib/directory/manage-overview", () => ({ manageOverview: async () => overview.value }));
+// Card #613: the Servers section and this server's page read the server's own data.
+vi.mock("@/lib/directory/server-overview", () => ({ thisServer: async () => ({ id: "a".repeat(24), name: "Main Server", admins: [{ id: "l1", name: "Alex Admin", email: "user-1@example.com" }] }) }));
 vi.mock("@/lib/directory/logins", () => ({ schedulesForLogin: async () => mine.value }));
 const stranded = vi.hoisted(() => ({ value: [] as unknown[], calls: [] as string[][] }));
 vi.mock("@/lib/directory/delete", () => ({ strandedLogins: async (ids: string[]) => { stranded.calls.push(ids); return stranded.value; } }));

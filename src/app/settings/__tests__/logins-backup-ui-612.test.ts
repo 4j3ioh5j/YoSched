@@ -42,7 +42,7 @@ describe("card #686: the logins restore text points to the rebuild", () => {
     const ui = readFileSync("src/app/admin/server/logins-backup-panel.tsx", "utf8");
     expect(ui).not.toMatch(/recreated yet/);
     // Card #753: the restore is on the Server maintenance page itself now.
-    expect(ui).toContain("companies or schedules this server doesn't have skipped (rebuild them further down this page, under Server maintenance)");
+    expect(ui).toContain("companies or schedules this server doesn't have skipped (rebuild them further down this page, under Server tools)");
     // Card #753 E2: the whole-server restore makes the missing ones itself (E1's intro sent them to Rebuild first).
     expect(ui).toContain("The whole server also makes the companies and schedules in the file that this server doesn&apos;t have.</p>");
   });

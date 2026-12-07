@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { ServerSecurityPanel } from "@/app/settings/server-security-panel";
 import { AutoBackupSection } from "@/app/settings/auto-backup-section";
 import { LoginsBackupPanel } from "./logins-backup-panel";
@@ -38,6 +39,7 @@ function ServerIdentity({ onError }: { onError: (e: string | undefined) => void 
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const alive = useRef(true);
+  const router = useRouter(); // card #613: the page's title and crumbs show the saved name
   useEffect(() => {
     alive.current = true;
     fetch("/api/server/name", { cache: "no-store" })
@@ -53,7 +55,7 @@ function ServerIdentity({ onError }: { onError: (e: string | undefined) => void 
       const res = await fetch("/api/server/name", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ name }) });
       if (!res.ok) { onError(await errorOf(res)); return; }
       const v = (await res.json()) as { id: string; name: string };
-      if (alive.current) { setSaved(v); setName(v.name); }
+      if (alive.current) { setSaved(v); setName(v.name); router.refresh(); }
     } finally { if (alive.current) setBusy(false); }
   }
 

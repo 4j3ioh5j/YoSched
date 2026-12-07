@@ -30,7 +30,9 @@ describe("the Server page shows the public address, slice G", () => {
   it("the page reads it on the server and passes it to the panel", () => {
     const page = src("app/admin/server/page.tsx");
     expect(page).toMatch(/import \{ publicAddress \} from "@\/lib\/public-address";/);
-    expect(page).toMatch(/<ServerSettings publicAddress=\{publicAddress\(\)\?\.siteUrl \?\? null\} \/>/);
+    // Card #613: read once; the page's header shows it too.
+    expect(page).toMatch(/const address = publicAddress\(\)\?\.siteUrl \?\? null;/);
+    expect(page).toMatch(/<ServerSettings publicAddress=\{address\} \/>/);
     expect(src("app/admin/server/server-settings.tsx")).toMatch(/<PublicAddressLine address=\{publicAddress\} \/>/);
   });
 });

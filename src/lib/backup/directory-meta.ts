@@ -103,7 +103,7 @@ const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{
  *  as it is: it still forwards old links (/server/<schedule>, /<company>/schedules/<page>), and a rename
  *  on the old server leaves exactly that, so the advice below works. */
 const reservedCompanyAddress = (slug: string) => RESERVED_SEGMENTS.has(slug) || COMPANY_ONLY_RESERVED.has(slug);
-const RESERVED_IN_FILE = "The backup has a company whose web address is now reserved by YoSched (admin or server). Rename that company on the old server (bring it back first if it was deleted), make a new logins backup and use that one. Nothing was changed.";
+const RESERVED_IN_FILE = "The backup has a company whose web address is now reserved by YoSched (admin, server, servers or companies). Rename that company on the old server (bring it back first if it was deleted), make a new logins backup and use that one. Nothing was changed.";
 const RESERVED_SCHEDULE_IN_FILE = "The backup has a schedule whose web address is now reserved by YoSched (schedules). Rename that schedule on the old server (bring it back first if it was deleted), make a new logins backup and use that one. Nothing was changed.";
 
 /** Format 5 must carry the names and addresses, whole and consistent; earlier formats must not. Card #719:

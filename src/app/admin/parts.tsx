@@ -6,13 +6,12 @@ import { Button } from "@/components/ui/button";
 import { Field, inputClass, ActionPanel } from "@/components/ui/field";
 import { formOf, SLUG_PATTERN, type DirRequest } from "./use-dir-request";
 import { nameMatches, type StrandedPerson } from "./deleting";
+import { adminHref } from "./admin-path";
 
 // Card #719: pieces the companies, company and schedule pages share.
 
-/** Card #733: the Admin area, by web address: /admin, /admin/<company>, /admin/<company>/<schedule>. */
-export const ADMIN_PATH = "/admin";
-export const adminHref = (company?: string, schedule?: string) =>
-  [ADMIN_PATH, company, schedule].filter((x) => x !== undefined).map((x, i) => (i ? encodeURIComponent(x as string) : x)).join("/");
+export { ADMIN_PATH, adminHref } from "./admin-path";
+
 /** Card #733: after a rename the page's own address changed: go to the new one (a stale tab still
  *  forwards there). */
 export function goToAdmin(company: string, schedule?: string) {
@@ -90,7 +89,7 @@ export function ExportForm({ req, title, help, onExport, onCancel, submit, ...da
 }
 
 /** A list of things to open (companies or schedules): the whole row is the link. */
-export function LinkList({ rows, empty }: { rows: { key: string; href: string; name: string; meta: string }[]; empty: string }) {
+export function LinkList({ rows, empty }: { rows: ListRow[]; empty: string }) {
   if (!rows.length) return <p className="rounded-lg border border-slate-700 px-4 py-4 text-sm text-slate-400">{empty}</p>;
   return (
     <ul className="divide-y divide-slate-700 overflow-hidden rounded-lg border border-slate-700">
@@ -110,6 +109,41 @@ export function LinkList({ rows, empty }: { rows: { key: string; href: string; n
 }
 
 export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+export type ListRow = { key: string; href: string; name: string; meta: string };
+
+/** Card #613: how many rows a list on the Admin home shows before the rest go into its dropdown and its
+ *  All page. A fixed display size, not a setting. */
+export const LIST_LIMIT = 10;
+
+/** Card #613: a list on the Admin home. The first LIST_LIMIT rows; past that, a dropdown with every row
+ *  and an Open button; and always the link to the full list ("All companies (N) ›"). */
+export function ShortList({ rows, empty, pick, all }: { rows: ListRow[]; empty: string; pick: string; all: { href: string; label: string } }) {
+  return (
+    <>
+      <LinkList rows={rows.slice(0, LIST_LIMIT)} empty={empty} />
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+        {rows.length > LIST_LIMIT ? <JumpMenu rows={rows} label={pick} /> : <span />}
+        <a href={`${BASE_PATH}${all.href}`} className="text-sm text-sky-400 hover:underline" data-all-link={all.href}>{all.label} ({rows.length}) ›</a>
+      </div>
+    </>
+  );
+}
+
+/** Card #613: open any row of a long list. */
+function JumpMenu({ rows, label }: { rows: ListRow[]; label: string }) {
+  const [to, setTo] = useState("");
+  return (
+    <form className="flex flex-wrap items-center gap-2" data-jump-menu=""
+      onSubmit={(e) => { e.preventDefault(); if (to) window.location.assign(`${BASE_PATH}${to}`); }}>
+      <select aria-label={label} value={to} onChange={(e) => setTo(e.target.value)} className={`${inputClass} w-72 max-w-full`}>
+        <option value="">{label}</option>
+        {rows.map((r) => <option key={r.key} value={r.href}>{r.name}</option>)}
+      </select>
+      <Button type="submit" disabled={!to}>Open</Button>
+    </form>
+  );
+}
 
 /** Card #719 2a: the people a delete leaves with no schedule to open (the signed-in login marked "(you)"). */
 export function PeopleLeft({ people, intro, none }: { people: StrandedPerson[]; intro: string; none: string }) {
