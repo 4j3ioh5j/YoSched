@@ -19,14 +19,14 @@
 
 import type { Client } from "pg";
 import type { DirectoryPayload } from "@/lib/backup/directory";
-import { assertAddressInvariant, FIRST_SCHEDULE_ID, insertTombstones, validateDirectoryMeta } from "@/lib/backup/directory-meta";
+import { assertAddressInvariant, insertTombstones, validateDirectoryMeta } from "@/lib/backup/directory-meta";
 import { BackupFileError } from "@/lib/backup/format";
 import type { Db } from "@/lib/backup/engine";
 import { isUniqueViolation } from "./db-errors";
 import type { ActorClaims } from "./dir-write";
 import {
-  assertFirstRunClosed, assertNewScheduleSchema, buildScheduleSchema, firstScheduleEmpty, lockProvisioning,
-  provisioningClient, readyFlip, recheckServerAdmin, unlockProvisioning, PROVISION_TIMEOUT_MS, FIRST_SCHEDULE_COUNT_SQL, FIRST_SCHEDULE_LOCK_SQL, FIRST_RUN_TABLES,
+  assertFirstRunClosed, assertNewScheduleSchema, buildScheduleSchema, lockProvisioning,
+  provisioningClient, readyFlip, recheckServerAdmin, unlockProvisioning, PROVISION_TIMEOUT_MS, FIRST_RUN_LOCK_SQL,
 } from "./provision";
 import { listSchedules } from "./schedules";
 
@@ -65,8 +65,7 @@ export type RebuildResult = {
 export const ERASED_HERE = "it was erased on this server";
 
 export const REBUILD_TX1_LOCKS: { label: string; sql: string }[] = [
-  ...FIRST_RUN_TABLES.map((t, i) => ({ label: `ACCESS SHARE public.${t}`, sql: FIRST_SCHEDULE_LOCK_SQL[i] })),
-  { label: "first schedule count", sql: FIRST_SCHEDULE_COUNT_SQL },
+  { label: "first-run lock", sql: FIRST_RUN_LOCK_SQL }, // card #760: first, before any table lock
   { label: "ROW EXCLUSIVE schedules", sql: `LOCK TABLE yosched_dir."schedules" IN ROW EXCLUSIVE MODE` },
   { label: "ROW EXCLUSIVE companies", sql: `LOCK TABLE yosched_dir."companies" IN ROW EXCLUSIVE MODE` },
   { label: "ROW EXCLUSIVE schedule_addresses", sql: `LOCK TABLE yosched_dir."schedule_addresses" IN ROW EXCLUSIVE MODE` },
@@ -111,9 +110,8 @@ async function insertMissing(client: Client, actor: ActorClaims, payload: Direct
   const d = payload.directory!;
   await client.query("BEGIN");
   try {
-    const firstEmpty = await firstScheduleEmpty(client);
-    for (const step of REBUILD_TX1_LOCKS.slice(FIRST_RUN_TABLES.length + 1)) await client.query(step.sql);
-    await assertFirstRunClosed(client, firstEmpty);
+    for (const step of REBUILD_TX1_LOCKS) await client.query(step.sql);
+    await assertFirstRunClosed(client);
     const { name: creatorName } = await recheckServerAdmin(client, actor);
     const db: Db = {
       query: async <T,>(sql: string, ...p: unknown[]) => (await client.query(sql, p)).rows as T[],
@@ -162,7 +160,8 @@ async function insertMissing(client: Client, actor: ActorClaims, payload: Direct
       const skip = (reason: string) => { out.skipped.push({ kind: "schedule", id: s.id, name: s.name, reason }); };
       if (scHere.get(s.id) === "erased") { skip(ERASED_HERE); continue; } // card #719 slice 2b
       if (scHere.has(s.id)) continue; // this server has it
-      if (s.id === FIRST_SCHEDULE_ID || s.schemaName !== `s_${s.id}`) { skip("it is the first schedule"); continue; }
+      // Card #753 slice C: only a file made before the first schedule's move has a schedule outside s_<id>.
+      if (s.schemaName !== `s_${s.id}`) { skip("it is the first schedule, in the old shared storage"); continue; }
       const co = coHere.get(s.companyId);
       if (!recreated.has(s.companyId) && co !== "active") {
         skip(co === undefined ? "its company was not rebuilt" : co === "erased" ? "its company was erased on this server" : "its company is here but not in use");

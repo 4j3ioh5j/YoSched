@@ -25,9 +25,10 @@ vi.mock("@/lib/backup/service", async () => {
     backupDir: () => "/tmp/none", createBackup: h.create, restoreBackup: h.restore,
     // Card #612 S2a r1: first-run takes a logins file or a schedule file (kind from the file).
     restoreFirstRun: async (b: Buffer, p: string, k: Buffer | null) => (h.kind === "directory" ? { kind: "directory", counts: { logins: 2 } } : { kind: "schedule", counts: (await h.restore(b, p, "initial", k)).counts }),
+    backupRoot: () => "/tmp/none",
     checkBackup: vi.fn(), lastBackupAt: async () => null,
     // Card #612 S3a: the first schedule is open for first-run setup while it is empty (here: no users).
-    inFirstRunSchedule: async <T,>(fn: () => Promise<T>) => (h.users === 0 ? fn() : null),
+    inFirstRun: async <T,>(fn: (t: { id: string; schemaName: string } | null) => Promise<T>) => (h.users === 0 ? fn({ id: "smain0000000000000000000", schemaName: "public" }) : null),
   };
 });
 vi.mock("@/lib/backup/auto-service", () => ({ AutoConflictError: class extends Error {}, currentAutoHealth: async () => h.autoHealth }));

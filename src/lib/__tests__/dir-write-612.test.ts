@@ -62,13 +62,15 @@ describe("card #612 S3a: dirWrite", () => {
     expect([...touched].filter((t) => !(m.dw.DIR_TOUCHED_TABLES as readonly string[]).includes(t))).toEqual([]);
   });
 
-  it("the plan: tables, then mirror rows, then the prefs row, then logins, then the epoch; the advisory lock only when guarded, last", () => {
+  it("the plan: tables, then users rows, then logins, then the epoch; the advisory lock only when guarded, last", () => {
     const sch = [{ id: "s2", schemaName: "s_b", tables: ["groups", "users", "scheduling_preferences"] }, { id: "s1", schemaName: "public", tables: ["users", "groups", "scheduling_preferences"] }];
     const labels = (o: Parameters<typeof m.dw.dirWritePlan>[0]) => m.dw.dirWritePlan(o, sch).map((s) => s.label);
-    expect(labels({ logins: ["lb", "la"], prefs: true, guarded: true })).toEqual([
+    // Card #753 slice C: no server setting is written into a schedule since slice B, so no write locks the
+    // first schedule's preferences row (the prefs option is gone; an old caller's flag is ignored).
+    expect(labels({ logins: ["lb", "la"], prefs: true, guarded: true } as Parameters<typeof m.dw.dirWritePlan>[0])).toEqual([
       "ROW EXCLUSIVE public.groups", "ROW EXCLUSIVE public.scheduling_preferences", "ROW EXCLUSIVE public.users",
       "ROW EXCLUSIVE s_b.groups", "ROW EXCLUSIVE s_b.scheduling_preferences", "ROW EXCLUSIVE s_b.users",
-      "public.users rows FOR UPDATE", "s_b.users rows FOR UPDATE", "public.scheduling_preferences row FOR UPDATE",
+      "public.users rows FOR UPDATE", "s_b.users rows FOR UPDATE",
       "logins FOR UPDATE", "epoch", "advisory",
     ]);
     expect(labels({ logins: ["la"] })).not.toContain("advisory");

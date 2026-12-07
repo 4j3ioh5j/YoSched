@@ -35,3 +35,10 @@ export async function tryLockProvisioning(client: Client): Promise<boolean> {
 export async function unlockProvisioning(client: Client): Promise<void> {
   await client.query(`SELECT pg_advisory_unlock(${PROVISION_LOCK_SQL})`);
 }
+
+/** Card #753 slice C (card #760): the first-run lock. Taken FIRST, before any table lock, by every
+ *  transaction that can make a schedule ready (the ready flip, rebuild Tx1, a company import's final
+ *  transaction) and by the first-run ("initial") schedule restore, which fills the empty schedule. Held to
+ *  commit, so a flip never reads the schedule half-filled, and no table is locked before the directory's
+ *  schedules table (the order a directory migration uses: schedules, then schedule tables, then logins). */
+export const FIRST_RUN_LOCK_SQL = `SELECT pg_advisory_xact_lock(hashtextextended('yosched_dir:first-run:', 0))`;

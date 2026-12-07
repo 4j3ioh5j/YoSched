@@ -1,11 +1,11 @@
 import "dotenv/config";
 import { linkUntypedHolidays } from "../src/lib/holiday-rules-db";
 import pg from "pg";
-import { PrismaPg } from "@prisma/adapter-pg";
+import { scheduleAdapter, schedulePool } from "./schedule-url";
 import { PrismaClient } from "../src/generated/prisma/client.js";
 
-const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
-const adapter = new PrismaPg(pool);
+const pool = schedulePool();
+const adapter = scheduleAdapter(pool);
 const prisma = new PrismaClient({ adapter });
 
 // May 2026 schedule from PDF — staff columns in order

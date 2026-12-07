@@ -77,7 +77,7 @@ export function validateServerPart(p: { format: number; server?: unknown }): voi
 
 /** Set the server's name and backup settings from the file (a key waiting to be checked is dropped: it
  *  must be made again). adoptId: a first-run restore takes the file's id. In the caller's transaction,
- *  which holds the restore's locks (an update of server_settings fires the first schedule's mirror). */
+ *  which holds the restore's locks. */
 export async function restoreServerPart(db: Db, payload: { format: number; server?: ServerPart }, o: { adoptId: boolean }): Promise<void> {
   if (payload.format < 8 || !payload.server) return;
   const s = payload.server;

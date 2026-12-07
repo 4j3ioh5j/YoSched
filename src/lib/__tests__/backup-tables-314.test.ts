@@ -59,20 +59,15 @@ describe("validatePayload (card #314)", () => {
     const q = good(); q.tables.users.push({ id: "u2", groupId: "g1", isActive: true, email: "a@x" }); q.counts.users = 2;
     expect(check(q)).toThrow(/repeats email/);
   });
-  it("asks only what YoSched itself guarantees: an active login that can manage users (round 1)", () => {
-    // YoSched never lets the last active users:edit login go, so every live database passes this,
-    // and a backup it makes is always restorable. Asking more (groups:edit, data:backup) refused
-    // backups of allowed setups.
-    const p = good(); p.tables.groups[0].permissions = ["users:edit"];
-    expect(validatePayload(p, catalog, MIG).users).toBe(1);
-  });
-  it("refuses a file that would leave nobody able to administer YoSched", () => {
+  it("card #753 slice C: a schedule with no user who manages users, or no users at all, is restorable", () => {
+    // Since card #753 slice B a server administrator manages any schedule without being in it, so the
+    // file need not hold a user who can manage users (or any user).
     const p = good(); p.tables.groups[0].permissions = ["groups:edit", "data:backup"];
-    expect(check(p)).toThrow(/no active login that can manage users/);
+    expect(validatePayload(p, catalog, MIG).users).toBe(1);
     const q = good(); q.tables.users[0].isActive = false;
-    expect(check(q)).toThrow(/no active login/);
+    expect(validatePayload(q, catalog, MIG).users).toBe(1);
     const r = good(); r.tables.users = []; r.counts.users = 0;
-    expect(check(r)).toThrow(/no logins/);
+    expect(validatePayload(r, catalog, MIG).users).toBe(0);
   });
   it("refuses rows that differ in their columns", () => {
     const p = good(); p.tables.staff.push({ id: "s2", name: "Bo", }); p.counts.staff = 2;

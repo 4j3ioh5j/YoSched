@@ -261,13 +261,12 @@ describe("card #686: rebuilding the companies and schedules a logins backup name
     expect((await q(`SELECT count(*)::int n FROM yosched_dir.schedules`)).rows[0].n).toBe(before);
   }, 60_000);
 
-  it("the first-run guard locks the first schedule's tables in the order a schedule restore does", async () => {
-    const { FIRST_RUN_TABLES } = await import("@/lib/directory/provision");
-    const { readCatalog } = await import("../backup/engine");
-    const { topoOrder } = await import("../backup/tables");
-    const order = topoOrder(await readCatalog(asDb()));
-    expect([...FIRST_RUN_TABLES]).toEqual(order.filter((t) => (FIRST_RUN_TABLES as readonly string[]).includes(t)));
-  }, 60_000);
+  it("card #760: Tx1 takes the first-run lock first, then the directory's tables (no schedule table first)", async () => {
+    const { REBUILD_TX1_LOCKS } = await import("@/lib/directory/rebuild");
+    const { FIRST_RUN_LOCK_SQL } = await import("@/lib/directory/provision");
+    expect(REBUILD_TX1_LOCKS[0].sql).toBe(FIRST_RUN_LOCK_SQL);
+    expect(REBUILD_TX1_LOCKS.slice(1).every((l) => l.sql.includes("yosched_dir."))).toBe(true);
+  });
 });
 
 describe("card #733 slice 2: a rebuild keeps old reserved addresses, and refuses one in use", () => {

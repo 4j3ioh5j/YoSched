@@ -1,13 +1,14 @@
 import "dotenv/config";
 import pg from "pg";
-import { PrismaPg } from "@prisma/adapter-pg";
+import { scheduleAdapter, schedulePool } from "./schedule-url";
 import { PrismaClient } from "../src/generated/prisma/client.js";
 import { hashSync } from "bcryptjs";
+import { randomUUID } from "node:crypto";
 import { resolveBootstrapPassword } from "../src/lib/seed-admin.js";
 import { defaultGroups } from "../src/lib/default-groups.js";
 
-const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
-const adapter = new PrismaPg(pool);
+const pool = schedulePool();
+const adapter = scheduleAdapter(pool);
 const prisma = new PrismaClient({ adapter });
 
 async function main() {
@@ -361,44 +362,35 @@ async function main() {
   const adminGroup = await prisma.group.findUnique({ where: { name: "Admin" } });
 
   // --- Bootstrap admin (only when nobody can administer the system) ---
-  // NEVER plant a known-password admin. If any active user already has effective
-  // `users:edit` we skip entirely (matches auth-guard's resolution: a grouped user's
-  // perms come from the group, otherwise the role default — admin/manager include
-  // users:edit). On a truly fresh DB we create ONE bootstrap admin using
-  // SEED_ADMIN_PASSWORD if provided, else a random temp password printed once.
-  // Every user belongs to a group (groupId is NOT NULL), so an administrator is simply an
-  // active user whose group grants users:edit.
-  const existingAdmins = await prisma.user.count({
-    where: {
-      isActive: true,
-      group: { permissions: { has: "users:edit" } },
-    },
-  });
+  // NEVER plant a known-password admin. Card #762 (card #753 slice C): a server administrator is a
+  // directory login (yosched_dir.logins); since slice B nothing turns a users row's credentials into one.
+  // If any usable server administrator exists (isServerAdmin, with an email and a password) we skip
+  // entirely. On a truly fresh DB we create ONE bootstrap login, using SEED_ADMIN_PASSWORD if provided,
+  // else a random temp password printed once, and a users row linked to it in this schedule (Admin group).
+  const [{ n: existingAdmins }] = await prisma.$queryRawUnsafe<{ n: number }[]>(
+    `SELECT count(*)::int AS n FROM yosched_dir."logins" WHERE "isServerAdmin" AND "email" IS NOT NULL AND "passwordHash" IS NOT NULL`);
   if (existingAdmins > 0) {
-    console.log(`Skipping bootstrap admin — ${existingAdmins} active administrator(s) already present.`);
+    console.log(`Skipping bootstrap admin — ${existingAdmins} server administrator(s) already present.`);
   } else {
     const email = process.env.SEED_ADMIN_EMAIL?.trim() || "admin@yosched.local";
-    // The bootstrap email can already belong to a NON-admin or inactive login (those
-    // don't count toward existingAdmins). Creating over it would throw a unique-constraint
-    // error and abort the whole seed — detect the collision and skip with actionable advice
-    // instead of crashing.
-    const emailTaken = await prisma.user.findUnique({ where: { email }, select: { id: true } });
-    if (emailTaken) {
-      console.log(`WARNING: cannot bootstrap admin — ${email} is already in use by a non-administrator login.`);
-      console.log("No active administrator exists. Set SEED_ADMIN_EMAIL to a free address (or promote/activate the");
-      console.log("existing login from another admin session) and re-run the seed.");
+    // The bootstrap email can already belong to a login that isn't a usable server administrator.
+    // Creating over it would throw a unique-constraint error and abort the whole seed: detect the
+    // collision (the exact match sign-in uses) and skip with actionable advice instead of crashing.
+    const emailTaken = await prisma.$queryRawUnsafe<{ id: string }[]>(`SELECT "id" FROM yosched_dir."logins" WHERE "email" = $1`, email);
+    if (emailTaken.length) {
+      console.log(`WARNING: cannot bootstrap admin — ${email} is already in use by a login that isn't a server administrator.`);
+      console.log("No server administrator exists. Set SEED_ADMIN_EMAIL to a free address (or make the existing");
+      console.log("login a server administrator from another admin session) and re-run the seed.");
     } else {
       const { password, fromEnv, envIgnored } = resolveBootstrapPassword(process.env.SEED_ADMIN_PASSWORD);
-      // Card #612 S2: the database turns this row's credentials into a directory login (the
-      // users table's mirror trigger); the bootstrap admin also manages sign-in details.
-      // One transaction: the row and its server administration exist together or not at all.
+      // One transaction: the login, its server administration and its access to this schedule exist
+      // together or not at all.
       const passwordHash = hashSync(password, 12);
       await prisma.$transaction(async (tx) => {
-        const made = await tx.user.create({
-          data: { email, name: "Admin", passwordHash, groupId: adminGroup!.id },
-          select: { id: true },
-        });
-        await tx.$executeRawUnsafe(`UPDATE yosched_dir."logins" SET "isServerAdmin" = true WHERE "id" = $1`, made.id);
+        const loginId = "l" + randomUUID().replace(/-/g, "").slice(0, 24);
+        await tx.$executeRawUnsafe(`INSERT INTO yosched_dir."logins" ("id", "email", "name", "passwordHash", "isServerAdmin", "updatedAt") VALUES ($1, $2, 'Admin', $3, true, now())`,
+          loginId, email, passwordHash);
+        await tx.user.create({ data: { name: "Admin", groupId: adminGroup!.id, loginId }, select: { id: true } });
       });
       if (fromEnv) {
         console.log(`Created bootstrap admin ${email} using the provided SEED_ADMIN_PASSWORD.`);

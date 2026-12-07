@@ -207,7 +207,7 @@ async function guardedServerAdminChange(actor: ActorClaims, loginId: string, cha
 
 /** Save the two server security settings. Turning two-factor on needs the actor's own. */
 export async function saveServerSecurity(actor: ActorClaims, v: { requireTotp: boolean; deviceTrustDays: number }): Promise<void> {
-  await dirWrite({ actor, requireServerAdmin: true, logins: [], prefs: true }, async (tx) => {
+  await dirWrite({ actor, requireServerAdmin: true, logins: [] }, async (tx) => {
     if (v.requireTotp) {
       const me = await tx.login.findUnique({ where: { id: actor.loginId }, select: { totpEnabled: true } });
       if (!me?.totpEnabled) throw new OwnTotpRequiredError();

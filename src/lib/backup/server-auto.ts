@@ -199,8 +199,7 @@ export async function getServerIdentity(): Promise<{ id: string; name: string }>
 export async function setServerName(actor: ActorClaims, raw: string): Promise<void> {
   const name = raw.trim();
   if (!name || name.length > MAX_SERVER_NAME) throw new ServerNameError();
-  // prefs: an update of server_settings fires the first schedule's compatibility mirror (card #612 S3a).
-  await dirWrite({ actor, requireServerAdmin: true, logins: [], prefs: true }, async (tx) => {
+  await dirWrite({ actor, requireServerAdmin: true, logins: [] }, async (tx) => {
     await tx.serverSettings.update({ where: { id: "default" }, data: { serverName: name } });
   });
 }

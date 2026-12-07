@@ -6,12 +6,12 @@
 // shell automatically (slice 2), so this script is only for existing staff.
 import "dotenv/config";
 import pg from "pg";
-import { PrismaPg } from "@prisma/adapter-pg";
+import { scheduleAdapter, schedulePool } from "./schedule-url";
 import { PrismaClient } from "../src/generated/prisma/client.js";
 import { planStaffLoginShells } from "../src/lib/staff-login-backfill.js";
 
-const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
-const adapter = new PrismaPg(pool);
+const pool = schedulePool();
+const adapter = scheduleAdapter(pool);
 const prisma = new PrismaClient({ adapter });
 
 async function main() {

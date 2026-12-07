@@ -490,7 +490,7 @@ describe("T11: the worst case for recovery", () => {
     }
     expect((await q(`SELECT id FROM yosched_dir.schedules WHERE status = 'ready'`)).rows).toEqual([{ id: MAIN }]);
     expect(await loginMaySignIn("ladmin")).toBe(true);
-    expect(await svc.inFirstRunSchedule(async () => "open")).toBeNull(); // the first schedule isn't empty
+    expect(await svc.inFirstRun(async () => "open")).toBeNull(); // the first schedule isn't empty
     const p = await svc.directoryPayload();
     expect(p.format).toBe(8); // card #753: 8 adds the server part
     expect(() => validateDirectoryPayload(structuredClone(p), p.migrations)).not.toThrow();

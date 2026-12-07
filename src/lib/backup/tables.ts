@@ -3,7 +3,6 @@
 // changes and an older file's missing columns take their database defaults.
 
 import { BackupFileError } from "./format";
-import { ADMIN_PERMISSION } from "@/lib/user-admin-safety";
 
 /** Never backed up: sign-in history, who's online, the backup bookkeeping itself, Prisma's
  *  migration ledger (the file records migration names separately) and the install's auth
@@ -45,9 +44,6 @@ export function topoOrder(catalog: Catalog): string[] {
   return out;
 }
 
-// What YoSched itself guarantees of every database (src/lib/user-admin-safety.ts): an active
-// login whose group can manage users. Asking more would refuse backups of allowed setups.
-const REQUIRED_ADMIN = [ADMIN_PERMISSION];
 /** Card #612 S5a: a schedule package is never restored over a schedule; it becomes a new one. */
 export const SCHEDULE_PACKAGE_REFUSAL = "This is a schedule package, not a backup. Import it as a new schedule on its company's page (Companies, then the company).";
 /** Card #612 S5b: a company package is never restored either; it becomes a new company. */
@@ -117,12 +113,7 @@ export function validatePayload(raw: unknown, catalog: Catalog, appliedMigration
     }
   }
 
-  if (!rows("users").length) fail("The backup has no logins, so nobody could sign in after restoring it");
-  const adminGroups = new Set(rows("groups")
-    .filter((g) => Array.isArray(g.permissions) && REQUIRED_ADMIN.every((x) => (g.permissions as unknown[]).includes(x)))
-    .map((g) => g.id));
-  if (!rows("users").some((u) => u.isActive === true && adminGroups.has(u.groupId))) {
-    fail("The backup has no active login that can manage users, so nobody could administer YoSched after restoring it");
-  }
+  // Card #753 slice C: no check that the file has a user who manages users. Since slice B a server
+  // administrator manages any schedule without being in it, so a schedule may have no such user, or none.
   return Object.fromEntries(catalog.map((t) => [t.name, rows(t.name).length]));
 }

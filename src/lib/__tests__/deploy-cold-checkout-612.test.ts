@@ -33,7 +33,7 @@ afterAll(async () => {
 function tool(cmd: string): Promise<{ code: number; out: string }> {
   return new Promise((resolve) => {
     execFile(path.join(cold, "node_modules", ".bin", "tsx"), ["prisma/deploy-schedules.ts", cmd], {
-      cwd: cold, timeout: 60_000, encoding: "utf8", env: { NODE_ENV: "production", PATH: process.env.PATH ?? "", HOME: cold, DATABASE_URL: pg.url },
+      cwd: cold, timeout: 240_000, encoding: "utf8", env: { NODE_ENV: "production", PATH: process.env.PATH ?? "", HOME: cold, DATABASE_URL: pg.url },
     }, (err, stdout, stderr) => resolve({ code: err ? (typeof err.code === "number" ? err.code : 1) : 0, out: `${stdout}${stderr}` }));
   });
 }
@@ -55,4 +55,12 @@ describe("card #612 S3b: the deploy's schedule steps run before the build", () =
     expect(r.out).toContain("other ready schedules migrated: 0");
     expect(r.code).toBe(0);
   }, 90_000);
+  // Card #753 slice C: the move of the first schedule also runs before the build (its new area is built
+  // from prisma/migrations on disk). Last: it moves the copy's first schedule.
+  it("move-first runs without it", async () => {
+    const r = await tool("move-first");
+    expect(r.out).not.toMatch(/Cannot find module|MODULE_NOT_FOUND/);
+    expect(r.out).toContain("the first schedule moved to its own storage area");
+    expect(r.code).toBe(0);
+  }, 300_000);
 });

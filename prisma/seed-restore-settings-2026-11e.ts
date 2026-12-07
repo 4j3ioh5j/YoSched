@@ -10,11 +10,11 @@
  */
 import "dotenv/config";
 import pg from "pg";
-import { PrismaPg } from "@prisma/adapter-pg";
+import { scheduleAdapter, schedulePool } from "./schedule-url";
 import { PrismaClient, Prisma } from "../src/generated/prisma/client.js";
 
-const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
-const prisma = new PrismaClient({ adapter: new PrismaPg(pool) });
+const pool = schedulePool();
+const prisma = new PrismaClient({ adapter: scheduleAdapter(pool) });
 const DRY_RUN = process.env.DRY_RUN === "1";
 class Rollback extends Error {}
 

@@ -25,7 +25,7 @@ import { CAN_MANAGE_COMPANY_SQL, CAN_MANAGE_COMPANY_ANY_SQL } from "@/lib/direct
 import { DELETE_SQL } from "@/lib/directory/delete";
 import { ERASE_SQL, dropSchemaSql } from "@/lib/directory/erase";
 import { REBUILD_TX1_LOCKS } from "@/lib/directory/rebuild";
-import { FIRST_RUN_TABLES, FIRST_SCHEDULE_COUNT_SQL, FIRST_SCHEDULE_LOCK_SQL } from "@/lib/directory/provision";
+import { FIRST_RUN_LOCK_SQL, FIRST_RUN_READY_SQL, scheduleRowsSql } from "@/lib/directory/provision";
 
 type Variant = "r3" | "r4" | "r5";
 type Step = { label: string; sql: string; params?: unknown[] };
@@ -185,14 +185,19 @@ const recheckAdmin = (login: string): Step[] => [
   s("actor login FOR KEY SHARE (recheck)", `SELECT "sessionVersion", "isServerAdmin", "name", "email" FROM yosched_dir."logins" WHERE "id" = '${login}' FOR KEY SHARE`),
   s("epoch", `SELECT "epoch" FROM yosched_dir."auth_state" WHERE "id" = 'default'`),
 ];
-const readyRead = s("first-run: ready schedules", `SELECT "schemaName" FROM yosched_dir."schedules" WHERE "status" = 'ready'`);
+/** Card #760: the first-run guard after the schedules lock (assertFirstRunClosed): the ready list, then the
+ *  one ready schedule's rows. Modeled at its widest: it always counts the first schedule's tables. */
+const firstRunGuard: Step[] = [
+  s("first-run: ready schedules", FIRST_RUN_READY_SQL),
+  s("first-run: count public's users, staff, assignments", scheduleRowsSql("public")),
+];
 /** Card #686: rebuild Tx1 (src/lib/directory/rebuild.ts insertMissing): its exported lock list, the
  *  first-run read, the actor's recheck, the reads, then the inserts (their triggers claim addresses),
  *  a recreated company's administrator, and the address invariant. */
 function rebuildTx1Actor(): Actor {
   return { name: "rebuild Tx1", steps: [
     ...REBUILD_TX1_LOCKS.map((l) => s(l.label, l.sql)),
-    readyRead,
+    ...firstRunGuard,
     ...recheckAdmin("lC"),
     s("reads", `SELECT (SELECT count(*) FROM yosched_dir."companies") + (SELECT count(*) FROM yosched_dir."company_addresses")
       + (SELECT count(*) FROM yosched_dir."schedules") + (SELECT count(*) FROM yosched_dir."schedule_addresses") + (SELECT count(*) FROM pg_namespace)`),
@@ -213,11 +218,10 @@ function rebuildTx1Actor(): Actor {
  *  the status stays (so every run finds the row) while the row is written. */
 function rebuildFlipActor(): Actor {
   return { name: "rebuild flip", steps: [
-    ...FIRST_SCHEDULE_LOCK_SQL.map((sql, i) => s(`ACCESS SHARE public.${FIRST_RUN_TABLES[i]}`, sql)),
-    s("first schedule count", FIRST_SCHEDULE_COUNT_SQL),
+    s("first-run lock", FIRST_RUN_LOCK_SQL),
     s("ROW EXCLUSIVE yosched_dir.schedules", `LOCK TABLE yosched_dir."schedules" IN ROW EXCLUSIVE MODE`),
     s("row FOR UPDATE", `SELECT "status" FROM yosched_dir."schedules" WHERE "id" = '${REBUILD_FLIP}' FOR UPDATE`),
-    readyRead,
+    ...firstRunGuard,
     ...recheckAdmin("lC"),
     s("may manage the company FOR KEY SHARE", `${CAN_MANAGE_COMPANY_ANY_SQL.replace("$1", "'lC'").replace("$2", `'${COMPANY}'`)} FOR KEY SHARE OF l`),
     s("linked logins FOR KEY SHARE", `SELECT "id" FROM yosched_dir."logins" WHERE "id" = ANY(ARRAY['lC']) ORDER BY "id" FOR KEY SHARE`),
@@ -235,6 +239,52 @@ function rebuildDiscardActor(): Actor {
     s("DELETE row (cascade → schedule_addresses)", `DELETE FROM yosched_dir."schedules" WHERE "id" = '${REBUILD_DISCARD}'`),
     s("INSERT row back (trigger → schedule_addresses)", `INSERT INTO yosched_dir."schedules" ("id","companyId","slug","name","schemaName","status","updatedAt") VALUES ('${REBUILD_DISCARD}','${COMPANY}','rd','RD','s_${REBUILD_DISCARD}','rebuilding',now())`),
   ] };
+}
+/** Card #760: the lock sequence of the directory migration 20261212000000_retire_mirrors_753 (and any dir
+ *  migration of its shape): the schedules table SHARE, then each ready schedule's groups,
+ *  scheduling_preferences and users (schedule id order, public included), then logins and server_settings. */
+function dirMigrationActor(): Actor {
+  const steps: Step[] = [s("SHARE yosched_dir.schedules", `LOCK TABLE yosched_dir."schedules" IN SHARE MODE`)];
+  for (const sc of SCHEDULES) for (const t of ["groups", "scheduling_preferences", "users"]) {
+    steps.push(s(`ACCESS EXCLUSIVE ${sc.schema}.${t}`, `LOCK TABLE "${sc.schema}"."${t}" IN ACCESS EXCLUSIVE MODE`));
+  }
+  steps.push(s("ACCESS EXCLUSIVE logins", `LOCK TABLE yosched_dir."logins" IN ACCESS EXCLUSIVE MODE`),
+    s("ACCESS EXCLUSIVE server_settings", `LOCK TABLE yosched_dir."server_settings" IN ACCESS EXCLUSIVE MODE`));
+  return { name: "dir migration (retire mirrors)", steps };
+}
+/** Card #760: the ready flip as 0.688.0 ran it: the first schedule's tables (ACCESS SHARE) BEFORE the
+ *  schedules table. Kept to prove the harness finds the deadlock the new order removes. */
+function oldFlipActor(): Actor {
+  return { name: "old flip (0.688.0)", steps: [
+    ...["staff", "assignments", "users"].map((t) => s(`ACCESS SHARE public.${t}`, `LOCK TABLE public."${t}" IN ACCESS SHARE MODE`)),
+    s("ROW EXCLUSIVE yosched_dir.schedules", `LOCK TABLE yosched_dir."schedules" IN ROW EXCLUSIVE MODE`),
+    s("row FOR UPDATE", `SELECT "status" FROM yosched_dir."schedules" WHERE "id" = '${REBUILD_FLIP}' FOR UPDATE`),
+    s("UPDATE row (the flip)", `UPDATE yosched_dir."schedules" SET "updatedAt" = now() WHERE "id" = '${REBUILD_FLIP}'`),
+  ] };
+}
+/** Card #760: a company import's final transaction (company-package.ts): the first-run lock, the schedules
+ *  table, the guard, its schedule rows and company FOR UPDATE, the importer's login, then the writes. */
+function companyImportFinalActor(): Actor {
+  return { name: "company import final tx", steps: [
+    s("first-run lock", FIRST_RUN_LOCK_SQL),
+    s("ROW EXCLUSIVE yosched_dir.schedules", `LOCK TABLE yosched_dir."schedules" IN ROW EXCLUSIVE MODE`),
+    ...firstRunGuard,
+    s("rows FOR UPDATE", `SELECT "id", "status" FROM yosched_dir."schedules" WHERE "id" = ANY(ARRAY['${REBUILD_FLIP}']) ORDER BY "id" FOR UPDATE`),
+    s("company FOR UPDATE", `SELECT "status" FROM yosched_dir."companies" WHERE "id" = '${COMPANY}' FOR UPDATE`),
+    s("importer login FOR KEY SHARE", `SELECT 1 FROM yosched_dir."logins" WHERE "id" = 'lC' AND "isServerAdmin" FOR KEY SHARE`),
+    s("UPDATE company", `UPDATE yosched_dir."companies" SET "updatedAt" = now() WHERE "id" = '${COMPANY}'`),
+    s("may manage the company FOR KEY SHARE", `${CAN_MANAGE_COMPANY_ANY_SQL.replace("$1", "'lC'").replace("$2", `'${COMPANY}'`)} FOR KEY SHARE OF l`),
+    s("UPDATE row (the flip)", `UPDATE yosched_dir."schedules" SET "updatedAt" = now() WHERE "id" = '${REBUILD_FLIP}'`),
+  ] };
+}
+/** Card #760: the first-run ("initial") restore of the first schedule: the first-run lock, then its tables
+ *  one by one in the restore's order, the fill, then the logins it links. */
+function initialRestoreActor(): Actor {
+  const steps = [s("first-run lock", FIRST_RUN_LOCK_SQL),
+    ...topo.public.map((t) => s(`ACCESS EXCLUSIVE public.${t}`, `LOCK TABLE public."${t}" IN ACCESS EXCLUSIVE MODE`))];
+  steps.push(s("fill users", `UPDATE public."users" SET "updatedAt" = now()`),
+    s("reconcile: logins sessionVersion + 1", `UPDATE yosched_dir."logins" SET "sessionVersion" = "sessionVersion" + 1 WHERE "id" IN (SELECT "loginId" FROM public."users" WHERE "loginId" IS NOT NULL)`));
+  return { name: "initial restore (public)", restore: true, steps };
 }
 /** Card #719: a second company with one ready schedule (no storage area), for the company delete and
  *  restore actors; and the statements of src/lib/directory/delete.ts (its exported SQL), with the
@@ -372,7 +422,7 @@ const lockTouched = (mode: string): Step[] =>
 const lockLogins = (ids: string[]): Step => s(`logins ${ids.join(",")} FOR UPDATE`, `SELECT 1 FROM yosched_dir."logins" WHERE "id" = ANY(ARRAY[${[...ids].sort().map((i) => `'${i}'`).join(",")}]) ORDER BY "id" FOR UPDATE`);
 
 /** A directory writer (dirWrite) in the given lock order. */
-function dirWriter(v: Variant, name: string, o: { guarded?: boolean; logins: string[]; prefs?: boolean; companies?: string[]; write: Step[] }): Actor {
+function dirWriter(v: Variant, name: string, o: { guarded?: boolean; logins: string[]; companies?: string[]; write: Step[] }): Actor {
   const steps: Step[] = [];
   if (v === "r3") {
     if (o.guarded) steps.push(s("advisory", ADVISORY));
@@ -383,15 +433,17 @@ function dirWriter(v: Variant, name: string, o: { guarded?: boolean; logins: str
     // r5: the statements the REAL dirWrite runs (src/lib/directory/dir-write.ts), not a copy: first the
     // SHARE lock on the directory's schedules table (planSchedules, S3b), then the plan.
     steps.push(s("SHARE yosched_dir.schedules", SCHEDULES_SHARE_LOCK_SQL));
-    steps.push(...dirWritePlan({ logins: o.logins, prefs: o.prefs, guarded: o.guarded, companies: o.companies },
+    steps.push(...dirWritePlan({ logins: o.logins, guarded: o.guarded, companies: o.companies },
       SCHEDULES.map((sc) => ({ id: sc.id, schemaName: sc.schema, tables: [...DIR_TOUCHED_TABLES] }))));
   }
   steps.push(...o.write);
   return { name, steps };
 }
 
-function scheduleRestore(schema: string): Actor {
-  const steps = topo[schema].map((t) => s(`ACCESS EXCLUSIVE ${schema}.${t}`, `LOCK TABLE "${schema}"."${t}" IN ACCESS EXCLUSIVE MODE`));
+function scheduleRestore(schema: string, v: Variant = "r5"): Actor {
+  // Card #760: today's restoreBackup takes the first-run lock before its tables (r5 only; r3/r4 as they were).
+  const steps = [...(v === "r5" ? [s("first-run lock", FIRST_RUN_LOCK_SQL)] : []),
+    ...topo[schema].map((t) => s(`ACCESS EXCLUSIVE ${schema}.${t}`, `LOCK TABLE "${schema}"."${t}" IN ACCESS EXCLUSIVE MODE`))];
   steps.push(s("reconcile: logins sessionVersion + 1", `${MIRROR_ON}; UPDATE yosched_dir."logins" SET "sessionVersion" = "sessionVersion" + 1 WHERE "id" IN (SELECT "loginId" FROM "${schema}"."users" WHERE "loginId" IS NOT NULL)`));
   if (schema === "public") {
     steps.push(s("rebuild the credential mirror", `UPDATE public."users" u SET "sessionVersion" = l."sessionVersion" FROM yosched_dir."logins" l WHERE l."id" = u."loginId"`));
@@ -424,10 +476,10 @@ function replaceDirectory(v: Variant): Actor {
 
 function actors(v: Variant): Actor[] {
   return [
-    scheduleRestore("public"),
-    scheduleRestore("s_b"),
+    scheduleRestore("public", v),
+    scheduleRestore("s_b", v),
     replaceDirectory(v),
-    dirWriter(v, "saveServerSecurity", { logins: ["lC"], prefs: true,
+    dirWriter(v, "saveServerSecurity", { logins: ["lC"],
       write: [s("UPDATE server_settings (mirror → scheduling_preferences)", `UPDATE yosched_dir."server_settings" SET "requireTotp" = NOT "requireTotp", "updatedAt" = now()`)] }),
     dirWriter(v, "setOwnPassword", { logins: ["lA"],
       write: [s("UPDATE login (mirror → users)", `UPDATE yosched_dir."logins" SET "passwordHash" = 'h2', "mustChangePassword" = false, "sessionVersion" = "sessionVersion" + 1 WHERE "id" = 'lA'`)] }),
@@ -696,4 +748,37 @@ describe("card #612 S3a: lock order, every pair at every pause point", () => {
     expect(fencedFindings.every((f) => fenced(actors("r5").find((x) => x.name === f.a)!, actors("r5").find((x) => x.name === f.b)!))).toBe(true);
     expect(findings.filter((f) => !secondErase(f)).map(describeFinding)).toEqual([]);
   }, 900_000);
+});
+
+describe("card #753 slice C (card #760): the ready flip and a directory migration lock in one order", () => {
+  async function pairs(A: Actor, Bs: Actor[]): Promise<{ runs: number; findings: Finding[] }> {
+    const findings: Finding[] = [];
+    let runs = 0;
+    for (const B of Bs) {
+      for (const [x, y] of [[A, B], [B, A]]) {
+        for (let k = 0; k <= x.steps.length; k++) { runs++; findings.push(...await runPair(x, y, k)); }
+      }
+    }
+    return { runs, findings };
+  }
+  it("the harness finds the 0.688.0 deadlock: the old flip against the migration", async () => {
+    const { findings } = await pairs(dirMigrationActor(), [oldFlipActor()]);
+    expect(findings.some((f) => f.code === "40P01"), JSON.stringify(findings)).toBe(true);
+  }, 240_000);
+  it("the migration against the ready flip, rebuild Tx1 and a company import's final transaction, both start orders, every pause point: no finding", async () => {
+    const list = actors("r5");
+    const flip = list.find((a) => a.name === "rebuild flip")!;
+    const tx1 = list.find((a) => a.name === "rebuild Tx1")!;
+    expect(flip.steps[0].sql).toBe(FIRST_RUN_LOCK_SQL);
+    expect(tx1.steps[0].sql).toBe(FIRST_RUN_LOCK_SQL);
+    const { runs, findings } = await pairs(dirMigrationActor(), [flip, tx1, companyImportFinalActor()]);
+    expect(runs).toBeGreaterThan(50);
+    expect(findings.map(describeFinding)).toEqual([]);
+  }, 600_000);
+  it("the first-run restore against the flip and a company import: they take turns on the first-run lock, no finding", async () => {
+    const list = actors("r5");
+    const { runs, findings } = await pairs(initialRestoreActor(), [list.find((a) => a.name === "rebuild flip")!, companyImportFinalActor()]);
+    expect(runs).toBeGreaterThan(20);
+    expect(findings.map(describeFinding)).toEqual([]);
+  }, 600_000);
 });

@@ -40,8 +40,8 @@ export type ErasedMeta = {
   companyAddresses: { slug: string; companyId: string }[];
   scheduleAddresses: { companyId: string; slug: string; scheduleId: string }[];
 };
-/** The first schedule's fixed id: the only one whose tables are in schema public. */
-export const FIRST_SCHEDULE_ID = "smain0000000000000000000";
+import { FIRST_SCHEDULE_ID } from "@/lib/directory/first-schedule";
+export { FIRST_SCHEDULE_ID };
 import { COMPANY_ONLY_RESERVED, RESERVED_SEGMENTS, SCHEDULE_ONLY_RESERVED, SLUG_RE } from "@/lib/address";
 
 const fail = (m: string): never => { throw new BackupFileError(m); };
@@ -147,10 +147,10 @@ export function validateDirectoryMeta(p: DirectoryPayload): void {
     if (!companies.has(s.companyId as string)) fail("The backup names a schedule of a company it doesn't have");
     if (!SLUG_RE.test(s.slug as string) || !(s.name as string).trim()) fail("The backup's schedules are damaged");
     if (SCHEDULE_ONLY_RESERVED.has(s.slug as string)) fail(RESERVED_SCHEDULE_IN_FILE);
-    // Only the first schedule's tables are in public; every other one's in s_<its id> (card #686 rebuilds
-    // a missing schedule under exactly that name).
+    // Every schedule's tables are in s_<id> (card #686 rebuilds a missing schedule under exactly that name);
+    // card #753 slice C: the first schedule's may still be in public (a file made before its move).
     const sn = s.schemaName as string;
-    if (!/^[a-z0-9]{1,38}$/.test(id) || sn !== (id === FIRST_SCHEDULE_ID ? "public" : `s_${id}`)) fail("The backup's schedules are damaged (a schedule's storage name)");
+    if (!/^[a-z0-9]{1,38}$/.test(id) || (sn !== `s_${id}` && !(id === FIRST_SCHEDULE_ID && sn === "public"))) fail("The backup's schedules are damaged (a schedule's storage name)");
     schedules.set(id, { companyId: s.companyId as string, slug: s.slug as string }); scheduleKeys.add(key); schemas.add(s.schemaName as string);
   }
   const liveCompany = new Map<string, string>();
@@ -210,7 +210,7 @@ function validateErased(p: DirectoryPayload, e: unknown, live: {
     const s = exactKeys(r, { id: "string", companyId: "string", slug: "string", name: "string", deletedAt: "time", deletedWithCompany: "boolean", erasedAt: "time" }, "erased schedules");
     const id = s.id as string;
     if (!set(s.deletedAt) || !set(s.erasedAt) || !SLUG_RE.test(s.slug as string) || !(s.name as string).trim()) fail(damaged);
-    if (!/^[a-z0-9]{1,38}$/.test(id) || id === FIRST_SCHEDULE_ID) fail("The backup's erased schedules are damaged (the first schedule is never erased)");
+    if (!/^[a-z0-9]{1,38}$/.test(id)) fail(damaged);
     if (schedules.has(id) || live.schedules.has(id)) fail("The backup lists a schedule as erased and not erased");
     const co = s.companyId as string;
     if (!live.companies.has(co) && !companies.has(co)) fail("The backup names an erased schedule of a company it doesn't have");
@@ -452,7 +452,7 @@ export async function insertTombstones(db: Db, erased: ErasedMeta): Promise<Tomb
       out.skipped.push({ kind: "schedule", id: s.id, name: s.name, reason: co === undefined ? "its company isn't on this server" : "its company is here but not in use" });
       continue;
     }
-    if (!/^[a-z0-9]{1,38}$/.test(s.id) || s.id === FIRST_SCHEDULE_ID) throw new BackupFileError("The backup's erased schedules are damaged");
+    if (!/^[a-z0-9]{1,38}$/.test(s.id)) throw new BackupFileError("The backup's erased schedules are damaged");
     if (scOwner.has(key(s.companyId, s.slug)) || !(await tryExec(db,
       `INSERT INTO yosched_dir."schedules" ("id", "companyId", "slug", "name", "schemaName", "status", "deletedAt", "deletedWithCompany", "erasedAt", "updatedAt")
        VALUES ($1, $2, $3, $4, $5, 'erased', $6::timestamptz, $7, $8::timestamptz, now())`,

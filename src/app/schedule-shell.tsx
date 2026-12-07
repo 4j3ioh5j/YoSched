@@ -3,6 +3,7 @@ import { getSession } from "@/lib/auth-guard";
 import { schedulesForLogin } from "@/lib/directory/logins";
 import { showsAdminLink } from "@/lib/directory/admin-link";
 import { ScheduleProviders } from "./schedule-providers";
+import { FIRST_SCHEDULE_ID } from "@/lib/directory/first-schedule";
 
 // Card #612 S3a: the root layout wraps a page under a schedule address in this. It resolves the
 // schedule (the middleware's header) and this login's session in it, once per request. A page
@@ -17,7 +18,7 @@ export async function ScheduleShell({ address, children }: { address: string; ch
   const admin = await showsAdminLink(s.loginId, s.isServerAdmin);
   const schedules = mine.map((r) => ({ name: r.name, companySlug: r.companySlug, prefix: `/${r.companySlug}/${r.slug}` }));
   return (
-    <ScheduleProviders info={{ scheduleId: ref.id, prefix: `/${address}`, permissions: s.permissions, groupName: s.groupName, first: ref.schemaName === "public", schedules, admin }}>
+    <ScheduleProviders info={{ scheduleId: ref.id, prefix: `/${address}`, permissions: s.permissions, groupName: s.groupName, first: ref.id === FIRST_SCHEDULE_ID, schedules, admin }}>
       {children}
     </ScheduleProviders>
   );

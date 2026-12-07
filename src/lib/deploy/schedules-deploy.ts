@@ -10,16 +10,14 @@ export class DeployRefusedError extends Error {
   constructor(m: string) { super(m); this.name = "DeployRefusedError"; }
 }
 
-/** The ready schedules' schemas: the first schedule (public) first, then the others in id order. Card #612
- *  S3b: any number of ready schedules; the first one must be among them. A bad name, or no first schedule,
- *  refuses the deploy BEFORE the restart. */
+/** The ready schedules' schemas: public first when a schedule's data is still there, then the others in id
+ *  order. A bad name refuses the deploy BEFORE the restart. Card #753 slice C: any number of ready schedules,
+ *  zero included (every company may be deleted), and none needs to be in public (the first one moves out). */
 export async function readySchemasForDeploy(db: Db): Promise<string[]> {
   const rows = await db.query<{ schemaName: string }>(`SELECT "schemaName" FROM yosched_dir."schedules" WHERE "status" = 'ready' ORDER BY "id"`);
-  if (rows.length === 0) throw new DeployRefusedError("The directory lists no ready schedule. Nothing was restarted.");
   for (const r of rows) if (!SCHEMA_NAME_RE.test(r.schemaName) || r.schemaName === "yosched_dir") throw new DeployRefusedError(`A schedule has an invalid schema name. Nothing was restarted.`);
   const names = rows.map((r) => r.schemaName);
-  if (!names.includes("public")) throw new DeployRefusedError("The first schedule isn't ready. Nothing was restarted.");
-  return ["public", ...names.filter((n) => n !== "public")];
+  return names.includes("public") ? ["public", ...names.filter((n) => n !== "public")] : names;
 }
 
 /** The schemas the plain `prisma migrate deploy` (schema public) doesn't cover. */

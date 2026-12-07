@@ -86,7 +86,12 @@ describe("card #612 S3a: first-run setup is a directory route that fills the fir
     expect(existsSync(path.join(dir, "setup-code"))).toBe(true);
   });
 
+  // Card #753 C1.2: with no login at all, step 1 (the logins backup) stays open whatever the schedules hold,
+  // so these two cases give the server a login: step 2's rule alone decides.
+  const aLogin = () => q(`INSERT INTO yosched_dir.logins (id, email, name, "passwordHash", "isServerAdmin", "updatedAt") VALUES ('la', 'user-1@example.com', 'A', 'h', true, now())`);
+
   it("a second ready schedule closes it at once (GET and POST 404, no code written)", async () => {
+    await aLogin();
     await get(); // fill the 5-second schedule cache with the one-schedule list
     await secondReady();
     rmSync(path.join(dir, "setup-code"), { force: true });
@@ -96,6 +101,7 @@ describe("card #612 S3a: first-run setup is a directory route that fills the fir
   });
 
   it("a first schedule with users is set up: 404", async () => {
+    await aLogin();
     await q(`INSERT INTO public.groups (id, name, permissions, "updatedAt") VALUES ('g1', 'Staff', ARRAY['schedule:view'], now())`);
     await q(`INSERT INTO public.users (id, name, "groupId", "updatedAt") VALUES ('u1', 'One', 'g1', now())`);
     expect((await get()).status).toBe(404);

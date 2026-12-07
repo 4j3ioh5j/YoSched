@@ -13,7 +13,7 @@
  */
 import "dotenv/config";
 import pg from "pg";
-import { PrismaPg } from "@prisma/adapter-pg";
+import { scheduleAdapter, schedulePool } from "./schedule-url";
 import { PrismaClient } from "../src/generated/prisma/client.js";
 import { findUnmappedTargets, type ImportRow } from "../src/lib/historical-import.js";
 import { readFileSync } from "fs";
@@ -21,8 +21,8 @@ import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
-const adapter = new PrismaPg(pool);
+const pool = schedulePool();
+const adapter = scheduleAdapter(pool);
 const prisma = new PrismaClient({ adapter });
 
 // New staff to ensure exist (handoff #108). active+autoScheduled => in equity pool.

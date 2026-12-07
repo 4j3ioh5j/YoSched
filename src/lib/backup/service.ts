@@ -1,11 +1,12 @@
-import os from "node:os";
 import path from "node:path";
 import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { encrypt, decrypt } from "@/lib/crypto";
 import { writeGate, withRestoreFence } from "@/lib/write-gate";
 import { inResolvedSchedule, resolveSchedule, runInScheduleId, type ScheduleRef } from "@/lib/schedule-context";
-import { decodeBackup, encodeBackup, BackupFileError, MAX_FILE_BYTES } from "./format";
+import { decodeBackup, encodeBackup, BackupConflictError, BackupFileError, MAX_FILE_BYTES } from "./format";
+import { FIRST_RUN_LOCK_SQL } from "@/lib/directory/provision-lock";
+import { backupRoot } from "./root";
 import { planSafetyPrune } from "./auto";
 import { cleanPartials, listBackupFolder, removeFiles, writeAtomic } from "./files";
 import { freshReadySchedules } from "@/lib/directory/schedules";
@@ -23,10 +24,7 @@ const TX = { timeout: 120_000, maxWait: 30_000 };
 /** The largest file a restore accepts — and so the largest any backup may be (card #315). */
 export const MAX_UPLOAD_BYTES = MAX_FILE_BYTES;
 
-/** The folder every schedule's backup folder lives in. */
-export function backupRoot(): string {
-  return process.env.YOSCHED_BACKUP_DIR || path.join(os.homedir(), "yosched-backups");
-}
+export { backupRoot };
 
 /** Card #612: the current schedule's backup folder. The first schedule (schema public) keeps the
  *  folder it has always used; every other schedule has its own folder under schedules/. */
@@ -108,6 +106,12 @@ export async function restoreBackup(bytes: Buffer, passphrase: string, mode: "in
   // gate: reconcileLogins and the server-admins check reach the directory and every schedule.
   const result = await withRestoreFence(() => prisma.$transaction(async (tx) => {
     const db = asDb(tx);
+    // Card #753 slice C (card #760): every schedule restore holds the first-run lock, taken before any table
+    // lock, until it commits. A first-run restore: no schedule becomes ready while this one is half filled.
+    // Any restore: the ready flip, rebuild Tx1 and a company import count the one ready schedule's tables
+    // AFTER the directory's schedules lock, and this restore locks those tables before it reaches the
+    // directory; the shared lock taken first by both keeps the two from waiting on each other.
+    await db.exec(FIRST_RUN_LOCK_SQL); // exec: a void result fails through $queryRaw
     const catalog = await readCatalog(db);
     const counts = validatePayload(payload, catalog, await appliedMigrations(db));
     let safetyFile: string | null = null;
@@ -183,35 +187,49 @@ export async function directoryPayload() {
   }, { isolationLevel: "RepeatableRead", timeout: 30_000, maxWait: 15_000 }));
 }
 
+/** Card #753 slice C: a schedule backup during first-run setup, when no schedule is empty and alone. */
+export class FirstRunNoScheduleError extends BackupConflictError {
+  constructor() { super("This server has no empty schedule for a schedule backup. Restore the logins backup first, sign in, then add or rebuild the schedules."); this.name = "FirstRunNoScheduleError"; }
+}
+
+/** The schedule first-run setup fills, when there is one: the server's one ready (not deleted) schedule,
+ *  when it has no users, staff or assignments, wherever its data lives (card #753 slice C). */
+export type FirstRunTarget = { id: string; schemaName: string } | null;
+
+/** First-run setup (card #753 slice C, re-keyed): step 1, the logins backup, is open while the directory
+ *  has no login (with any number of schedules, none included); step 2, a schedule backup, while exactly
+ *  one schedule is ready and empty. Runs fn with the step-2 target (in that schedule) or null; returns null
+ *  when setup is closed (the route answers 404). The restores re-check under their locks (restoreBackup
+ *  "initial": the first-run lock and an empty schedule; restoreDirectoryFirstRun: no login). */
+export async function inFirstRun<T>(fn: (target: FirstRunTarget) => Promise<T>): Promise<T | null> {
+  // Fresh reads (not the 5-second cache): a second schedule that just became ready closes step 2 at once.
+  const { listSchedules } = await import("@/lib/directory/schedules");
+  const { dirPrisma } = await import("@/lib/directory/client");
+  const ready = (await listSchedules({ fresh: true })).filter((r) => r.status === "ready" && !r.deleted);
+  const [{ n: logins }] = await dirPrisma().$queryRawUnsafe<{ n: number }[]>(`SELECT count(*)::int AS n FROM yosched_dir."logins"`);
+  let target: FirstRunTarget = null;
+  if (ready.length === 1) {
+    const one = ready[0];
+    const empty = await runInScheduleId(one.id, async () => {
+      const [row] = await prisma.$queryRawUnsafe<{ n: number }[]>(
+        `SELECT ((SELECT count(*) FROM "users") + (SELECT count(*) FROM "staff") + (SELECT count(*) FROM "assignments"))::int AS n`);
+      return row.n === 0;
+    });
+    if (empty) target = { id: one.id, schemaName: one.schemaName };
+  }
+  if (logins > 0 && !target) return null;
+  return target ? runInScheduleId(target.id, () => fn(target)) : fn(null);
+}
+
 /** First-run recovery (card #612 S2a r1): the logins backup first, then the schedule's backup.
  *  One decode; the file's own kind says which it is. The logins file is taken only by an empty
- *  directory (restoreDirectoryFirstRun refuses otherwise); the caller checks the schedule is empty. */
-/** Card #612 S3a (C1): first-run setup only ever fills the FIRST schedule (schema public), and
- *  only while it is the server's one ready schedule. null: first-run setup is closed. */
-export async function firstRunSchedule(): Promise<{ id: string; schemaName: string } | null> {
-  // A fresh read (not the 5-second cache): a second schedule that just became ready closes it at once.
-  const { listSchedules } = await import("@/lib/directory/schedules");
-  const ready = (await listSchedules({ fresh: true })).filter((r) => r.status === "ready");
-  return ready.length === 1 && ready[0].schemaName === "public" ? { id: ready[0].id, schemaName: "public" } : null;
-}
-
-/** Run fn in the first-run schedule while first-run setup is open: that schedule has no users,
- *  staff or assignments. Otherwise null (the route answers 404). The restores re-check under
- *  their locks (restoreBackup "initial"; restoreDirectoryFirstRun: an empty directory). */
-export async function inFirstRunSchedule<T>(fn: () => Promise<T>): Promise<T | null> {
-  const target = await firstRunSchedule();
-  if (!target) return null;
-  return runInScheduleId(target.id, async () => {
-    const [row] = await prisma.$queryRawUnsafe<{ n: number }[]>(
-      `SELECT ((SELECT count(*) FROM "users") + (SELECT count(*) FROM "staff") + (SELECT count(*) FROM "assignments"))::int AS n`);
-    return row.n === 0 ? fn() : null;
-  });
-}
-
-export async function restoreFirstRun(bytes: Buffer, passphrase: string, keyFile: Buffer | null): Promise<{ kind: "directory" | "schedule"; counts: Record<string, number> }> {
-  const decoded = await decodeBackup(bytes, passphrase, { keyFile });
+ *  directory (restoreDirectoryFirstRun refuses otherwise); a schedule file only with a target (the
+ *  caller runs this inside it; restoreBackup "initial" rechecks it is empty under the first-run lock). */
+export async function restoreFirstRun(bytes: Buffer, passphrase: string, keyFile: Buffer | null, target: FirstRunTarget = null, decodedIn?: unknown): Promise<{ kind: "directory" | "schedule"; counts: Record<string, number> }> {
+  const decoded = decodedIn ?? await decodeBackup(bytes, passphrase, { keyFile });
   if (!decoded || typeof decoded !== "object" || (decoded as { kind?: unknown }).kind !== "directory") {
-    const { counts } = await restoreBackup(bytes, passphrase, "initial", keyFile, decoded);
+    if (!target) throw new FirstRunNoScheduleError();
+    const { counts } = await runInScheduleId(target.id, () => restoreBackup(bytes, passphrase, "initial", keyFile, decoded));
     return { kind: "schedule", counts };
   }
   const { dirPrisma } = await import("@/lib/directory/client");

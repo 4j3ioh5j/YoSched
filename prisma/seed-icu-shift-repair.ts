@@ -17,11 +17,11 @@
  */
 import "dotenv/config";
 import pg from "pg";
-import { PrismaPg } from "@prisma/adapter-pg";
+import { scheduleAdapter, schedulePool } from "./schedule-url";
 import { PrismaClient } from "../src/generated/prisma/client.js";
 
-const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
-const adapter = new PrismaPg(pool);
+const pool = schedulePool();
+const adapter = scheduleAdapter(pool);
 const prisma = new PrismaClient({ adapter });
 
 const DRY_RUN = process.env.DRY_RUN === "1";

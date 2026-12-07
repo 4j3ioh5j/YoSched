@@ -6,23 +6,24 @@ import { assertSchemaName, SCHEMA_NAME_RE } from "./db-url";
 //
 //   1. per ready schedule (id order): the schedule tables a directory transaction can touch
 //      (DIR_TOUCHED_TABLES, in the restore's topological order), ROW EXCLUSIVE;
-//   2. FOR UPDATE on the schedule rows the mirrors will write: in each ready schedule (id order)
-//      the users rows of the actor/target logins (ORDER BY id); for the security settings, the
-//      first schedule's scheduling_preferences row;
+//   2. FOR UPDATE on the schedule users rows of the actor/target logins, in each ready schedule
+//      (id order, rows ORDER BY id);
 //   3. the actor/target logins rows FOR UPDATE ORDER BY id;
 //   4. the epoch (read after the row locks: a fresh snapshot), and the session recheck;
 //   5. ONLY for a change that can remove a server administrator (setServerAdmin(false),
 //      deleteLogin): the server-admins advisory lock, LAST;
 //   6. the write.
 //
-// It matches a schedule edit (users row → at commit the advisory lock), a restore (tables →
-// logins → advisory) and an old build's write of the two security columns (the prefs row →
-// server_settings). The lock-order harness (src/lib/__tests__/lock-order-612.test.ts) runs the
+// It matches a schedule edit (users row → at commit the advisory lock) and a restore (tables →
+// logins → advisory). Card #753 slice C: the mirrors are gone (slice B), but a directory write still
+// writes schedule users rows (access grants, renames) and directory restores and deletes lock these
+// tables, so step 1 stays; no server setting is written into a schedule any more, so the first
+// schedule's preferences row is no longer locked. The lock-order harness (src/lib/__tests__/lock-order-612.test.ts) runs the
 // statements dirWritePlan builds, against every other writer, at every pause point.
 
-/** The schedule tables a directory transaction can lock, write (the mirrors) or read (the
- *  server-admins check), in the restore's topological order (checked by test against the
- *  catalog and against every directory trigger function). */
+/** The schedule tables a directory transaction can lock or write (access grants and renames write users
+ *  rows; directory restores and deletes lock them), in the restore's topological order (checked by test
+ *  against the catalog and against every directory trigger function). */
 export const DIR_TOUCHED_TABLES = ["groups", "scheduling_preferences", "users"] as const;
 
 /** The SQL of the server-admins lock. assert_usable_server_admin takes the same key. */
@@ -31,8 +32,6 @@ export const SERVER_ADMINS_LOCK_SQL = `SELECT pg_advisory_xact_lock(hashtextexte
 export type DirWriteOptions = {
   /** Every login the write locks: the actor's and the target's. */
   logins: string[];
-  /** The write changes the server security settings (their mirror writes the first schedule's prefs row). */
-  prefs?: boolean;
   /** The write can remove a server administrator: take the server-admins lock last. */
   guarded?: boolean;
   /** Card #683: the write makes or renames a company (these ids; [] to make one), or (card #690) adds a
@@ -61,9 +60,6 @@ export function dirWritePlan(o: DirWriteOptions, schedules: PlanSchedule[]): Pla
       if (!s.tables.includes("users")) continue;
       steps.push({ label: `${s.schemaName}.users rows FOR UPDATE`, sql: `SELECT 1 FROM ${q(s.schemaName)}."users" WHERE "loginId" = ANY($1::text[]) ORDER BY "id" FOR UPDATE`, params: [ids] });
     }
-  }
-  if (o.prefs && sorted.some((s) => s.schemaName === "public" && s.tables.includes("scheduling_preferences"))) {
-    steps.push({ label: "public.scheduling_preferences row FOR UPDATE", sql: `SELECT 1 FROM public."scheduling_preferences" ORDER BY "id" FOR UPDATE`, params: [] });
   }
   if (o.companies) {
     steps.push({ label: "ROW EXCLUSIVE companies", sql: `LOCK TABLE yosched_dir."companies" IN ROW EXCLUSIVE MODE`, params: [] });

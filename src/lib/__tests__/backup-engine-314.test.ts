@@ -54,13 +54,15 @@ describe("backup engine (card #314)", () => {
 
   it("a backup is checked exactly as a restore would check it, before it is handed out (round 1)", async () => {
     // Same check for the download and for the safety copy taken before a restore deletes anything.
-    const src = fakeDb({ groups: [{ id: "g", permissions: [] }], users: [{ id: "u", groupId: "g", isActive: true, totpSecret: null }] });
-    await expect(buildPayload(src.db, catalog, [], oldKey, { appVersion: "", createdAt: "" })).rejects.toThrow(/couldn't be restored.*no active login/);
-    const dst = fakeDb({ groups: [{ id: "x", permissions: [] }], users: [{ id: "y", groupId: "x", isActive: true, totpSecret: null }] });
+    // The unrestorable data: a user whose group is missing (card #753 C1.5 dropped the old "no user can
+    // manage users" rule, which this test used before).
+    const src = fakeDb({ groups: [{ id: "g", permissions: [] }], users: [{ id: "u", groupId: "gone", isActive: true, totpSecret: null }] });
+    await expect(buildPayload(src.db, catalog, [], oldKey, { appVersion: "", createdAt: "" })).rejects.toThrow(/couldn't be restored.*missing groups row/);
+    const dst = fakeDb({ groups: [{ id: "x", permissions: [] }], users: [{ id: "y", groupId: "gone", isActive: true, totpSecret: null }] });
     const payload: BackupPayload = { format: 1, appVersion: "", createdAt: "", migrations: [], counts: { groups: 1, users: 1 }, tables: { groups: [{ id: "g", permissions: ["users:edit"] }], users: [{ id: "u", groupId: "g", isActive: true, totpSecret: null }] } };
     const safety = () => buildPayload(dst.db, catalog, [], newKey, { appVersion: "", createdAt: "" }).then(() => undefined);
     await expect(replaceAll(dst.db, catalog, payload, newKey, safety)).rejects.toThrow(/couldn't be restored/);
-    expect(dst.tables.users).toEqual([{ id: "y", groupId: "x", isActive: true, totpSecret: null }]);
+    expect(dst.tables.users).toEqual([{ id: "y", groupId: "gone", isActive: true, totpSecret: null }]); // untouched
   });
 
   it("a schedule backup never reads a two-factor key, so an unreadable one can't stop it", async () => {

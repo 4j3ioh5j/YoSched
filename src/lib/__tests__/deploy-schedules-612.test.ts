@@ -38,17 +38,14 @@ describe("card #612 S3a: deploy checks the schedules", () => {
     expect(otherSchemas(await readySchemasForDeploy(db()))).toEqual(["s_b"]);
     await q(`DELETE FROM yosched_dir.schedules WHERE id = $1`, [SB]);
   });
-  it("card #612 S3b: a deploy without the first schedule ready refuses", async () => {
+  it("card #753 slice C: a deploy without the first schedule in public, or with no ready schedule, passes", async () => {
     await q(`UPDATE yosched_dir.schedules SET status = 'archived' WHERE "schemaName" = 'public'`);
     await q(`INSERT INTO yosched_dir.schedules (id, "companyId", slug, name, "schemaName", status, "updatedAt") VALUES ($1, 'cmain0000000000000000000', 'b', 'B', 's_b', 'ready', now())`, [SB]);
-    await expect(readySchemasForDeploy(db())).rejects.toBeInstanceOf(DeployRefusedError);
+    expect(await readySchemasForDeploy(db())).toEqual(["s_b"]);
+    await q(`UPDATE yosched_dir.schedules SET status = 'archived'`);
+    expect(await readySchemasForDeploy(db())).toEqual([]);
     await q(`DELETE FROM yosched_dir.schedules WHERE id = $1`, [SB]);
     await q(`UPDATE yosched_dir.schedules SET status = 'ready' WHERE "schemaName" = 'public'`);
-  });
-  it("no ready schedule refuses the deploy", async () => {
-    await q(`UPDATE yosched_dir.schedules SET status = 'archived'`);
-    await expect(readySchemasForDeploy(db())).rejects.toBeInstanceOf(DeployRefusedError);
-    await q(`UPDATE yosched_dir.schedules SET status = 'ready'`);
   });
 });
 
