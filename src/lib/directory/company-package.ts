@@ -227,6 +227,8 @@ export function validateCompanyPackage(raw: unknown): CompanyPackage {
   if (p.kind === "directory") fail("This is a logins backup, not a company package.");
   if (!("kind" in p)) fail("This is a schedule backup, not a company package. Restore it on that schedule's backup page instead.");
   if (p.kind === "schedule-package") fail("This is a schedule package, not a company package. Import it as a new schedule in a company instead.");
+  // Card #753 D2: a company's safety copy is restored only on that company's page.
+  if (p.kind === "company-safety") fail("This is a company's safety copy, not a company package. Restore it with Restore this company on that company's page.");
   if (p.kind !== COMPANY_PACKAGE_KIND) fail(SHAPE);
   if (typeof p.packageFormat === "number" && p.packageFormat > COMPANY_PACKAGE_FORMAT) throw new BackupConflictError("This company package was made by a newer YoSched. Update this server first, then import it.");
   const v2 = p.packageFormat === 2;

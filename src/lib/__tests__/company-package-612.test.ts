@@ -99,7 +99,7 @@ afterAll(async () => {
   const { disconnectAll } = await import("@/lib/prisma");
   await disconnectAll();
   await pg?.stop();
-}, 60_000);
+}, 180_000); // card #753: the shutdown writes out every schema this file made; over 60 s under a full suite's load
 
 const lib = () => import("@/lib/directory/company-package");
 async function companyPkg(edit?: (p: Pkg) => void, companyId = main): Promise<Pkg> {

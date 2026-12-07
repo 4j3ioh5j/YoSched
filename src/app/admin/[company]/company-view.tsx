@@ -9,11 +9,12 @@ import { formOf, useDirRequest } from "../use-dir-request";
 import { createRequestGuard } from "@/lib/request-guard";
 import { ADMIN_PATH, adminHref, goToAdmin, Crumbs, DeleteForm, ErrorLine, ExportForm, FormButtons, LinkList, NameAndAddress, PeopleLeft, Section } from "../parts";
 import type { StrandedPerson } from "../deleting";
+import { RestoreCompany } from "./restore-company";
 
 // Card #719: a company's page. Its schedules (each opens its own page), New schedule and Import a
-// schedule, its administrators, and the actions on the company itself (rename, export, delete).
+// schedule, its administrators, and the actions on the company itself (rename, export, restore, delete).
 
-type Open = "new-schedule" | "import-schedule" | "rename-company" | "export-company" | "delete-company" | null;
+type Open = "new-schedule" | "import-schedule" | "rename-company" | "export-company" | "restore-company" | "delete-company" | null;
 export type CompanyScheduleRow = { id: string; slug: string; name: string; people: number };
 export type CompanyAdmin = { loginId: string; email: string | null; name: string };
 
@@ -167,6 +168,7 @@ export function CompanyView({ isServerAdmin, company, admins, schedules, canDele
         actions={<>
           {isServerAdmin && <Button onClick={() => toggle("rename-company")} data-rename-company-open>Rename or change web address</Button>}
           <Button onClick={() => toggle("export-company")} data-export-company-open>Export for another server</Button>
+          <Button onClick={() => toggle("restore-company")} data-restore-company-open>Restore this company</Button>
           {canDelete && <Button variant="danger" onClick={() => toggle("delete-company")} data-delete-company-open>Delete company</Button>}
         </>}>
         {isServerAdmin && holdsFirstSchedule && (
@@ -195,6 +197,8 @@ export function CompanyView({ isServerAdmin, company, admins, schedules, canDele
               : "One file with every schedule of the company and its company administrators. You need to be able to back up every one of its schedules. Each schedule is read in turn, not all at one moment. The file says who the people are, without their sign-in details (a server administrator's export carries those), and holds no mail password."}
             onExport={(f) => void req.download("/api/dir/companies/export", { companyId: company.id }, f, "YoSched company.yosched-backup")} />
         )}
+        {/* Card #753 D2: the company's administrators and Server Admins (the routes decide again). */}
+        {open === "restore-company" && <RestoreCompany company={company} isServerAdmin={isServerAdmin} onCancel={close} />}
         {canDelete && open === "delete-company" && (
           <DeleteForm what="company" name={company.name} busy={req.busy} error={panelError} onDelete={(n) => void deleteCompany(n)} onCancel={close} data-delete-company-form="">
             <div className="space-y-3 text-sm text-slate-300">

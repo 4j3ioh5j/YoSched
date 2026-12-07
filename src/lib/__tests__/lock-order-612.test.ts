@@ -24,6 +24,7 @@ import { lockForDirectoryReplace } from "@/lib/backup/directory-restore";
 import { CAN_MANAGE_COMPANY_SQL, CAN_MANAGE_COMPANY_ANY_SQL } from "@/lib/directory/company-admin";
 import { DELETE_SQL } from "@/lib/directory/delete";
 import { ERASE_SQL, dropSchemaSql } from "@/lib/directory/erase";
+import { COMPANY_RESTORE_SQL } from "@/lib/directory/company-restore";
 import { REBUILD_TX1_LOCKS } from "@/lib/directory/rebuild";
 import { FIRST_RUN_LOCK_SQL, FIRST_RUN_READY_SQL, scheduleRowsSql } from "@/lib/directory/provision";
 
@@ -779,6 +780,53 @@ describe("card #753 slice C (card #760): the ready flip and a directory migratio
     const list = actors("r5");
     const { runs, findings } = await pairs(initialRestoreActor(), [list.find((a) => a.name === "rebuild flip")!, companyImportFinalActor()]);
     expect(runs).toBeGreaterThan(20);
+    expect(findings.map(describeFinding)).toEqual([]);
+  }, 600_000);
+});
+
+/** Card #753 slice D2: a company restore's directory transaction (company-restore.ts), on the main company: its
+ *  rows locked as a company delete locks them, the restorer rechecked, the name, an undelete, one company-only
+ *  login written and one re-added (its id fixed before), the shared-login reads, the administrators, then the
+ *  server-admins check last. */
+function companyRestoreDirActor(): Actor {
+  const arr = (...ids: string[]) => `{${ids.join(",")}}`;
+  return { name: "company restore directory tx (cmain)", steps: [
+    s("ROW EXCLUSIVE yosched_dir.schedules", COMPANY_RESTORE_SQL.lockSchedules),
+    s("ROW EXCLUSIVE yosched_dir.companies", COMPANY_RESTORE_SQL.lockCompanies),
+    s("company row FOR UPDATE", fill(COMPANY_RESTORE_SQL.companyForUpdate, COMPANY)),
+    s("its schedule rows FOR UPDATE", fill(COMPANY_RESTORE_SQL.schedulesForUpdate, COMPANY)),
+    ...deleteRecheck("lC"),
+    s("may manage the company FOR KEY SHARE", fill(COMPANY_RESTORE_SQL.mayManage, "lC", COMPANY)),
+    s("UPDATE company name", fill(COMPANY_RESTORE_SQL.renameCompany, COMPANY, "Restored")),
+    s("UPDATE undelete", fill(COMPANY_RESTORE_SQL.undelete, arr(SCHEDULES[0].id))),
+    s("logins FOR UPDATE", fill(COMPANY_RESTORE_SQL.loginsForUpdate, arr("lD"))),
+    s("shared: server admins", `SELECT "id" FROM yosched_dir."logins" WHERE "id" = ANY('{lD}'::text[]) AND "isServerAdmin" ORDER BY "id"`),
+    s("shared: other companies' admins", `SELECT DISTINCT "loginId" AS id FROM yosched_dir."company_admins" WHERE "loginId" = ANY('{lD}'::text[]) AND "companyId" <> '${COMPANY}' ORDER BY 1`),
+    s("shared: other companies' schedules", `SELECT s."schemaName" FROM yosched_dir."schedules" s WHERE s."status" IN ('ready', 'archived') AND s."companyId" <> '${COMPANY}'
+      AND to_regclass(format('%I."users"', s."schemaName")) IS NOT NULL ORDER BY s."id"`),
+    s("UPDATE login", fill(COMPANY_RESTORE_SQL.updateLogin, "lD", "lD", "h3", "", "false", "false", "9").replace(`"totpSecret" = ''`, `"totpSecret" = NULL`)),
+    s("INSERT re-added login", fill(COMPANY_RESTORE_SQL.insertLogin, "lR", "user-7@example.com", "lR", "h1", "", "false", "false", "1").replace(`'h1', '',`, `'h1', NULL,`)),
+    s("administrators' logins FOR KEY SHARE", fill(COMPANY_RESTORE_SQL.adminLogins, arr("lD", "lR"))),
+    s("DELETE other administrators", fill(COMPANY_RESTORE_SQL.deleteAdminsExcept, COMPANY, arr("lD", "lR"))),
+    s("INSERT administrator", fill(COMPANY_RESTORE_SQL.insertAdmin, COMPANY, "lR", "lC")),
+    ...deleteAssert,
+  ] };
+}
+
+describe("card #753 slice D2: a company restore's directory transaction and erase", () => {
+  it("against every erase transaction, both start orders, every pause point: no deadlock, timeout or error", async () => {
+    const restore = companyRestoreDirActor();
+    for (const st of restore.steps) expect(st.sql).not.toMatch(/\$\d/); // every parameter filled
+    const erases = actors("r5").filter((a) => a.name.startsWith("erase"));
+    expect(erases.length).toBeGreaterThanOrEqual(3);
+    const findings: Finding[] = [];
+    let runs = 0;
+    for (const B of erases) {
+      for (const [x, y] of [[restore, B], [B, restore]]) {
+        for (let k = 0; k <= x.steps.length; k++) { runs++; findings.push(...await runPair(x, y, k)); }
+      }
+    }
+    expect(runs).toBeGreaterThan(60);
     expect(findings.map(describeFinding)).toEqual([]);
   }, 600_000);
 });

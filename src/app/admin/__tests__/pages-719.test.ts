@@ -180,11 +180,26 @@ describe("card #719: a company's page", () => {
   it("its open forms are tidy too (labels, buttons, file chooser)", async () => {
     const { CompanyView } = await import("@/app/admin/[company]/company-view");
     const o = fullOverview();
-    for (const open of ["new-schedule", "import-schedule", "rename-company", "export-company"]) {
+    for (const open of ["new-schedule", "import-schedule", "rename-company", "export-company", "restore-company"]) {
       const html = renderToStaticMarkup(createElement(CompanyView, { isServerAdmin: true, company: companies[0], admins: o.admins,
         schedules: [{ id: "s1", slug: "er", name: "Emergency Room", people: 2 }], initialOpen: open }));
       expectTidy(html);
       expect(html, open).toContain(`data-${open}-form`);
+    }
+  });
+  it("card #753 D2: Restore this company is offered to its administrators and Server Admins, and says what each level's restore does with sign-in", async () => {
+    const { CompanyView } = await import("@/app/admin/[company]/company-view");
+    const o = fullOverview();
+    const page = (isServerAdmin: boolean, initialOpen: string | null) => renderToStaticMarkup(createElement(CompanyView, { isServerAdmin, company: companies[0], admins: o.admins,
+      schedules: [{ id: "s1", slug: "er", name: "Emergency Room", people: 2 }], initialOpen }));
+    for (const sa of [true, false]) expect(page(sa, null)).toContain("data-restore-company-open");
+    const sa = page(true, "restore-company"), ca = page(false, "restore-company");
+    expect(sa).toContain("comes back too, for people who belong to this company alone");
+    expect(ca).toContain("never changed by a company administrator&#x27;s restore");
+    for (const html of [sa, ca]) {
+      expect(html).toContain("a safety copy of the company as it is now is saved");
+      // Restore stays off until the file is checked.
+      expect(html).toMatch(/<button[^>]*type="submit"[^>]*disabled=""[^>]*>Restore<\/button>/);
     }
   });
   it("administrators are added and removed, and the company renamed, only by a server administrator", async () => {
