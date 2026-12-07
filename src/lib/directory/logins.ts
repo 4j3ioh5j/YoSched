@@ -187,6 +187,45 @@ export async function setServerAdmin(actor: ActorClaims, loginId: string, value:
   await guardedServerAdminChange(actor, loginId, async (tx) => { await tx.login.update({ where: { id: loginId }, data: { isServerAdmin: false } }); });
 }
 
+/** Card #802: a refusal of a change on the server's page, with its HTTP status. */
+export class ServerAdminChangeError extends Error {
+  constructor(message: string, readonly status: 400 | 404 | 409) {
+    super(message);
+    this.name = "ServerAdminChangeError";
+  }
+}
+const CHANGED = "This person was changed or removed since the page loaded. Reload the page.";
+export const MAX_ADMIN_EMAIL = 320;
+
+/** Card #802: make the person who signs in with this email a server administrator. The email is looked up
+ *  exactly as sign-in looks it up (findLoginByEmail), so Add finds who sign-in would. Rechecked under the
+ *  login's row lock: still there, not already one. */
+export async function addServerAdminByEmail(actor: ActorClaims, email: string): Promise<{ id: string; name: string; email: string | null }> {
+  if (typeof email !== "string" || email.length === 0 || email.length > MAX_ADMIN_EMAIL) {
+    throw new ServerAdminChangeError("Give the email the person signs in with.", 400);
+  }
+  const found = await findLoginByEmail(email);
+  if (!found) throw new ServerAdminChangeError("Nobody signs in on this server with that email. Add them to a schedule first.", 404);
+  return dirWrite({ actor, requireServerAdmin: true, logins: [found.id] }, async (tx, ctx) => {
+    const now = ctx.logins.get(found.id);
+    if (!now) throw new ServerAdminChangeError(CHANGED, 404);
+    if (now.isServerAdmin) throw new ServerAdminChangeError(`${found.name} is already a server administrator.`, 409);
+    const l = await tx.login.update({ where: { id: found.id }, data: { isServerAdmin: true }, select: { id: true, name: true, email: true } });
+    return l;
+  });
+}
+
+/** Card #802: stop this login being a server administrator (the last one never: the existing guard). One that
+ *  is not one any more is refused as changed since the page loaded (409); one deleted, 404. */
+export async function removeServerAdmin(actor: ActorClaims, loginId: string): Promise<void> {
+  await guardedServerAdminChange(actor, loginId, async (tx) => {
+    const now = await tx.login.findUnique({ where: { id: loginId }, select: { isServerAdmin: true } });
+    if (!now) throw new ServerAdminChangeError(CHANGED, 404);
+    if (!now.isServerAdmin) throw new ServerAdminChangeError(CHANGED, 409);
+    await tx.login.update({ where: { id: loginId }, data: { isServerAdmin: false } });
+  });
+}
+
 async function guardedServerAdminChange(actor: ActorClaims, loginId: string, change: (tx: DirTx) => Promise<void>): Promise<void> {
   // The server-admins lock is taken by dirWrite, LAST, after every table and row lock (PLAN r5).
   await dirWrite({ actor, requireServerAdmin: true, logins: [loginId], guarded: true }, async (tx) => {

@@ -2,13 +2,14 @@ import type { ThisServer } from "@/lib/directory/server-overview";
 import { ADMIN_PATH } from "../admin-path";
 import { ALL_SERVERS_HREF } from "../list-rows";
 import { Crumbs } from "../parts";
+import { ServerAdmins } from "./server-admins";
 
 // Card #613: the top of this server's page: its name as the title, its address, id and counts, and its
-// server administrators.
+// server administrators (card #802: with Add and Remove).
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-export function ServerHeader({ server, address, companies, schedules }: { server: ThisServer; address: string | null; companies: number; schedules: number }) {
+export function ServerHeader({ server, address, companies, schedules, me }: { server: ThisServer; address: string | null; companies: number; schedules: number; me: string }) {
   return (
     <header data-server-header="">
       <Crumbs items={[{ label: "Admin", href: ADMIN_PATH }, { label: "Servers", href: ALL_SERVERS_HREF }, { label: server.name }]} />
@@ -21,15 +22,7 @@ export function ServerHeader({ server, address, companies, schedules }: { server
         <dt className="text-slate-400">Server id</dt><dd className="font-mono text-slate-300">{server.id}</dd>
         <dt className="text-slate-400">Holds</dt><dd className="text-slate-200">{count(companies, "company", "companies")} · {count(schedules, "schedule", "schedules")}</dd>
       </dl>
-      <h2 className="mt-6 mb-2 text-lg font-semibold text-slate-100">Server administrators</h2>
-      <ul className="divide-y divide-slate-700 rounded-lg border border-slate-700 text-sm" data-server-admins="">
-        {server.admins.map((a) => (
-          <li key={a.id} className="px-4 py-2">
-            <span className="text-slate-100">{a.name}</span>
-            {a.email && <span className="ml-2 text-slate-400">{a.email}</span>}
-          </li>
-        ))}
-      </ul>
+      <ServerAdmins admins={server.admins} me={me} />
     </header>
   );
 }

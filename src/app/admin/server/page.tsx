@@ -18,14 +18,14 @@ export const dynamic = "force-dynamic";
 // Card #613: this server's own page (Admin › Servers › name): its header first (name, address, id, counts,
 // server administrators), read only after the server-administrator check.
 export default async function ServerMaintenance() {
-  const { isServerAdmin, o } = await loadManaged(await getDirectorySession());
+  const { loginId, isServerAdmin, o } = await loadManaged(await getDirectorySession());
   if (!isServerAdmin) notFound();
   const address = publicAddress()?.siteUrl ?? null;
   return (
     <>
       <NavHeader admin={true} />
       <main className="mx-auto mt-12 mb-20 max-w-3xl px-6" data-manage-page>
-        <ServerHeader server={await thisServer()} address={address} companies={o.companies.length} schedules={o.schedules.length} />
+        <ServerHeader server={await thisServer()} address={address} companies={o.companies.length} schedules={o.schedules.length} me={loginId} />
         <div className="mt-8" />
         <ServerSettings publicAddress={address} />
         <div className="mt-8" />
