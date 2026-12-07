@@ -145,6 +145,12 @@ describe("the server's own settings and backup", () => {
     await expect(svc.createServerPendingKey(await actor("luser"), PASS)).rejects.toThrow();
     await svc.verifyServerPendingKey(await actor(), keyFile, PASS);
     expect((await settingsRow()).autoEnabled).toBe(true);
+    // Card #796: checking the key switched it on, a person's choice: recorded; so is every later switch.
+    const chosen = (await settingsRow()).autoChosenAt as Date;
+    expect(chosen).toBeInstanceOf(Date);
+    await q(`UPDATE yosched_dir.server_backup_settings SET "autoChosenAt" = NULL`);
+    await svc.setServerAutoEnabled(await actor(), true);
+    expect((await settingsRow()).autoChosenAt).toBeInstanceOf(Date);
     mkdirSync(logins(), { recursive: true });
     const old = [autoFileName(new Date("2021-01-01T00:00:00Z")), autoFileName(new Date("2021-02-01T00:00:00Z"))];
     for (const n of old) writeFileSync(path.join(logins(), n), "old");
@@ -162,7 +168,7 @@ describe("the server's own settings and backup", () => {
     expect(file.companies.length).toBeGreaterThan(0);
     const p = file.directory;
     expect(p.kind).toBe("directory");
-    expect(p.format).toBe(8);
+    expect(p.format).toBe(9); // card #796: with the company backup part
     const me = await ident();
     expect(p.server).toMatchObject({ id: me.serverId, name: "Main server", backup: { keepDaily: 1, timeZone: "UTC", autoEnabled: true } });
     expect(JSON.stringify(p.server)).not.toMatch(/pending/);
@@ -176,8 +182,18 @@ describe("the server's own settings and backup", () => {
     const server = await import("../backup/server-auto");
     const { validateDirectoryPayload } = await import("../backup/directory");
     const { encodeBackup, decodeBackup } = await import("../backup/format");
+    // Card #796: a company's backup key and settings ride the file too, and the restore puts them back whole.
+    const co = (await q(`SELECT id FROM yosched_dir.companies WHERE status = 'active' ORDER BY id LIMIT 1`)).rows[0].id as string;
+    await q(`INSERT INTO yosched_dir.company_backup_keys ("companyId", "publicKey", "keyId", "keyCreatedAt", "verifiedAt") VALUES ($1, 'PUB', '0123456789abcdef', '2026-12-01 01:00:00', '2026-12-02 01:00:00')`, [co]);
+    await q(`INSERT INTO yosched_dir.company_backup_settings ("companyId", "autoEnabled", "autoChosenAt", "keepDaily") VALUES ($1, false, '2026-12-03 01:00:00', 5)`, [co]);
     const file = await svc.directoryPayload();
-    expect(file.format).toBe(8);
+    expect(file.format).toBe(9); // card #796
+    expect(file.companyBackup).toEqual({
+      keys: [{ companyId: co, publicKey: "PUB", keyId: "0123456789abcdef", keyCreatedAt: "2026-12-01T01:00:00.000Z", verifiedAt: "2026-12-02T01:00:00.000Z" }],
+      settings: [{ companyId: co, autoEnabled: false, autoChosenAt: "2026-12-03T01:00:00.000Z", autoTime: null, timeZone: null, keepDaily: 5, keepWeekly: 4, keepMonthly: 12 }],
+    });
+    await q(`DELETE FROM yosched_dir.company_backup_keys`);
+    await q(`UPDATE yosched_dir.company_backup_settings SET "autoEnabled" = true, "autoChosenAt" = NULL, "keepDaily" = 9`);
     expect(() => validateDirectoryPayload(structuredClone(file), file.migrations)).not.toThrow();
     const me = await ident();
     file.server!.id = "a".repeat(24); // another server's id: a restore never takes it
@@ -189,6 +205,12 @@ describe("the server's own settings and backup", () => {
 
     expect(await ident()).toEqual({ serverId: me.serverId, serverName: "Main server" });
     expect(await settingsRow()).toMatchObject({ autoTime: "05:00", keepDaily: 1, keepSafety: 3, timeZone: "UTC", pendingKeyId: null });
+    expect((await svc.directoryPayload()).companyBackup).toEqual(file.companyBackup); // card #796
+    // Card #796 review #5291: a company the file lists with no key and no settings has none after the restore.
+    const empty = structuredClone(file); empty.companyBackup = { keys: [], settings: [] };
+    await svc.restoreDirectory(await encodeBackup(empty, PASS), PASS, null, await actor());
+    expect((await q(`SELECT count(*)::int n FROM yosched_dir.company_backup_keys WHERE "companyId" = $1`, [co])).rows[0].n).toBe(0);
+    expect((await q(`SELECT count(*)::int n FROM yosched_dir.company_backup_settings WHERE "companyId" = $1`, [co])).rows[0].n).toBe(0);
     const safety = readdirSync(logins()).filter((n) => n.startsWith("pre-restore-"));
     expect(safety).toHaveLength(3); // the restored keep count (3), the copy just made included
     expect(safety).toContain(r.safetyFile);
@@ -204,7 +226,7 @@ describe("the server's own settings and backup", () => {
     const { encodeBackup } = await import("../backup/format");
     const file = await svc.directoryPayload();
     const older = structuredClone(file) as Partial<DirectoryPayload> & { format: number };
-    delete older.server;
+    delete older.server; delete older.companyBackup; // card #796
     older.format = 7;
     await q(`UPDATE yosched_dir.server_settings SET "serverName" = 'Kept'`);
     await q(`UPDATE yosched_dir.server_backup_settings SET "autoTime" = '07:15'`);

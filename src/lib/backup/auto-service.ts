@@ -196,13 +196,15 @@ export async function saveAutoSettings(v: AutoSettingsInput, zoneAtLoad: unknown
   }, { timeout: 10_000 });
 }
 
-/** Switch on (only with a key proved by its key file) or off. */
+/** Switch on (only with a key proved by its key file) or off. Card #796: a person's switch records when
+ *  (autoChosenAt), so switching on by default later never overrides a choice. */
 export async function setAutoEnabled(on: boolean): Promise<void> {
+  const autoChosenAt = new Date();
   if (!on) {
-    await prisma.backupSettings.upsert({ where: { id: ID }, create: { id: ID, autoEnabled: false }, update: { autoEnabled: false } });
+    await prisma.backupSettings.upsert({ where: { id: ID }, create: { id: ID, autoEnabled: false, autoChosenAt }, update: { autoEnabled: false, autoChosenAt } });
     return;
   }
-  const n = await prisma.backupSettings.updateMany({ where: { id: ID, publicKey: { not: null }, keyId: { not: null }, verifiedAt: { not: null } }, data: { autoEnabled: true } });
+  const n = await prisma.backupSettings.updateMany({ where: { id: ID, publicKey: { not: null }, keyId: { not: null }, verifiedAt: { not: null } }, data: { autoEnabled: true, autoChosenAt } });
   if (n.count === 0) throw new AutoConflictError("Make a key and check it with its key file before switching automatic backups on");
 }
 
@@ -236,7 +238,7 @@ export async function verifyPendingKey(keyFile: Buffer, passphrase: string, now 
     where: { id: ID, pendingKeyId: key.keyId, pendingPublicKey: key.publicKey },
     data: {
       publicKey: key.publicKey, keyId: key.keyId, keyCreatedAt: pending.pendingKeyCreatedAt ?? now, verifiedAt: now,
-      pendingPublicKey: null, pendingKeyId: null, pendingKeyCreatedAt: null, autoEnabled: true,
+      pendingPublicKey: null, pendingKeyId: null, pendingKeyCreatedAt: null, autoEnabled: true, autoChosenAt: now, // card #796: a choice
     },
   });
   if (n.count === 0) throw new AutoConflictError("The new key changed while it was being checked. Reload the page.");

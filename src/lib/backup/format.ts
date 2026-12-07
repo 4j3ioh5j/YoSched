@@ -16,10 +16,19 @@ import { promisify } from "node:util";
 //   (salt = the one-time public key, info "yosched-backup-v2") gives the AES key. Only the key
 //   file — the private key sealed with the admin's passphrase, never kept on the server — opens it.
 //
+// Format 3 (card #796, automatic backups at every level): {format:3, kdf:"x25519-multi", iv,
+//   recipients:[{keyId, keyCreatedAt, epk, wrap}]} with 1 to 4 recipients (the server's key, and a
+//   company's key). A random 32-byte data key seals the body (header line as AAD). For each recipient a
+//   one-time X25519 key meets its public key; HKDF-SHA256 (salt = the one-time public key, info
+//   "yosched-backup-v3:"+keyId) gives a key that seals the data key: wrap = base64(iv 12 || AES-256-GCM
+//   ciphertext 32 || tag 16), AAD "yosched-wrap-v3:"+keyId. An all-zero shared secret is refused.
+//
 // Key file ("YOSCHED-KEY"): {format:1, kdf:"scrypt", N, r, p, salt, iv, keyId, createdAt} then
 //   AES-256-GCM(PKCS#8 private key) || tag, header as AAD. keyId = first 16 hex of sha256(SPKI).
 
-export const FORMAT = 2; // the newest envelope this YoSched reads
+export const FORMAT = 3; // the newest envelope this YoSched reads
+/** Format 3: the most keys one file is locked to. */
+export const MAX_RECIPIENTS = 4;
 export const MIN_PASSPHRASE = 12;
 const MAGIC = "YOSCHED-BACKUP\n";
 const KEY_MAGIC = "YOSCHED-KEY\n";
@@ -27,6 +36,9 @@ const TAG_LEN = 16;
 const DEFAULT_N = 131072; // 2^17
 const MAX_N = 1 << 20;
 const HKDF_INFO = "yosched-backup-v2";
+const HKDF_INFO_V3 = "yosched-backup-v3:";
+const WRAP_AAD_V3 = "yosched-wrap-v3:";
+const WRAP_LEN = 12 + 32 + TAG_LEN;
 /** A key file is tiny; anything larger isn't one. */
 export const MAX_KEY_FILE_BYTES = 16 * 1024;
 
@@ -54,6 +66,8 @@ const kdfOpts = (N: number, r: number, p: number): ScryptOptions => ({ N, r, p, 
 type ScryptHeader = { kdf: "scrypt"; N: number; r: number; p: number; salt: string; iv: string };
 type Header1 = ScryptHeader & { format: 1 };
 type Header2 = { format: 2; kdf: "x25519"; keyId: string; keyCreatedAt: string; epk: string; iv: string };
+type Recipient3 = { keyId: string; keyCreatedAt: string; epk: string; wrap: string };
+type Header3 = { format: 3; kdf: "x25519-multi"; iv: string; recipients: Recipient3[] };
 type KeyHeader = ScryptHeader & { format: 1; keyId: string; createdAt: string };
 
 const okInt = (v: unknown, lo: number, hi: number) => Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi;
@@ -130,6 +144,40 @@ export async function encodeAutoBackup(payload: unknown, key: PublicKeyInfo, lim
   return capFile(Buffer.concat([Buffer.from(MAGIC), headerBytes, seal(k, header.iv, headerBytes, packed)]), limits);
 }
 
+/** The X25519 shared secret; an all-zero one (a low-order point) is refused (RFC 9180 7.1.4). */
+function sharedSecret(privateKey: KeyObject, publicKey: KeyObject): Buffer | null {
+  let shared: Buffer;
+  try { shared = diffieHellman({ privateKey, publicKey }); } catch { return null; }
+  return shared.every((b) => b === 0) ? null : shared;
+}
+const kek3 = (shared: Buffer, epkDer: Buffer, keyId: string) => Buffer.from(hkdfSync("sha256", shared, epkDer, HKDF_INFO_V3 + keyId, 32));
+
+/** Format 3: an automatic backup any one of several keys opens (the server's, a company's). */
+export async function encodeMultiKeyBackup(payload: unknown, keys: PublicKeyInfo[], limits: Limits = {}): Promise<Buffer> {
+  if (keys.length < 1 || keys.length > MAX_RECIPIENTS) throw new Error(`A backup is locked to 1 to ${MAX_RECIPIENTS} keys`);
+  if (new Set(keys.map((k) => k.keyId)).size !== keys.length) throw new Error("A backup can't be locked to the same key twice");
+  const dataKey = randomBytes(32);
+  const recipients: Recipient3[] = keys.map((key) => {
+    const spki = Buffer.from(key.publicKey, "base64");
+    let recipient: KeyObject;
+    try { recipient = createPublicKey({ key: spki, format: "der", type: "spki" }); } catch { throw new Error("The automatic backup key is damaged"); }
+    if (recipient.asymmetricKeyType !== "x25519" || keyIdOf(spki) !== key.keyId || !isIso(key.keyCreatedAt)) throw new Error("The automatic backup key is damaged");
+    const eph = generateKeyPairSync("x25519");
+    const epkDer = eph.publicKey.export({ format: "der", type: "spki" });
+    const shared = sharedSecret(eph.privateKey, recipient);
+    if (!shared) throw new Error("The automatic backup key is damaged");
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", kek3(shared, epkDer, key.keyId), iv);
+    cipher.setAAD(Buffer.from(WRAP_AAD_V3 + key.keyId));
+    const wrap = Buffer.concat([iv, cipher.update(dataKey), cipher.final(), cipher.getAuthTag()]);
+    return { keyId: key.keyId, keyCreatedAt: key.keyCreatedAt, epk: epkDer.toString("base64"), wrap: wrap.toString("base64") };
+  });
+  const header: Header3 = { format: 3, kdf: "x25519-multi", iv: randomBytes(12).toString("base64"), recipients };
+  const headerBytes = Buffer.from(JSON.stringify(header) + "\n");
+  const packed = await pack(payload, limits);
+  return capFile(Buffer.concat([Buffer.from(MAGIC), headerBytes, seal(dataKey, header.iv, headerBytes, packed)]), limits);
+}
+
 /** A new key pair: the public half for the database, the private half sealed in a key file. */
 export async function createBackupKey(passphrase: string, opts: { N?: number; createdAt?: Date } = {}): Promise<{ publicKey: string; keyId: string; createdAt: string; keyFile: Buffer }> {
   if (passphrase.length < MIN_PASSPHRASE) throw tooShort();
@@ -183,7 +231,14 @@ function splitHeader<H>(buf: Buffer, at: number, damaged: string): { header: H; 
   return { header, headerBytes, body };
 }
 
-function parseHeader(buf: Buffer): { header: Header1 | Header2; headerBytes: Buffer; body: Buffer } {
+function okRecipients(v: unknown): v is Recipient3[] {
+  if (!Array.isArray(v) || v.length < 1 || v.length > MAX_RECIPIENTS) return false;
+  const ok = v.every((r) => r && typeof r === "object" && isKeyId(r.keyId) && isIso(r.keyCreatedAt)
+    && typeof r.epk === "string" && r.epk.length <= 200 && typeof r.wrap === "string" && r.wrap.length <= 120);
+  return ok && new Set(v.map((r) => r.keyId)).size === v.length;
+}
+
+function parseHeader(buf: Buffer): { header: Header1 | Header2 | Header3; headerBytes: Buffer; body: Buffer } {
   if (buf.length < MAGIC.length || buf.subarray(0, MAGIC.length).toString("latin1") !== MAGIC) {
     throw new BackupFileError("This is not a YoSched backup file");
   }
@@ -193,18 +248,25 @@ function parseHeader(buf: Buffer): { header: Header1 | Header2; headerBytes: Buf
   try { peek = JSON.parse(buf.subarray(MAGIC.length, end + 1).toString("utf8")); } catch { throw new BackupFileError(DAMAGED); }
   if (!peek || typeof peek.format !== "number") throw new BackupFileError(DAMAGED);
   if (peek.format > FORMAT) throw new BackupFileError("This backup was made by a newer YoSched. Update YoSched first, then restore it.");
-  const parts = splitHeader<Header1 | Header2>(buf, MAGIC.length, DAMAGED);
+  const parts = splitHeader<Header1 | Header2 | Header3>(buf, MAGIC.length, DAMAGED);
   const h = parts.header;
   if (h.format === 1 && okScrypt(h)) return parts;
   if (h.format === 2 && h.kdf === "x25519" && isKeyId(h.keyId) && isIso(h.keyCreatedAt)
     && typeof h.epk === "string" && h.epk.length <= 200 && typeof h.iv === "string") return parts;
+  if (h.format === 3 && h.kdf === "x25519-multi" && typeof h.iv === "string" && okRecipients(h.recipients)) return parts;
   throw new BackupFileError(DAMAGED);
 }
 
 /** What a file needs to be opened, without opening it. */
-export function readBackupHeader(buf: Buffer): { format: 1 } | { format: 2; keyId: string; keyCreatedAt: string } {
+export type BackupHeaderInfo =
+  | { format: 1 }
+  | { format: 2; keyId: string; keyCreatedAt: string }
+  | { format: 3; recipients: { keyId: string; keyCreatedAt: string }[] };
+export function readBackupHeader(buf: Buffer): BackupHeaderInfo {
   const { header } = parseHeader(buf);
-  return header.format === 1 ? { format: 1 } : { format: 2, keyId: header.keyId, keyCreatedAt: header.keyCreatedAt };
+  if (header.format === 1) return { format: 1 };
+  if (header.format === 2) return { format: 2, keyId: header.keyId, keyCreatedAt: header.keyCreatedAt };
+  return { format: 3, recipients: header.recipients.map((r) => ({ keyId: r.keyId, keyCreatedAt: r.keyCreatedAt })) };
 }
 
 function gunzipCapped(data: Buffer, max: number): Promise<Buffer> {
@@ -224,13 +286,48 @@ function gunzipCapped(data: Buffer, max: number): Promise<Buffer> {
 }
 
 const day = (iso: string) => iso.slice(0, 10);
+const keyDays = (rs: { keyCreatedAt: string }[]) => rs.length === 1
+  ? `the key made on ${day(rs[0].keyCreatedAt)}`
+  : `one of the keys made on ${rs.slice(0, -1).map((r) => day(r.keyCreatedAt)).join(", ")} or ${day(rs[rs.length - 1].keyCreatedAt)}`;
 
-/** Open a backup: format 1 with its passphrase; format 2 with its key file + that file's passphrase. */
+/** Format 3: unwrap the data key with the recipient that matches the key file. */
+async function openMultiKey(header: Header3, passphrase: string, keyFile: Buffer | null | undefined): Promise<Buffer> {
+  if (!keyFile) {
+    throw new BackupFileError(`This backup was made automatically and needs a key file: ${keyDays(header.recipients)}. Choose the key file, and enter that key's passphrase.`);
+  }
+  const key = await openKeyFile(keyFile, passphrase);
+  const r = header.recipients.find((x) => x.keyId === key.keyId);
+  if (!r) {
+    throw new BackupFileError(`This key file doesn't fit this backup: the backup opens with ${keyDays(header.recipients)}, and this key file is the one made on ${day(key.createdAt)}.`);
+  }
+  const epkDer = Buffer.from(r.epk, "base64");
+  const wrap = Buffer.from(r.wrap, "base64");
+  if (wrap.length !== WRAP_LEN) throw new BackupFileError(FILE_DAMAGED);
+  let epk: KeyObject;
+  try { epk = createPublicKey({ key: epkDer, format: "der", type: "spki" }); } catch { throw new BackupFileError(FILE_DAMAGED); }
+  if (epk.asymmetricKeyType !== "x25519") throw new BackupFileError(FILE_DAMAGED);
+  const shared = sharedSecret(key.privateKey, epk);
+  if (!shared) throw new BackupFileError(FILE_DAMAGED);
+  try {
+    const decipher = createDecipheriv("aes-256-gcm", kek3(shared, epkDer, r.keyId), wrap.subarray(0, 12));
+    decipher.setAAD(Buffer.from(WRAP_AAD_V3 + r.keyId));
+    decipher.setAuthTag(wrap.subarray(12 + 32));
+    const dataKey = Buffer.concat([decipher.update(wrap.subarray(12, 12 + 32)), decipher.final()]);
+    if (dataKey.length !== 32) throw new Error("bad data key");
+    return dataKey;
+  } catch {
+    throw new BackupFileError(FILE_DAMAGED);
+  }
+}
+
+/** Open a backup: format 1 with its passphrase; formats 2 and 3 with a key file + that file's passphrase. */
 export async function decodeBackup(buf: Buffer, passphrase: string, opts: { maxUnpackedBytes?: number; keyFile?: Buffer | null } = {}): Promise<unknown> {
   const { header, headerBytes, body } = parseHeader(buf);
   let packed: Buffer;
   if (header.format === 1) {
     packed = unseal(await scryptKey(passphrase, header), header.iv, headerBytes, body, DAMAGED);
+  } else if (header.format === 3) {
+    packed = unseal(await openMultiKey(header, passphrase, opts.keyFile), header.iv, headerBytes, body, FILE_DAMAGED);
   } else {
     if (!opts.keyFile) {
       throw new BackupFileError(`This backup was made automatically and needs its key file too: the key made on ${day(header.keyCreatedAt)}. Choose the key file, and enter that key's passphrase.`);

@@ -92,6 +92,23 @@ describe("automatic backup settings (card #315)", () => {
     expect((await getAutoView()).enabled).toBe(false);
   });
 
+  it("card #796: every switch a person makes records when (autoChosenAt); a refused switch-on records nothing", async () => {
+    await expect(setAutoEnabled(true)).rejects.toBeInstanceOf(AutoConflictError);
+    expect(h.settings?.autoChosenAt ?? null).toBeNull();
+    await setAutoEnabled(false);
+    const off = h.settings!.autoChosenAt as Date;
+    expect(off).toBeInstanceOf(Date);
+    const k = await createPendingKey(PASS);
+    expect(h.settings!.autoChosenAt).toBe(off); // making a key is not a choice
+    await verifyPendingKey(k.keyFile, PASS); // checking the key switches it on: a choice
+    const on = h.settings!.autoChosenAt as Date;
+    expect(on).toBeInstanceOf(Date);
+    expect(h.settings!.autoEnabled).toBe(true);
+    h.settings!.autoChosenAt = null;
+    await setAutoEnabled(true);
+    expect(h.settings!.autoChosenAt).toBeInstanceOf(Date);
+  });
+
   it("making a new key keeps the current one working until the new one is checked", async () => {
     const a = await createPendingKey(PASS);
     await verifyPendingKey(a.keyFile, PASS);

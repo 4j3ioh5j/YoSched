@@ -15,6 +15,8 @@ export type ServerBackupPart = {
   autoEnabled: boolean; autoTime: string; timeZone: string | null;
   keepDaily: number; keepWeekly: number; keepMonthly: number; keepSafety: number;
   publicKey: string | null; keyId: string | null; keyCreatedAt: string | null; verifiedAt: string | null;
+  /** Card #796 (directory format 9 only): when a person last switched it on or off. */
+  autoChosenAt?: string | null;
 };
 export type ServerPart = { id: string; name: string; backup: ServerBackupPart };
 
@@ -30,7 +32,7 @@ type Row = Record<string, unknown>;
 /** The server part, or null where the directory has no such table yet. A pure read: where the server's
  *  backup rows were never made, the values ensureServerBackupRows WOULD make (the first schedule's
  *  settings, else the defaults), so a backup is the same whichever runs first. */
-export async function readServerPart(db: Db): Promise<ServerPart | null> {
+export async function readServerPart(db: Db, o: { withChosen?: boolean } = {}): Promise<ServerPart | null> {
   const t = (await db.query<{ t: string | null }>(`SELECT to_regclass('yosched_dir."server_backup_settings"')::text AS t`))[0]?.t;
   if (!t) return null;
   const ident = (await db.query<{ id: string; name: string }>(`SELECT "serverId" AS id, "serverName" AS name FROM yosched_dir."server_settings" WHERE "id" = 'default'`))[0];
@@ -47,6 +49,7 @@ export async function readServerPart(db: Db): Promise<ServerPart | null> {
     keepDaily: Number(row.keepDaily), keepWeekly: Number(row.keepWeekly), keepMonthly: Number(row.keepMonthly), keepSafety: Number(row.keepSafety),
     publicKey: (row.publicKey as string | null) ?? null, keyId: (row.keyId as string | null) ?? null,
     keyCreatedAt: isoOrNull(row.keyCreatedAt), verifiedAt: isoOrNull(row.verifiedAt),
+    ...(o.withChosen ? { autoChosenAt: isoOrNull(row.autoChosenAt) } : {}),
   };
   return { id: ident.id, name: ident.name, backup };
 }
@@ -67,7 +70,9 @@ export function validateServerPart(p: { format: number; server?: unknown }): voi
   if (typeof s!.id !== "string" || !SERVER_ID_RE.test(s!.id)) fail("The backup's server id is damaged");
   if (typeof s!.name !== "string" || !s!.name.trim() || s!.name.trim().length > 100 || s!.name !== s!.name.trim()) fail("The backup's server name is damaged");
   const b = s!.backup as Record<string, unknown>;
-  if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).sort().join() !== [...BACKUP_KEYS].sort().join()) fail("The backup's server backup settings are damaged");
+  const keys = p.format >= 9 ? [...BACKUP_KEYS, "autoChosenAt"] : BACKUP_KEYS; // card #796
+  if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).sort().join() !== [...keys].sort().join()) fail("The backup's server backup settings are damaged");
+  if (p.format >= 9 && !(b.autoChosenAt === null || isIso(b.autoChosenAt))) fail("The backup's server backup settings are damaged");
   if (!parseAutoSettings(b).ok || typeof b.autoEnabled !== "boolean") fail("The backup's server backup settings are damaged");
   if (!(b.timeZone === null || (typeof b.timeZone === "string" && isValidZone(b.timeZone)))) fail("The backup's server time zone is damaged");
   if (!strOrNull(b.publicKey) || !strOrNull(b.keyId) || (b.publicKey === null) !== (b.keyId === null)) fail("The backup's server backup key is damaged");
@@ -85,8 +90,9 @@ export async function restoreServerPart(db: Db, payload: { format: number; serve
   await db.exec(`INSERT INTO yosched_dir."server_backup_settings" ("id", "updatedAt") VALUES ('default', now()) ON CONFLICT ("id") DO NOTHING`);
   const n = await db.exec(`UPDATE yosched_dir."server_backup_settings" SET "autoEnabled" = $1, "autoTime" = $2, "timeZone" = $3, "keepDaily" = $4,
     "keepWeekly" = $5, "keepMonthly" = $6, "keepSafety" = $7, "publicKey" = $8, "keyId" = $9, "keyCreatedAt" = ($10::timestamptz AT TIME ZONE 'UTC'), "verifiedAt" = ($11::timestamptz AT TIME ZONE 'UTC'),
-    "pendingPublicKey" = NULL, "pendingKeyId" = NULL, "pendingKeyCreatedAt" = NULL, "updatedAt" = now() WHERE "id" = 'default'`,
-  b.autoEnabled, b.autoTime, b.timeZone, b.keepDaily, b.keepWeekly, b.keepMonthly, b.keepSafety, b.publicKey, b.keyId, b.keyCreatedAt, b.verifiedAt);
+    "pendingPublicKey" = NULL, "pendingKeyId" = NULL, "pendingKeyCreatedAt" = NULL, "autoChosenAt" = ($12::timestamptz AT TIME ZONE 'UTC'), "updatedAt" = now() WHERE "id" = 'default'`,
+  b.autoEnabled, b.autoTime, b.timeZone, b.keepDaily, b.keepWeekly, b.keepMonthly, b.keepSafety, b.publicKey, b.keyId, b.keyCreatedAt, b.verifiedAt,
+  payload.format >= 9 ? b.autoChosenAt ?? null : null); // card #796: an older file never says it was chosen
   if (n !== 1) throw new Error("Restore check failed for server_backup_settings");
   const m = o.adoptId
     ? await db.exec(`UPDATE yosched_dir."server_settings" SET "serverName" = $1, "serverId" = $2, "updatedAt" = now() WHERE "id" = 'default'`, s.name, s.id)

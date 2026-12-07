@@ -30,8 +30,8 @@ export async function readCapped(req: Request, limit: number): Promise<Uint8Arra
   return out;
 }
 
-/** Card #315: a key file, if one was attached (automatic backups need it). */
-async function optionalKeyFile(form: FormData): Promise<Buffer | null | NextResponse> {
+/** Card #315: a key file, if one was attached (automatic backups need it). Card #796: company restore too. */
+export async function optionalKeyFile(form: FormData): Promise<Buffer | null | NextResponse> {
   const k = form.get("keyfile");
   if (!(k instanceof Blob) || k.size === 0) return null;
   if (k.size > MAX_KEY_FILE_BYTES) return NextResponse.json({ error: "That isn't a YoSched key file (it is too large)" }, { status: 400 });

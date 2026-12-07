@@ -580,3 +580,89 @@ describe("card #753 D2: the restore and an erase, one after the other (PLAN roun
     expect((await q(`SELECT status FROM yosched_dir.schedules WHERE id = $1`, [d.id])).rows[0].status).toBe("erased");
   }, 300_000);
 });
+
+describe("card #796 S1: files locked to the server key and a company key restore through the real routes", () => {
+  const KPASS = "a key passphrase long enough";
+  async function keys() {
+    const { createBackupKey } = await import("@/lib/backup/format");
+    const mk = async (day: string) => {
+      const k = await createBackupKey(KPASS, { N: 1024, createdAt: new Date(`${day}T01:00:00Z`) });
+      return { file: k.keyFile, info: { publicKey: k.publicKey, keyId: k.keyId, keyCreatedAt: k.createdAt } };
+    };
+    return { server: await mk("2026-11-17"), company: await mk("2026-12-01"), other: await mk("2026-10-05") };
+  }
+  const post = async (route: "check" | "restore", co: Co, bytes: Buffer, keyFile?: Buffer, pass = KPASS) => {
+    const m = route === "check"
+      ? await import("@/app/api/dir/companies/backup-restore/check/route")
+      : await import("@/app/api/dir/companies/backup-restore/route");
+    const form = new FormData();
+    form.set("file", new Blob([new Uint8Array(bytes)]));
+    form.set("passphrase", pass);
+    if (keyFile) form.set("keyfile", new Blob([new Uint8Array(keyFile)]), "k.yosched-key");
+    const url = `http://t/api/dir/companies/backup-restore${route === "check" ? "/check" : ""}?companyId=${co.id}`;
+    return m.POST(new Request(url, { method: "POST", body: form }));
+  };
+
+  it("a format-3 company file (identity only, as the company job will write it) opens with either key on check and restore; a key file is asked for; a foreign key is refused", async () => {
+    const co = await setupCompany("k3");
+    const k = await keys();
+    const { buildCompanyPackage } = await import("@/lib/directory/company-package");
+    const { encodeMultiKeyBackup } = await import("@/lib/backup/format");
+    // The company job (S4) builds the package with no sign-in details (owner decision #117), locked to both keys.
+    const pkg = await buildCompanyPackage({ companyId: co.id, actorLoginId: "lca" });
+    expect((pkg as { signInDetails?: unknown }).signInDetails).toBe(false);
+    const bytes = await encodeMultiKeyBackup(pkg, [k.server.info, k.company.info]);
+    as("lca");
+    const noKey = await post("check", co, bytes);
+    expect(noKey.status).toBe(422);
+    expect((await noKey.json()).error).toMatch(/needs a key file.*2026-11-17.*2026-12-01/);
+    const wrong = await post("check", co, bytes, k.other.file);
+    expect(wrong.status).toBe(422);
+    expect((await wrong.json()).error).toMatch(/doesn't fit this backup/);
+    for (const key of [k.server.file, k.company.file]) {
+      const r = await post("check", co, bytes, key);
+      expect(r.status).toBe(200);
+      expect((await r.json()).replaced).toEqual(["a-sched", "b-sched"]);
+    }
+    await q(`UPDATE yosched_dir.companies SET name = 'Changed' WHERE id = $1`, [co.id]);
+    const done = await post("restore", co, bytes, k.company.file);
+    expect(done.status).toBe(200);
+    expect((await q(`SELECT name FROM yosched_dir.companies WHERE id = $1`, [co.id])).rows[0].name).toBe("Company k3");
+    // A Server Admin restores the same file with the server's key.
+    await q(`UPDATE yosched_dir.companies SET name = 'Changed' WHERE id = $1`, [co.id]);
+    as("ladmin", true);
+    expect((await post("restore", co, bytes, k.server.file)).status).toBe(200);
+    expect((await q(`SELECT name FROM yosched_dir.companies WHERE id = $1`, [co.id])).rows[0].name).toBe("Company k3");
+  }, 300_000);
+
+  it("a format-3 schedule file (the schedule job's own snapshot, locked to both keys) restores through the schedule restore route with either key", async () => {
+    const co = await setupCompany("k3s");
+    const k = await keys();
+    const { snapshotPayload } = await import("@/lib/backup/service");
+    const { runInScheduleId } = await import("@/lib/schedule-context");
+    const { encodeMultiKeyBackup } = await import("@/lib/backup/format");
+    const payload = await runInScheduleId(co.A.id, () => snapshotPayload());
+    const bytes = await encodeMultiKeyBackup(payload, [k.server.info, k.company.info]);
+    const before = await hashSchema(co.A.schemaName);
+    const { POST } = await import("@/app/api/dir/schedules/backup-restore/route");
+    const { CONFIRM_WORD } = await import("@/lib/backup/reminder");
+    const send = (key?: Buffer) => {
+      const form = new FormData();
+      form.set("file", new Blob([new Uint8Array(bytes)]));
+      form.set("passphrase", KPASS);
+      form.set("confirm", CONFIRM_WORD);
+      if (key) form.set("keyfile", new Blob([new Uint8Array(key)]), "k.yosched-key");
+      return POST(new Request(`http://t/api/dir/schedules/backup-restore?scheduleId=${co.A.id}`, { method: "POST", body: form }));
+    };
+    as("lca");
+    expect((await send()).status).toBe(422);
+    expect((await send(k.other.file)).status).toBe(422);
+    await q(`UPDATE ${co.A.schemaName}.groups SET name = 'Changed' WHERE name = 'Staff'`);
+    expect((await send(k.company.file)).status).toBe(200);
+    expect(await hashSchema(co.A.schemaName)).toEqual(before);
+    await q(`UPDATE ${co.A.schemaName}.groups SET name = 'Changed' WHERE name = 'Staff'`);
+    as("ladmin", true);
+    expect((await send(k.server.file)).status).toBe(200);
+    expect(await hashSchema(co.A.schemaName)).toEqual(before);
+  }, 300_000);
+});

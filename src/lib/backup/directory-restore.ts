@@ -15,6 +15,7 @@ import { BackupConflictError } from "./format";
 import { buildDirectoryPayload, dirMigrations, readyScheduleSchemas, restoreServerSecurity, restoreCompanyAdmins, validateDirectoryPayload, type DirectoryPayload } from "./directory";
 import { blankCredentials } from "./logins-restore";
 import { restoreServerPart } from "./server-part";
+import { lockCompanyBackupTables, restoreCompanyBackupPart } from "./company-backup-part";
 import { ensureServerBackupRows } from "./server-rows";
 import { lockAddresses, lockDirectoryMeta, restoreDirectoryMeta, type MetaRestoreResult } from "./directory-meta";
 import { ROTATE_DIR_EPOCH_SQL, isServerAdminGuardViolation, newEpochValue } from "../directory/logins";
@@ -120,6 +121,8 @@ export async function replaceDirectory(db: Db, payload: DirectoryPayload, secret
   await restoreServerPart(db, payload, { adoptId: false });
   // Card #683: a format-5 file also merges the companies' and schedules' names and addresses.
   const meta = await restoreDirectoryMeta(db, payload);
+  // Card #796: a format-9 file also sets each company's backup key and settings (companies here only).
+  if (payload.format >= 9) { await lockCompanyBackupTables(db, "EXCLUSIVE"); await restoreCompanyBackupPart(db, payload); }
   // Every session and trusted device on the server ends, the caller's included.
   await db.exec(ROTATE_DIR_EPOCH_SQL, newEpochValue());
 

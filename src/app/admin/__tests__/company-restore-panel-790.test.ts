@@ -15,3 +15,13 @@ describe("the company restore panel, card #790", () => {
     expect(companyRestoreDoneText("Company F", { safetyFile: "x.yosched-backup", signInRulesSkipped: false })).not.toContain(SIGN_IN_RULES_SKIPPED);
   });
 });
+
+describe("the company restore panel takes a key file, card #796 S1", () => {
+  it("has a key file field for a chosen file, and drops it for a saved safety copy", async () => {
+    const { readFileSync } = await import("node:fs");
+    const path = await import("node:path");
+    const panel = readFileSync(path.resolve(__dirname, "../[company]/restore-company.tsx"), "utf8");
+    expect(panel).toMatch(/source === "file" && <FileField label="Key file \(automatic backups only\)" name="keyfile"/);
+    expect(panel).toMatch(/f\.delete\("keyfile"\); f\.set\("saved", source\)/);
+  });
+});

@@ -56,7 +56,7 @@ export function RestoreCompany({ company, isServerAdmin, onCancel }: { company: 
     const el = form.current;
     if (!el) return null;
     const f = new FormData(el);
-    if (source !== "file") { f.delete("file"); f.set("saved", source); }
+    if (source !== "file") { f.delete("file"); f.delete("keyfile"); f.set("saved", source); }
     const out: Record<string, unknown> = {};
     for (const [id, c] of Object.entries(choices)) out[id] = c.kind === "leave" ? { leave: true } : { slug: c.slug };
     f.set("choices", JSON.stringify(out));
@@ -121,6 +121,7 @@ export function RestoreCompany({ company, isServerAdmin, onCancel }: { company: 
           </select>
         </Field>
         {source === "file" && <FileField label="Backup file" name="file" accept=".yosched-backup" required onChange={changed} />}
+        {source === "file" && <FileField label="Key file (automatic backups only)" name="keyfile" chooseText="Choose key file…" onChange={() => setChecked(null)} />}
         <Field label="Passphrase"><input name="passphrase" type="password" required autoComplete="off" className={inputClass} onChange={() => setChecked(null)} /></Field>
         <div><Button disabled={req.busy} onClick={() => void check()} data-restore-check="">Check file</Button></div>
         {req.error && <p role="alert" className="text-sm text-red-300">{req.error}</p>}

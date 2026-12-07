@@ -153,6 +153,15 @@ beforeAll(async () => {
   W.cx = "cx"; W.cy = "cy";
   await q(`INSERT INTO yosched_dir.companies (id, slug, name, status, "updatedAt") VALUES ('cx', 'co-x', 'Company X', 'active', now()), ('cy', 'co-y', 'Company Y', 'active', now())`);
   await q(`INSERT INTO yosched_dir.company_admins ("companyId", "loginId") VALUES ('cx', 'lca')`);
+  // Card #796: company X has its own verified backup key (and a new one waiting to be checked) and chosen
+  // settings; company Y (deleted below) has settings never chosen.
+  const ck = await (await import("@/lib/backup/format")).createBackupKey(PASS, { N: 1024, createdAt: new Date("2026-12-01T01:00:00Z") });
+  await q(`INSERT INTO yosched_dir.company_backup_keys ("companyId", "publicKey", "keyId", "keyCreatedAt", "verifiedAt", "pendingPublicKey", "pendingKeyId", "pendingKeyCreatedAt")
+    VALUES ('cx', $1, $2, '2026-12-01 01:00:00', '2026-12-02 01:00:00', 'PENDING', 'fedcba9876543210', '2026-12-05 01:00:00')`, [ck.publicKey, ck.keyId]);
+  await q(`INSERT INTO yosched_dir.company_backup_settings ("companyId", "autoEnabled", "autoChosenAt", "autoTime", "timeZone", "keepDaily", "keepWeekly", "keepMonthly")
+    VALUES ('cx', false, '2026-12-03 01:00:00', '03:30', 'America/Chicago', 5, 2, 6), ('cy', true, NULL, NULL, NULL, 7, 4, 12)`);
+  await (await import("@/lib/backup/server-rows")).ensureServerBackupRows();
+  await q(`UPDATE yosched_dir.server_backup_settings SET "autoChosenAt" = '2026-11-17 02:00:00'`);
   const { provisionSchedule } = await import("@/lib/directory/provision");
   const mk = async (companyId: string, slug: string): Promise<Ref> => {
     const s = await provisionSchedule({ companyId, name: slug.toUpperCase(), slug, creator: { loginId: "ladmin", name: "Server Admin" } });
@@ -181,6 +190,13 @@ beforeAll(async () => {
 afterAll(async () => {
   await stopServer();
 }, 180_000);
+
+/** Card #796: the company backup rows, as plain values. */
+async function companyBackupRows() {
+  const keys = (await q(`SELECT "companyId", "keyId", to_char("keyCreatedAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "keyCreatedAt", to_char("verifiedAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "verifiedAt", "pendingKeyId" FROM yosched_dir.company_backup_keys ORDER BY 1`)).rows;
+  const settings = (await q(`SELECT "companyId", "autoEnabled", to_char("autoChosenAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "autoChosenAt", "autoTime", "timeZone", "keepDaily", "keepWeekly", "keepMonthly" FROM yosched_dir.company_backup_settings ORDER BY 1`)).rows;
+  return { keys, settings };
+}
 
 describe("card #753 E1: the server file", () => {
   it("holds the directory part and one section per company, deleted ones included; not-ready schedules are listed, not saved; the SMTP password is kept (PLAN test 1)", async () => {
@@ -552,7 +568,19 @@ describe("card #753 E1: the server file", () => {
     expect(await hashSchema(W.C.schemaName)).toEqual(srcHashes[W.C.id]);
     const user = await signIn("user-5@example.com", PW.only, await totpNow());
     expect(user).toBeTruthy();
-    await (await sb()).buildServerBackup(); // PLAN test 13
+    // Card #796: each company's backup key and settings came back (the key waiting to be checked did not), and
+    // so did when the server's automatic backup was chosen; the next server file holds the same.
+    expect((await companyBackupRows()).keys).toEqual([{ companyId: "cx", keyId: (F.directory as { companyBackup: { keys: { keyId: string }[] } }).companyBackup.keys[0].keyId,
+      keyCreatedAt: "2026-12-01T01:00:00.000Z", verifiedAt: "2026-12-02T01:00:00.000Z", pendingKeyId: null }]);
+    expect((await companyBackupRows()).settings).toEqual([
+      { companyId: "cx", autoEnabled: false, autoChosenAt: "2026-12-03T01:00:00.000Z", autoTime: "03:30", timeZone: "America/Chicago", keepDaily: 5, keepWeekly: 2, keepMonthly: 6 },
+      { companyId: "cy", autoEnabled: true, autoChosenAt: null, autoTime: null, timeZone: null, keepDaily: 7, keepWeekly: 4, keepMonthly: 12 },
+    ]);
+    const next = await (await sb()).buildServerBackup(); // PLAN test 13
+    const nd = next.directory as unknown as { format: number; companyBackup: unknown; server: { backup: { autoChosenAt: string | null } } };
+    expect(nd.format).toBe(9);
+    expect(nd.companyBackup).toEqual((F.directory as { companyBackup: unknown }).companyBackup);
+    expect(nd.server.backup.autoChosenAt).toBe("2026-11-17T02:00:00.000Z");
   }, T);
 
   // Review r1 CRITICAL: the disaster path must work whatever state the first schedule is in, in the file. Its

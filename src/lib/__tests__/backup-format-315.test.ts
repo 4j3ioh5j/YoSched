@@ -103,8 +103,8 @@ describe("format 2: automatic backups (card #315)", () => {
     expect(await decodeBackup(buf, PASS, { keyFile: k.keyFile })).toEqual(payload);
   });
 
-  it("a format newer than 2 is refused as made by a newer YoSched", async () => {
-    await expect(decodeBackup(Buffer.from('YOSCHED-BACKUP\n{"format":3}\nxx'), PASS)).rejects.toThrow(/newer YoSched/);
+  it("a format newer than this build reads (3 since card #796) is refused as made by a newer YoSched", async () => {
+    await expect(decodeBackup(Buffer.from('YOSCHED-BACKUP\n{"format":4}\nxx'), PASS)).rejects.toThrow(/newer YoSched/);
   });
 });
 

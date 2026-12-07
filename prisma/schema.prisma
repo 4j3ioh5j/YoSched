@@ -1007,6 +1007,7 @@ model BackupSettings {
   pendingPublicKey    String? // a new key made but not yet proved with its key file
   pendingKeyId        String?
   pendingKeyCreatedAt DateTime?
+  autoChosenAt        DateTime? // card #796: when a person last switched it on or off (NULL = never chosen)
   updatedAt           DateTime  @updatedAt
 
   @@map("backup_settings")

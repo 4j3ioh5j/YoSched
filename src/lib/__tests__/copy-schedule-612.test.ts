@@ -27,7 +27,7 @@ beforeAll(async () => {
       ('gadm', 'Admin', ARRAY['data:backup','users:view','users:edit'], 3, now()), ('gstf', 'Staff', ARRAY['schedule:view'], 0, now());
     INSERT INTO public.users (id, name, "groupId", "loginId", "isActive", "updatedAt") VALUES
       ('uadm', 'Server Admin', 'gadm', 'ladmin', true, now()), ('ustf', 'Staff', 'gstf', 'lstaff', true, now()), ('uplain', 'Plain', 'gstf', 'lplain', true, now());
-    INSERT INTO public.backup_settings (id, "autoEnabled", "publicKey", "keyId", "updatedAt") VALUES ('default', true, 'PUBKEY', 'KEYID', now());
+    INSERT INTO public.backup_settings (id, "autoEnabled", "autoChosenAt", "publicKey", "keyId", "updatedAt") VALUES ('default', true, now(), 'PUBKEY', 'KEYID', now());
     SET session_replication_role = origin;`);
 }, 180_000);
 afterAll(async () => {
@@ -47,7 +47,7 @@ describe("card #612 S3b: Copy schedule", () => {
     expect((await q(`SELECT status FROM yosched_dir.schedules WHERE id = $1`, [made.id])).rows[0].status).toBe("ready");
     expect((await q(`SELECT id, "loginId", "isActive" FROM ${s}.users ORDER BY id`)).rows).toEqual([
       { id: "uadm", loginId: "ladmin", isActive: true }, { id: "uplain", loginId: "lplain", isActive: true }, { id: "ustf", loginId: "lstaff", isActive: true }]);
-    expect((await q(`SELECT "autoEnabled", "publicKey", "keyId" FROM ${s}.backup_settings`)).rows).toEqual([{ autoEnabled: false, publicKey: null, keyId: null }]);
+    expect((await q(`SELECT "autoEnabled", "autoChosenAt", "publicKey", "keyId" FROM ${s}.backup_settings`)).rows).toEqual([{ autoEnabled: false, autoChosenAt: null, publicKey: null, keyId: null }]); // card #796: a reset, not a choice
     expect((await q(`SELECT permissions FROM ${s}.groups WHERE id = 'gadm'`)).rows[0].permissions).toEqual(["data:backup", "users:view", "users:edit"]); // the source's own groups
     expect(await versions()).toEqual(before);
   });

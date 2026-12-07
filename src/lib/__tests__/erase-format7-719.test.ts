@@ -33,7 +33,7 @@ async function nextBackupValid(): Promise<DirectoryPayload> {
   const svc = await import("@/lib/backup/service");
   const { validateDirectoryPayload } = await import("@/lib/backup/directory");
   const p = await svc.directoryPayload();
-  expect(p.format).toBe(8); // card #753: 8 adds the server part
+  expect(p.format).toBe(9); // card #796: 9 adds the company backup part; card #753: 8 adds the server part
   expect(() => validateDirectoryPayload(structuredClone(p), p.migrations)).not.toThrow();
   return structuredClone(p);
 }
@@ -184,7 +184,7 @@ describe("F2: the validator refuses a damaged or inconsistent tombstone list", (
       ["an erased schedule without deletedAt", (p) => { (e(p).schedules.find((x) => x.id === S) as { deletedAt: unknown }).deletedAt = null; }],
       ["an erased slug not among its addresses", (p) => { e(p).schedules.find((x) => x.id === S)!.slug = "elsewhere"; }],
       ["an extra key", (p) => { (e(p).companies[0] as Record<string, unknown>).schemaName = "s_x"; }],
-      ["format 6 carrying erased", (p) => { p.format = 6; delete p.server; }],
+      ["format 6 carrying erased", (p) => { p.format = 6; delete p.server; delete p.companyBackup; }],
       ["format 7 without it", (p) => { delete p.directory!.erased; }],
     ];
     for (const [what, f] of cases) expect(bad(f), what).toThrow(BackupFileError);

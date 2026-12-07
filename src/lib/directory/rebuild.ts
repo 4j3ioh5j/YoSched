@@ -17,6 +17,7 @@
 //   the server-administrator role and first-run setup). A failure keeps the row and its addresses
 //   ('rebuilding': the startup cleanup leaves it) and stops the run; Resume finishes it, Discard removes it.
 
+import { restoreCompanyBackupPart } from "@/lib/backup/company-backup-part";
 import { isRunAuthority, type RunAuthority } from "@/lib/backup/run-authority";
 import type { Client } from "pg";
 import type { DirectoryPayload } from "@/lib/backup/directory";
@@ -71,6 +72,9 @@ export const REBUILD_TX1_LOCKS: { label: string; sql: string }[] = [
   { label: "ROW EXCLUSIVE companies", sql: `LOCK TABLE yosched_dir."companies" IN ROW EXCLUSIVE MODE` },
   { label: "ROW EXCLUSIVE schedule_addresses", sql: `LOCK TABLE yosched_dir."schedule_addresses" IN ROW EXCLUSIVE MODE` },
   { label: "ROW EXCLUSIVE company_addresses", sql: `LOCK TABLE yosched_dir."company_addresses" IN ROW EXCLUSIVE MODE` },
+  // Card #796: a company made again gets its backup key and settings from the file.
+  { label: "ROW EXCLUSIVE company_backup_keys", sql: `LOCK TABLE yosched_dir."company_backup_keys" IN ROW EXCLUSIVE MODE` },
+  { label: "ROW EXCLUSIVE company_backup_settings", sql: `LOCK TABLE yosched_dir."company_backup_settings" IN ROW EXCLUSIVE MODE` },
 ];
 
 /** An uploaded logins backup (or a server file: its directory part), decoded with its passphrase (and key
@@ -151,6 +155,10 @@ async function insertMissing(client: Client, who: ActorClaims | RunAuthority, pa
         coSlug.set(a.slug, c.id);
       }
     }
+
+    // Card #796: each company made again takes its backup key and settings from a format-9 file (a company
+    // that was here keeps its own).
+    if (recreated.size) await restoreCompanyBackupPart(db, payload, recreated);
 
     // Card #719 slice 2b: the file's tombstones whose company is here now (recreated just above, or here
     // before); under Tx1's ROW EXCLUSIVE locks, each in a savepoint of its own (no lock of its own).

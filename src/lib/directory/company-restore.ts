@@ -554,11 +554,11 @@ export type CompanyRestoreHooks = {
 /** decoded (card #753 E1): the file already opened and checked by the caller (a server file's company section);
  *  then `bytes` is not read. requireServerAdmin: only a Server Admin may run it (the server file's restore),
  *  checked before and again inside the directory transaction. */
-type Common = { companyId: string; actor: ActorClaims; passphrase: string; choices?: Record<string, ErasedChoice>; decoded?: unknown; requireServerAdmin?: boolean };
+type Common = { companyId: string; actor: ActorClaims; passphrase: string; keyFile?: Buffer | null; choices?: Record<string, ErasedChoice>; decoded?: unknown; requireServerAdmin?: boolean };
 
 /** What restoring this file would do, changing nothing. */
 export async function checkCompanyRestore(o: Common & { bytes: Buffer }): Promise<RestoreSummary> {
-  const decoded = o.decoded !== undefined ? o.decoded : await decodeBackup(o.bytes, o.passphrase);
+  const decoded = o.decoded !== undefined ? o.decoded : await decodeBackup(o.bytes, o.passphrase, { keyFile: o.keyFile ?? null });
   const may = await mayRestoreCompany(o.actor.loginId, o.companyId);
   if (!may) throw new NotCompanyAdminError();
   if (o.requireServerAdmin && !may.isServerAdmin) throw new NotServerAdminError();
@@ -576,7 +576,7 @@ export type RestoreResult = RestoreSummary & { safetyFile: string; scheduleSafet
 
 /** Restore the company from a file (its company package, or one of its safety copies). */
 export async function restoreCompanyBackup(o: Common & { bytes: Buffer; keepName?: string }, hooks: CompanyRestoreHooks = {}): Promise<RestoreResult> {
-  const decoded = o.decoded !== undefined ? o.decoded : await decodeBackup(o.bytes, o.passphrase); // CPU work, outside the gates
+  const decoded = o.decoded !== undefined ? o.decoded : await decodeBackup(o.bytes, o.passphrase, { keyFile: o.keyFile ?? null }); // CPU work, outside the gates
   const first = await mayRestoreCompany(o.actor.loginId, o.companyId);
   if (!first) throw new NotCompanyAdminError();
   if (o.requireServerAdmin && !first.isServerAdmin) throw new NotServerAdminError();

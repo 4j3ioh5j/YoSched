@@ -27,6 +27,10 @@ model Company {
   schedules Schedule[]
   admins    CompanyAdmin[]
   addresses CompanyAddress[]
+  /// Card #796: the company's own backup key, automatic backup settings and status.
+  backupKey      CompanyBackupKey?
+  backupSettings CompanyBackupSettings?
+  backupStatus   CompanyBackupStatus?
 
   @@map("companies")
 }
@@ -181,6 +185,8 @@ model ServerBackupSettings {
   pendingPublicKey    String?
   pendingKeyId        String?
   pendingKeyCreatedAt DateTime?
+  /// Card #796: when a person last switched it on or off (NULL = never chosen).
+  autoChosenAt        DateTime?
   updatedAt           DateTime  @default(now()) @updatedAt
 
   @@map("server_backup_settings")
@@ -211,4 +217,49 @@ model DirLoginLog {
   @@index([email])
   @@index([createdAt])
   @@map("login_logs")
+}
+
+/// Card #796: a company's own backup key (the public half; the key file never stays on the server). Only a
+/// verified key locks files; the server's key always locks them too.
+model CompanyBackupKey {
+  companyId           String    @id
+  company             Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  publicKey           String?
+  keyId               String?
+  keyCreatedAt        DateTime?
+  verifiedAt          DateTime?
+  pendingPublicKey    String?
+  pendingKeyId        String?
+  pendingKeyCreatedAt DateTime?
+  updatedAt           DateTime  @default(now()) @updatedAt
+
+  @@map("company_backup_keys")
+}
+
+/// Card #796: a company's automatic backup. autoTime and timeZone NULL = the server's.
+model CompanyBackupSettings {
+  companyId    String    @id
+  company      Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  autoEnabled  Boolean   @default(false)
+  autoChosenAt DateTime?
+  autoTime     String?
+  timeZone     String?
+  keepDaily    Int       @default(7)
+  keepWeekly   Int       @default(4)
+  keepMonthly  Int       @default(12)
+  updatedAt    DateTime  @default(now()) @updatedAt
+
+  @@map("company_backup_settings")
+}
+
+/// Card #796: how a company's automatic backup is going (not backed up).
+model CompanyBackupStatus {
+  companyId         String    @id
+  company           Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  lastAutoAttemptAt DateTime?
+  lastAutoSuccessAt DateTime?
+  lastAutoError     String?
+  updatedAt         DateTime  @default(now()) @updatedAt
+
+  @@map("company_backup_status")
 }
