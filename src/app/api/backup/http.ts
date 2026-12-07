@@ -30,6 +30,22 @@ export async function readCapped(req: Request, limit: number): Promise<Uint8Arra
   return out;
 }
 
+/** Card #796 S4: the most a small settings request's JSON body may hold. */
+export const MAX_SMALL_JSON_BYTES = 4096;
+
+/** Card #796 S4: a small JSON object body, read only after the caller is allowed (call it after the authority
+ *  check), capped before it is copied: a declared or actual size over `limit` is 413. Not an object: {}. */
+export async function readSmallJson(req: Request, limit = MAX_SMALL_JSON_BYTES): Promise<Record<string, unknown> | NextResponse> {
+  const declared = Number(req.headers.get("content-length") ?? "0");
+  const big = () => NextResponse.json({ error: "The request is too large" }, { status: 413 });
+  if (Number.isFinite(declared) && declared > limit) return big();
+  const raw = await readCapped(req, limit);
+  if (raw === null) return big();
+  let b: unknown = null;
+  try { b = JSON.parse(new TextDecoder().decode(raw)); } catch { b = null; }
+  return b && typeof b === "object" && !Array.isArray(b) ? b as Record<string, unknown> : {};
+}
+
 /** Card #315: a key file, if one was attached (automatic backups need it). Card #796: company restore too. */
 export async function optionalKeyFile(form: FormData): Promise<Buffer | null | NextResponse> {
   const k = form.get("keyfile");

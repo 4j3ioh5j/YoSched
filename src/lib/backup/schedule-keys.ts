@@ -17,6 +17,16 @@ type Row = { who: "server" | "company"; publicKey: string; keyId: string; keyCre
 
 /** Read when the job runs (under its gate), never cached: a key made, replaced or removed counts at the next run. */
 export async function scheduleLockKeys(scheduleId: string): Promise<ScheduleLockKeys> {
+  return readLockKeys(`SELECT s."companyId" FROM yosched_dir."schedules" s WHERE s."id" = $1`, scheduleId);
+}
+
+/** Card #796 S4: the keys a company's own automatic files are locked to: the same two keys as its schedules'. */
+export async function companyLockKeys(companyId: string): Promise<ScheduleLockKeys> {
+  return readLockKeys(`SELECT $1::text`, companyId);
+}
+
+/** companySql: one parameter ($1), one row naming the company. */
+async function readLockKeys(companySql: string, param: string): Promise<ScheduleLockKeys> {
   // A fresh server makes its backup rows the first time they are read (the server's job runs first in each tick).
   await ensureServerBackupRows();
   const rows = await dirPrisma().$queryRawUnsafe<Row[]>(
@@ -25,9 +35,9 @@ export async function scheduleLockKeys(scheduleId: string): Promise<ScheduleLock
       WHERE k."id" = 'default' AND k."publicKey" IS NOT NULL AND k."keyId" IS NOT NULL AND k."verifiedAt" IS NOT NULL
      UNION ALL
      SELECT 'company', b."publicKey", b."keyId", b."keyCreatedAt"
-       FROM yosched_dir."company_backup_keys" b JOIN yosched_dir."schedules" s ON s."companyId" = b."companyId"
-      WHERE s."id" = $1 AND b."publicKey" IS NOT NULL AND b."keyId" IS NOT NULL AND b."verifiedAt" IS NOT NULL`,
-    scheduleId,
+       FROM yosched_dir."company_backup_keys" b
+      WHERE b."companyId" IN (${companySql}) AND b."publicKey" IS NOT NULL AND b."keyId" IS NOT NULL AND b."verifiedAt" IS NOT NULL`,
+    param,
   );
   const of = (who: Row["who"]): LockKey | null => {
     const r = rows.find((x) => x.who === who);

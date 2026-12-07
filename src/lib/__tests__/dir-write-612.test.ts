@@ -153,7 +153,9 @@ describe("card #612 S3a: T5, source rules", () => {
     // whole-server run's restore fence (as service.ts's restores do).
     // Card #795: backup-marks.ts bounds each Backup due mark with SET LOCAL timeouts; it reads yosched_dir.schedules
     // and writes only a schedule's backup_status (no directory row, so no dirWrite lock order applies).
-    const allowed = new Set(["lib/directory/dir-write.ts", "lib/backup/service.ts", "lib/backup/server-auto.ts", "lib/backup/server-restore.ts", "lib/backup/backup-marks.ts"]);
+    // Card #796 S4: company-auto.ts reads a company's backup state, and the people its file names, each in one
+    // read-only snapshot (its writes go through dirWrite).
+    const allowed = new Set(["lib/directory/dir-write.ts", "lib/backup/service.ts", "lib/backup/server-auto.ts", "lib/backup/server-restore.ts", "lib/backup/backup-marks.ts", "lib/backup/company-auto.ts"]);
     expect(all.filter((x) => /dirPrisma\(\)\.\$transaction/.test(x.text) && !allowed.has(x.f)).map((x) => x.f)).toEqual([]);
   });
 

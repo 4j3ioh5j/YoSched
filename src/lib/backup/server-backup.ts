@@ -51,8 +51,9 @@ export class ServerBackupChangedError extends BackupConflictError {
 export class ServerBackupTooBigError extends BackupFileError {
   constructor() { super("This server's data is too big for one file, so the server backup wasn't made. Each schedule's own backup still runs."); this.name = "ServerBackupTooBigError"; }
 }
-/** A schedule listed by the directory read is gone, erased or no longer ready when its turn comes. */
-class Changed extends Error {}
+/** A schedule listed by the directory read is gone, erased or no longer ready when its turn comes. Card #796 S4:
+ *  the company job's build meets it too (snapshotOf). */
+export class Changed extends Error {}
 
 export type ServerBuildHooks = {
   /** Tests: after the directory read of each attempt (0, then 1 after a change). */
@@ -75,8 +76,9 @@ async function readNotIncluded(db: Db): Promise<NotIncluded[]> {
       WHERE s."status" = ANY($1::text[]) ORDER BY s."id"`, NOT_READY);
 }
 
-/** One schedule's snapshot under its own gate (exclusive), its row read again under that gate. */
-async function snapshotOf(s: { id: string; schemaName: string }): Promise<BackupPayload> {
+/** One schedule's snapshot under its own gate (exclusive), its row read again under that gate. Card #796 S4: the
+ *  company job's too (the caller holds the directory gate shared, as here). */
+export async function snapshotOf(s: { id: string; schemaName: string }): Promise<BackupPayload> {
   const { snapshotPayload } = await import("./service");
   const still = async () => {
     const now = await dirPrisma().schedule.findUnique({ where: { id: s.id }, select: { status: true, schemaName: true } });

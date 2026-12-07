@@ -136,6 +136,13 @@ export async function tickEverySchedule(): Promise<void> {
   } catch (e) {
     console.log(`[backup] the server's automatic backup check failed: ${e instanceof Error ? e.message : String(e)}`);
   }
+  // Card #796 S4: then each company's own (each one's failure is its own; tickEveryCompany never throws).
+  try {
+    const { tickEveryCompany } = await import("./company-auto");
+    await tickEveryCompany();
+  } catch (e) {
+    console.log(`[backup] the companies' automatic backup check failed: ${e instanceof Error ? e.message : String(e)}`);
+  }
   let schedules;
   try { schedules = (await readySchedules()).filter((s) => !s.deleted); } catch (e) {
     console.log(`[backup] the schedule list couldn't be read: ${e instanceof Error ? e.message : String(e)}`);

@@ -61,11 +61,11 @@ async function view(companyId = MAIN) {
 }
 async function make(companyId = MAIN, passphrase = KPASS) {
   const { POST } = await routes();
-  return POST(new Request("http://t/api/dir/companies/backup-key", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ companyId, passphrase }) }));
+  return POST(new Request(`http://t/api/dir/companies/backup-key?companyId=${encodeURIComponent(companyId)}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ companyId, passphrase }) }));
 }
 async function remove(keyId: string | null, companyId = MAIN) {
   const { DELETE } = await routes();
-  return DELETE(new Request("http://t/api/dir/companies/backup-key", { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({ companyId, keyId }) }));
+  return DELETE(new Request(`http://t/api/dir/companies/backup-key?companyId=${encodeURIComponent(companyId)}`, { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({ companyId, keyId }) }));
 }
 async function check(file: Buffer, passphrase = KPASS, companyId = MAIN) {
   const { POST } = await verifyRoute();

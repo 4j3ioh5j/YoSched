@@ -48,20 +48,22 @@ export async function getCompanyKeyView(companyId: string): Promise<CompanyKeyVi
   };
 }
 
-/** One write to a company's key: the directory's locks (the company row FOR UPDATE, then the actor's login,
- *  whose session is rechecked), then the company is rechecked in use and managed by the actor, then the key
- *  table's lock (after the companies and logins, as every restore takes it). */
-function companyKeyWrite<T>(actor: ActorClaims, companyId: string, fn: (tx: DirTx) => Promise<T>): Promise<T> {
+/** One write to a company's backup rows: the directory's locks (the company row FOR UPDATE, then the actor's login,
+ *  whose session is rechecked), then the company is rechecked in use and managed by the actor, then the table's lock
+ *  (after the companies and logins, as every restore takes it; the restores take the keys before the settings).
+ *  Card #796 S4: the company's automatic backup settings are written the same way. */
+export function companyBackupWrite<T>(actor: ActorClaims, companyId: string, table: "company_backup_keys" | "company_backup_settings", fn: (tx: DirTx) => Promise<T>): Promise<T> {
   return dirWrite({ actor, logins: [], companies: [companyId] }, async (tx) => {
     const [c] = await tx.$queryRawUnsafe<{ status: string; deletedAt: Date | null }[]>(
       `SELECT "status", "deletedAt" FROM yosched_dir."companies" WHERE "id" = $1`, companyId);
     if (!c || c.status !== "active") throw new CompanyKeyError("Choose a company.", 400);
     if (c.deletedAt) throw new CompanyKeyError(COMPANY_DELETED, 410);
     if (!(await canManageCompany(actor.loginId, companyId, tx))) throw new CompanyKeyError("Forbidden", 403);
-    await tx.$executeRawUnsafe(`LOCK TABLE yosched_dir."company_backup_keys" IN ROW EXCLUSIVE MODE`);
+    await tx.$executeRawUnsafe(`LOCK TABLE yosched_dir."${table}" IN ROW EXCLUSIVE MODE`);
     return fn(tx);
   });
 }
+const companyKeyWrite = <T,>(actor: ActorClaims, companyId: string, fn: (tx: DirTx) => Promise<T>) => companyBackupWrite(actor, companyId, "company_backup_keys", fn);
 
 /** Make a new key for the company. It waits to be checked; the current key (if any) keeps working until then. */
 export async function createCompanyPendingKey(actor: ActorClaims, companyId: string, passphrase: string): Promise<{ keyFile: Buffer; fileName: string; keyId: string }> {

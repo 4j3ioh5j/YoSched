@@ -83,7 +83,7 @@ export function CompanyKeySection({ companyId }: { companyId: string }) {
   async function makeKey() {
     setBusy("key"); setError(null); setNote(null);
     try {
-      const res = await fetch(api, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ companyId, passphrase: kpass }) }).catch(() => null);
+      const res = await fetch(`${api}?companyId=${encodeURIComponent(companyId)}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ companyId, passphrase: kpass }) }).catch(() => null);
       if (!alive.current) return;
       if (!res) { setError("The server couldn't be reached. Try again."); return; }
       if (!res.ok) { setError(await errorOf(res)); return; }
@@ -113,7 +113,7 @@ export function CompanyKeySection({ companyId }: { companyId: string }) {
   async function removeKey(keyId: string) {
     setBusy("remove"); setError(null); setNote(null);
     try {
-      const res = await fetch(api, { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({ companyId, keyId }) }).catch(() => null);
+      const res = await fetch(`${api}?companyId=${encodeURIComponent(companyId)}`, { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({ companyId, keyId }) }).catch(() => null);
       await adopt(res, "The company's key was removed. Backups made with it still open with its key file.");
       if (alive.current) setConfirmRemove(false);
     } finally { if (alive.current) setBusy(null); }
