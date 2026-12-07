@@ -8,12 +8,14 @@
 // (Codex PLAN r1–r3). A schedule the file doesn't cover (made after it, or a 0.670.0 file) only
 // loses links to logins that are gone.
 
-import { DIR_TOUCHED_TABLES } from "@/lib/directory/dir-write";
+import { DIR_TOUCHED_TABLES, NotServerAdminError, SessionEndedError, type ActorClaims } from "@/lib/directory/dir-write";
 import { assertSchemaName } from "@/lib/directory/db-url";
 import type { Db, SecretCodec } from "./engine";
 import { BackupConflictError } from "./format";
 import { buildDirectoryPayload, dirMigrations, readyScheduleSchemas, restoreServerSecurity, restoreCompanyAdmins, validateDirectoryPayload, type DirectoryPayload } from "./directory";
 import { MIRROR_OFF, MIRROR_ON, rebuildCredentialMirror } from "./logins-restore";
+import { restoreServerPart } from "./server-part";
+import { ensureServerBackupRows } from "./server-rows";
 import { lockAddresses, lockDirectoryMeta, restoreDirectoryMeta, type MetaRestoreResult } from "./directory-meta";
 import { ROTATE_DIR_EPOCH_SQL, isServerAdminGuardViolation, newEpochValue } from "../directory/logins";
 
@@ -45,8 +47,9 @@ export async function lockForDirectoryReplace(db: Db, schedules: { id: string; s
 export async function replaceDirectory(db: Db, payload: DirectoryPayload, secrets: SecretCodec, opts: {
   /** The schedules whose exclusive write gate the caller holds. */
   gatedIds: Set<string>;
-  /** The signed-in server administrator doing this. */
-  callerLoginId: string;
+  /** The signed-in server administrator doing this, as their session names them (card #753: rechecked
+   *  under the restore's locks, before anything changes). */
+  actor: ActorClaims;
   /** Writes the safety copy (the directory as it is now); returns its file name. */
   writeSafety: (current: DirectoryPayload) => Promise<string>;
   meta: { appVersion: string; createdAt: string };
@@ -56,6 +59,13 @@ export async function replaceDirectory(db: Db, payload: DirectoryPayload, secret
     throw new BackupConflictError("A schedule was added while this restore was starting. Nothing was changed; try again.");
   }
   await lockForDirectoryReplace(db, schedules);
+  // Card #753 (Codex PLAN follow-up): the caller's session and role, rechecked under the logins lock
+  // (ACCESS EXCLUSIVE: no sign-in, password change or role change lands between this and the commit).
+  const me = (await db.query<{ v: number; a: boolean }>(`SELECT "sessionVersion" AS v, "isServerAdmin" AS a FROM yosched_dir."logins" WHERE "id" = $1`, opts.actor.loginId))[0];
+  const epoch = (await db.query<{ e: string }>(`SELECT "epoch" AS e FROM yosched_dir."auth_state" WHERE "id" = 'default'`))[0]?.e;
+  if (!me || me.v !== opts.actor.sv || !epoch || epoch !== opts.actor.ep) throw new SessionEndedError();
+  if (!me.a) throw new NotServerAdminError();
+  await ensureServerBackupRows(db); // card #753: the safety copy holds the server's backup settings as they are
 
   const migrations = await dirMigrations(db);
   validateDirectoryPayload(payload, migrations);
@@ -108,6 +118,8 @@ export async function replaceDirectory(db: Db, payload: DirectoryPayload, secret
   await restoreServerSecurity(db, payload);
   // Card #612 S4: a format-4 file also sets the company administrators.
   const { skipped: skippedCompanyAdmins } = await restoreCompanyAdmins(db, payload);
+  // Card #753: a format-8 file also sets the server's name and backup settings (this server keeps its id).
+  await restoreServerPart(db, payload, { adoptId: false });
   // Card #683: a format-5 file also merges the companies' and schedules' names and addresses.
   const meta = await restoreDirectoryMeta(db, payload);
   // Every session and trusted device on the server ends, the caller's included.
@@ -123,7 +135,7 @@ export async function replaceDirectory(db: Db, payload: DirectoryPayload, secret
     WHERE u."loginId" = $1 AND u."isActive" AND g."permissions" @> ARRAY['users:edit']`);
   const [{ ok }] = await db.query<{ ok: boolean }>(
     `SELECT EXISTS (SELECT 1 FROM yosched_dir."logins" WHERE "id" = $1 AND "isServerAdmin") AND ${parts.length ? `EXISTS (${parts.join(" UNION ALL ")})` : "false"} AS ok`,
-    opts.callerLoginId);
+    opts.actor.loginId);
   if (!ok) throw new BackupConflictError(CALLER_LOCKED_OUT);
 
   return { logins: rows.length, linksSet, unlinked, skippedLinks, skippedCompanyAdmins, safetyFile, ...meta };

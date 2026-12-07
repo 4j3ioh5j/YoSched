@@ -9,6 +9,7 @@ import type { Db, SecretCodec } from "./engine";
 import { BackupFileError } from "./format";
 import { COMPANY_PACKAGE_REFUSAL, SCHEDULE_PACKAGE_REFUSAL } from "./tables";
 import { SCHEMA_NAME_RE } from "../directory/db-url";
+import { readServerPart, restoreServerPart, validateServerPart, type ServerPart } from "./server-part";
 import { lockAddresses, lockDirectoryMeta, readDirectoryMeta, restoreDirectoryMeta, validateDirectoryMeta, type DirectoryMeta, type MetaRestoreResult } from "./directory-meta";
 export type { DirectoryMeta } from "./directory-meta";
 
@@ -21,11 +22,12 @@ const REQUIRED = ["id", "name", "totpEnabled", "failedAttempts", "mustChangePass
 export type ServerSecurity = { requireTotp: boolean; deviceTrustDays: number };
 
 export type DirectoryPayload = {
-  /** 7 (card #719 slice 2b): the directory part also carries the tombstones (directory.erased). 6 (card
+  /** 8 (card #753): also carries the server part (this server's id and name, its backup settings).
+   *  7 (card #719 slice 2b): the directory part also carries the tombstones (directory.erased). 6 (card
    *  #719): the directory part also carries the deleted flags. 5 (card #683): carries directory.
    *  4 (S4): also carries companyAdmins. 3 (S3a): carries serverSettings. 2: an older file, without
    *  them (a restore leaves them alone). */
-  format: 2 | 3 | 4 | 5 | 6 | 7;
+  format: 2 | 3 | 4 | 5 | 6 | 7 | 8;
   kind: "directory";
   appVersion: string;
   createdAt: string;
@@ -43,6 +45,8 @@ export type DirectoryPayload = {
   /** Card #683: the companies' and schedules' names and addresses, live and retired (required in
    *  format 5 and 6, absent before; card #719: format 6 adds the deleted flags). */
   directory?: DirectoryMeta;
+  /** Card #753: the server it came from and its backup settings (required in format 8, absent before). */
+  server?: ServerPart;
 };
 export type CompanyAdminEntry = { companyId: string; companySlug: string; loginId: string };
 const COMPANY_ADMIN_KEYS = ["companyId", "companySlug", "loginId"];
@@ -92,12 +96,14 @@ export async function buildDirectoryPayload(db: Db, migrations: string[], secret
   const serverSettings = await readServerSecurity(db);
   const companyAdmins = serverSettings ? await readCompanyAdmins(db) : null;
   const directory = companyAdmins ? await readDirectoryMeta(db) : null;
+  const server = directory ? await readServerPart(db) : null;
   const payload: DirectoryPayload = {
-    format: directory ? 7 : companyAdmins ? 4 : serverSettings ? 3 : 2, kind: "directory", ...meta, migrations, counts: { logins: rows.length, links: links.length }, tables: { logins: rows },
+    format: server ? 8 : directory ? 7 : companyAdmins ? 4 : serverSettings ? 3 : 2, kind: "directory", ...meta, migrations, counts: { logins: rows.length, links: links.length }, tables: { logins: rows },
     schedules: schedules.map((sc) => sc.id), links,
     ...(serverSettings ? { serverSettings } : {}),
     ...(companyAdmins ? { companyAdmins } : {}),
     ...(directory ? { directory } : {}),
+    ...(server ? { server } : {}),
   };
   try { validateDirectoryPayload(payload, migrations); } catch (e) {
     if (e instanceof BackupFileError) fail(`This logins backup couldn't be restored, so it wasn't made: ${e.message}`);
@@ -113,7 +119,7 @@ export function validateDirectoryPayload(raw: unknown, applied: string[]): Direc
   if ((p as { kind?: unknown }).kind === "schedule-package") fail(SCHEDULE_PACKAGE_REFUSAL); // card #612 S5a
   if ((p as { kind?: unknown }).kind === "company-package") fail(COMPANY_PACKAGE_REFUSAL); // card #612 S5b
   if (p.kind !== "directory") fail("This is a schedule backup, not a logins backup. Restore it as a schedule backup.");
-  if ((p.format !== 2 && p.format !== 3 && p.format !== 4 && p.format !== 5 && p.format !== 6 && p.format !== 7) || !Array.isArray(p.migrations) || !p.tables || !Array.isArray(p.tables.logins) || !p.counts) fail("The backup file's contents are not in the expected shape");
+  if ((p.format !== 2 && p.format !== 3 && p.format !== 4 && p.format !== 5 && p.format !== 6 && p.format !== 7 && p.format !== 8) || !Array.isArray(p.migrations) || !p.tables || !Array.isArray(p.tables.logins) || !p.counts) fail("The backup file's contents are not in the expected shape");
   const known = new Set(applied);
   if (p.migrations.some((m) => !known.has(m))) fail("This backup was made by a newer YoSched. Update YoSched first, then restore it.");
   const logins = p.tables.logins;
@@ -138,6 +144,7 @@ export function validateDirectoryPayload(raw: unknown, applied: string[]): Direc
   validateServerSecurity(p);
   validateCompanyAdmins(p, ids);
   validateDirectoryMeta(p);
+  validateServerPart(p); // card #753: format 8
   return p;
 }
 
@@ -262,6 +269,9 @@ export async function restoreDirectoryFirstRun(db: Db, payload: DirectoryPayload
   const [{ n }] = await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM yosched_dir."logins"`);
   if (n > 0) fail("This server already has logins, so a logins backup can only be restored on a fresh server.");
   await restoreServerSecurity(db, payload); // card #612 S3a: format 3 only
+  // Card #753: a format-8 file also brings back the server's name, id and backup settings: a fresh install
+  // restoring its own server backup becomes the same server again.
+  await restoreServerPart(db, payload, { adoptId: true });
   // Card #683: a format-5 file also brings back the names and addresses of the companies and
   // schedules this server has (on a fresh server: the first company and schedule).
   const meta = await restoreDirectoryMeta(db, payload); // card #690: its counts go to the setup page

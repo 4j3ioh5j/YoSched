@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // Card #612 S2c: only a server administrator replaces the logins; REPLACE confirms; a refusal
 // that depends on the server's state (no usable administrator, the caller locked out) is a 409.
 const st = vi.hoisted(() => ({ serverAdmin: false, calls: [] as unknown[][], fail: null as Error | null }));
-vi.mock("@/lib/auth-guard", () => ({ getDirectorySession: async () => ({ error: null, isServerAdmin: st.serverAdmin, loginId: "lcaller" }) }));
+vi.mock("@/lib/auth-guard", () => ({ getDirectorySession: async () => ({ error: null, isServerAdmin: st.serverAdmin, loginId: "lcaller", actor: { loginId: "lcaller", sv: 4, ep: "e1" } }) }));
 vi.mock("@/lib/write-gate", () => ({ exclusiveRoute: (h: unknown) => h }));
 vi.mock("@/lib/backup/auto-service", () => ({ AutoConflictError: class extends Error {} }));
 vi.mock("@/lib/backup/service", async () => {
@@ -46,7 +46,8 @@ describe("POST /api/backup/directory/restore", () => {
     const r = await POST(req());
     expect(r.status).toBe(200);
     expect(await r.json()).toMatchObject({ ok: true, logins: 2, linksSet: 3, unlinked: 1, safetyFile: "pre-restore-x.yosched-backup" });
-    expect(st.calls[0][3]).toBe("lcaller");
+    // Card #753: the session's claims, rechecked inside the restore's transaction.
+    expect(st.calls[0][3]).toEqual({ loginId: "lcaller", sv: 4, ep: "e1" });
   });
   it("a refusal from the server's state is a 409; a bad file a 422", async () => {
     st.serverAdmin = true;

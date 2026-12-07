@@ -12,6 +12,14 @@ import { BackupFileError } from "../backup/format";
 
 let db: TestPg;
 const q = (sql: string, params: unknown[] = []) => db.admin.query(sql, params);
+
+/** Card #753: the claims a session holds (replaceDirectory rechecks them under its locks). */
+async function claims(loginId: string) {
+  await q(`INSERT INTO yosched_dir.auth_state ("id", "epoch", "updatedAt") VALUES ('default', 'test-epoch', now()) ON CONFLICT ("id") DO NOTHING`);
+  const sv = (await q(`SELECT "sessionVersion" FROM yosched_dir.logins WHERE id = $1`, [loginId])).rows[0]?.sessionVersion as number | undefined;
+  const ep = (await q(`SELECT "epoch" FROM yosched_dir.auth_state WHERE id = 'default'`)).rows[0]?.epoch as string | undefined;
+  return { loginId, sv, ep };
+}
 const asDb = (): Db => ({
   query: async <T,>(sql: string, ...params: unknown[]) => (await db.admin.query(sql, params)).rows as T[],
   exec: async (sql: string, ...params: unknown[]) => (await db.admin.query(sql, params)).rowCount ?? 0,
@@ -28,8 +36,8 @@ let mainSlug: string;
 async function file(): Promise<DirectoryPayload> {
   const d = asDb();
   const p = structuredClone(await buildDirectoryPayload(d, await dirMigrations(d), codec, meta));
-  expect(p.format).toBe(7); // card #719 2b: 7 adds the tombstones; card #719: 6 adds the deleted flags
-  p.format = 4;
+  expect(p.format).toBe(8); // card #753: 8 adds the server part; card #719 2b: 7 adds the tombstones; card #719: 6 adds the deleted flags
+  p.format = 4; delete p.server;
   delete p.directory;
   return p;
 }
@@ -39,7 +47,7 @@ async function replace(p: DirectoryPayload) {
   await q("BEGIN");
   try {
     const r = await replaceDirectory(asDb(), p, codec, {
-      gatedIds, callerLoginId: "uadmin", meta,
+      gatedIds, actor: await claims("uadmin"), meta,
       writeSafety: async (s) => { safety = structuredClone(s); return "pre-restore-test.yosched-backup"; },
     });
     await q("COMMIT");
@@ -98,7 +106,7 @@ describe("card #612 S4: the logins backup carries the company administrators (fo
     expect(bad((x) => { x.companyAdmins = [{ companyId: B, loginId: "lcb" } as never]; })).toThrow(/damaged/);
     expect(bad((x) => { x.companyAdmins = [{ ...x.companyAdmins![0], extra: 1 } as never]; })).toThrow(/damaged/);
     expect(bad((x) => { x.companyAdmins = [null as never]; })).toThrow(/damaged/);
-    expect(bad((x) => { x.format = 3; })).toThrow(BackupFileError);
+    expect(bad((x) => { x.format = 3; delete x.server; })).toThrow(BackupFileError);
   });
 
   it("a restore makes them exactly the file's; a company this server doesn't have is skipped and counted; the safety copy puts them back", async () => {
@@ -112,7 +120,7 @@ describe("card #612 S4: the logins backup carries the company administrators (fo
     const { r, safety } = await replace(p);
     expect(r.skippedCompanyAdmins).toBe(1);
     expect(await roles()).toEqual([`${B}/lca`, `${MAIN}/lcb`].sort());
-    expect(safety.format).toBe(7);
+    expect(safety.format).toBe(8); // card #753: 8 adds the server part
     expect(safety.companyAdmins?.map((a) => `${a.companyId}/${a.loginId}`).sort()).toEqual([`${MAIN}/lca`, `${B}/lcb`].sort());
     const back = await replace(safety);
     expect(back.r.skippedCompanyAdmins).toBe(0);
@@ -131,7 +139,7 @@ describe("card #612 S4: the logins backup carries the company administrators (fo
   it("a format-3 file leaves the roles alone; a role whose login the file doesn't have goes with the login (at commit)", async () => {
     await setRoles([[MAIN, "lca"], [B, "lcb"]]);
     const p = await file();
-    p.format = 3;
+    p.format = 3; delete p.server;
     delete p.companyAdmins;
     await replace(structuredClone(p));
     expect(await roles()).toEqual([`${MAIN}/lca`, `${B}/lcb`].sort());
@@ -149,7 +157,7 @@ describe("card #612 S4: the logins backup carries the company administrators (fo
   it("restoreCompanyAdmins does nothing for a format-3 file, and counts the skipped ones for format 4", async () => {
     await setRoles([[MAIN, "lca"]]);
     const p = await file();
-    const p3 = structuredClone(p); p3.format = 3; delete p3.companyAdmins;
+    const p3 = structuredClone(p); p3.format = 3; delete p3.server; delete p3.companyAdmins;
     await q("BEGIN");
     try {
       expect(await restoreCompanyAdmins(asDb(), p3)).toEqual({ skipped: 0 });

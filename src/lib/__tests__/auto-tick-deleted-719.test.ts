@@ -24,7 +24,8 @@ describe("card #719: tickEverySchedule", () => {
     ]);
     try {
       await tickEverySchedule();
-      expect(st.ticked).toEqual(["smain0000000000000000000", "sb"]);
+      // Card #753: the server's own job ("@server") ticks first.
+      expect(st.ticked).toEqual(["@server", "smain0000000000000000000", "sb"]);
     } finally {
       setScheduleLoaderForTests(async () => [
         { id: "smain0000000000000000000", companyId: "cmain0000000000000000000", companySlug: "main", slug: "main", name: "Main", schemaName: "public", status: "ready" },

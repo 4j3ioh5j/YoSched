@@ -14,6 +14,14 @@ import { ADDRESS_INVARIANT } from "../backup/directory-meta";
 
 let db: TestPg;
 const q = (sql: string, params: unknown[] = []) => db.admin.query(sql, params);
+
+/** Card #753: the claims a session holds (replaceDirectory rechecks them under its locks). */
+async function claims(loginId: string) {
+  await q(`INSERT INTO yosched_dir.auth_state ("id", "epoch", "updatedAt") VALUES ('default', 'test-epoch', now()) ON CONFLICT ("id") DO NOTHING`);
+  const sv = (await q(`SELECT "sessionVersion" FROM yosched_dir.logins WHERE id = $1`, [loginId])).rows[0]?.sessionVersion as number | undefined;
+  const ep = (await q(`SELECT "epoch" FROM yosched_dir.auth_state WHERE id = 'default'`)).rows[0]?.epoch as string | undefined;
+  return { loginId, sv, ep };
+}
 const asDb = (): Db => ({
   query: async <T,>(sql: string, ...params: unknown[]) => (await db.admin.query(sql, params)).rows as T[],
   exec: async (sql: string, ...params: unknown[]) => (await db.admin.query(sql, params)).rowCount ?? 0,
@@ -35,7 +43,7 @@ async function replace(p: DirectoryPayload) {
   await q("BEGIN");
   try {
     const r = await replaceDirectory(asDb(), p, codec, {
-      gatedIds: await ready(), callerLoginId: "uadmin", meta,
+      gatedIds: await ready(), actor: await claims("uadmin"), meta,
       writeSafety: async (s) => { safety = structuredClone(s); return "pre-restore-test.yosched-backup"; },
     });
     await q("COMMIT");
@@ -75,7 +83,7 @@ describe("card #683: the logins backup carries the names and addresses (format 5
   it("every active company, ready schedule and address they ever had", async () => {
     await renameSb("b2", "B two");
     const p = await file();
-    expect(p.format).toBe(7); // card #719 2b: 7 adds the tombstones; card #719: 6 adds the deleted flags
+    expect(p.format).toBe(8); // card #753: 8 adds the server part; card #719 2b: 7 adds the tombstones; card #719: 6 adds the deleted flags
     expect(p.directory).toEqual({
       companies: [{ id: CO, slug: "main", name: "Main", deletedAt: null }],
       schedules: [{ id: SB, companyId: CO, slug: "b2", name: "B two", schemaName: SB_SCHEMA, deletedAt: null, deletedWithCompany: false },
@@ -97,7 +105,7 @@ describe("card #683: the logins backup carries the names and addresses (format 5
     expect(() => validateDirectoryPayload(structuredClone(good), migrations)).not.toThrow();
     const bad: ((p: DirectoryPayload) => void)[] = [
       (p) => { delete p.directory; },
-      (p) => { p.format = 4; },
+      (p) => { p.format = 4; delete p.server; },
       (p) => { (p.directory as unknown as Record<string, unknown>).extra = []; },
       (p) => { p.directory!.companies[0].name = " "; },
       (p) => { p.directory!.companies.push({ ...p.directory!.companies[0] }); },
@@ -197,7 +205,7 @@ describe("card #683: a restore merges the names and addresses", () => {
 
   it("a format-4 file leaves the names and addresses alone", async () => {
     const p = await file();
-    p.format = 4;
+    p.format = 4; delete p.server;
     delete p.directory;
     await renameSb("later", "Later");
     const before = await names();

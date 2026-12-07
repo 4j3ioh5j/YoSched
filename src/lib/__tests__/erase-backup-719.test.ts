@@ -17,6 +17,14 @@ vi.mock("next/headers", () => ({ headers: async () => new Headers(st.hdr) }));
 let pg: TestPg;
 let backupDir = "";
 const q = (sql: string, p: unknown[] = []) => pg.admin.query(sql, p);
+
+/** Card #753: the claims a session holds (replaceDirectory rechecks them under its locks). */
+async function claims(loginId: string) {
+  await q(`INSERT INTO yosched_dir.auth_state ("id", "epoch", "updatedAt") VALUES ('default', 'test-epoch', now()) ON CONFLICT ("id") DO NOTHING`);
+  const sv = (await q(`SELECT "sessionVersion" FROM yosched_dir.logins WHERE id = $1`, [loginId])).rows[0]?.sessionVersion as number | undefined;
+  const ep = (await q(`SELECT "epoch" FROM yosched_dir.auth_state WHERE id = 'default'`)).rows[0]?.epoch as string | undefined;
+  return { loginId, sv, ep };
+}
 const asDb = (): Db => ({
   query: async <T,>(sql: string, ...params: unknown[]) => (await pg.admin.query(sql, params)).rows as T[],
   exec: async (sql: string, ...params: unknown[]) => (await pg.admin.query(sql, params)).rowCount ?? 0,
@@ -91,7 +99,7 @@ afterAll(async () => {
 describe("card #719 2b: backups after an erase", () => {
   it("the next logins backup builds, validates, lists the tombstones and no link or administrator of them", async () => {
     const p = await backup();
-    expect(p.format).toBe(7);
+    expect(p.format).toBe(8); // card #753: 8 adds the server part
     expect(p.directory!.erased!.schedules.map((s) => s.id).sort()).toEqual([ids.S1, ids.S2].sort());
     expect(p.directory!.erased!.companies.map((c) => c.id)).toEqual([co.K]);
     expect(p.schedules).not.toContain(ids.S2);
@@ -113,7 +121,7 @@ describe("card #719 2b: backups after an erase", () => {
     await q("BEGIN");
     let r: Awaited<ReturnType<typeof replaceDirectory>>;
     try {
-      r = await replaceDirectory(asDb(), old, codec, { gatedIds: new Set(ready), callerLoginId: "ladmin", writeSafety: async () => "safety", meta: { appVersion: "t", createdAt: "2026-12-05T00:00:00Z" } });
+      r = await replaceDirectory(asDb(), old, codec, { gatedIds: new Set(ready), actor: await claims("ladmin"), writeSafety: async () => "safety", meta: { appVersion: "t", createdAt: "2026-12-05T00:00:00Z" } });
       await q("COMMIT");
     } catch (e) { await q("ROLLBACK"); throw e; }
     expect(r.erasedEntities).toBe(3);

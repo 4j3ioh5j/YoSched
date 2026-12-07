@@ -1,5 +1,6 @@
 "use client";
 
+import { BASE_PATH } from "@/lib/base-path";
 import { PDF_FONTS } from "@/lib/pdf-fonts";
 import { ARCHIVE_LEAVE_RULES, ARCHIVE_DAYS_MAX, dateInZone, isValidArchiveDays, type ArchiveLeaveRule } from "@/lib/request-lines";
 import { useTimeZone, TIME_ZONE_EVENT } from "@/app/time-zone-provider";
@@ -75,7 +76,6 @@ import { RecurrencePicker } from "../staff/recurrence-picker";
 import { FrequencyPicker } from "../staff/frequency-picker";
 import { deptPickerTarget, deptTargetPutBody, DEPT_DEFAULT_STRENGTH, type DeptTargetRow, type DeptPickerTarget } from "./dept-target-row";
 import { DecimalField } from "@/components/decimal-field";
-import { ServerSecurityPanel } from "./server-security-panel";
 import { DEFAULT_STAFF_ORDER, orderStaff, STAFF_ORDER_DEFAULT_DIR, type StaffOrderCriterion, type StaffOrderDir, type StaffOrderKey } from "@/lib/staff-order";
 import { SettingsSearch } from "./settings-search";
 import { unsavedKeys } from "@/lib/save-echo";
@@ -328,7 +328,7 @@ type Props = {
   canEdit?: boolean;
   canEditAutoGenPriority?: boolean;
   canBackup?: boolean; // card #314: holds "Back Up and Restore All Data"
-  isServerAdmin?: boolean; // card #612 S3a: sees the server security settings
+  isServerAdmin?: boolean; // card #753: gets a link to the server's own settings (Admin › Server)
 };
 
 type OrderableStaffRow = {
@@ -6524,22 +6524,6 @@ function FileMergeSection({ people, dedicated, shifts }: { people: readonly { id
   );
 }
 
-// Card #612 S3a: the server's security settings (server administrators only).
-function ServerSecuritySection() {
-  const [error, setError] = useState<string | undefined>();
-  return (
-    <CollapsibleSection
-      id="server-security"
-      title="Server Security"
-      description="Sign-in rules for every company and schedule on this server: whether two-factor sign-in is required, and how long a trusted device is remembered."
-      status={error ? "error" : "idle"}
-      error={error}
-    >
-      <ServerSecurityPanel onError={setError} />
-    </CollapsibleSection>
-  );
-}
-
 // Card #314: download a backup of everything, restore one, and the reminder's days.
 function BackupRestoreSection() {
   const [error, setError] = useState<string | undefined>();
@@ -7363,9 +7347,11 @@ export function SettingsPage({ shiftTypes: initialShiftTypes, staffingReqs, payP
         {isServerAdmin && (
           <>
             <SectionGroup label="Server" />
-            <div className="space-y-4 mt-3">
-              <ServerSecuritySection />
-            </div>
+            {/* Card #753 slice A: the server's own settings are on Admin › Server, tied to no schedule. */}
+            <p className="mt-3 text-sm text-slate-400" data-server-settings-group>
+              The sign-in rules and the server&apos;s own backups are on{" "}
+              <a className="text-blue-400 underline" href={`${BASE_PATH}/admin/server`}>Admin › Server</a>.
+            </p>
           </>
         )}
 

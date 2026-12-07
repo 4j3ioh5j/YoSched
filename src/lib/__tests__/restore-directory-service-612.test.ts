@@ -53,7 +53,7 @@ describe("restoreDirectory", () => {
     const { restoreDirectory } = await import("@/lib/backup/service");
     let release!: () => void;
     const request = gateFor("sb").shared(() => new Promise<void>((r) => { release = r; }));
-    const restore = restoreDirectory(Buffer.from("x"), "pass", null, "lcaller");
+    const restore = restoreDirectory(Buffer.from("x"), "pass", null, { loginId: "lcaller", sv: 1, ep: "e" });
     await new Promise((r) => setTimeout(r, 50));
     expect(st.replaced).toBe(0); // the request on schedule sb is still running
     release();
@@ -70,7 +70,7 @@ describe("restoreDirectory", () => {
   it("refuses a schedule backup before taking any gate", async () => {
     const { restoreDirectory } = await import("@/lib/backup/service");
     st.kind = "schedule";
-    await expect(restoreDirectory(Buffer.from("x"), "pass", null, "lcaller")).rejects.toThrow(/schedule backup, not a logins backup/);
+    await expect(restoreDirectory(Buffer.from("x"), "pass", null, { loginId: "lcaller", sv: 1, ep: "e" })).rejects.toThrow(/schedule backup, not a logins backup/);
     st.kind = "directory";
   });
 });

@@ -83,6 +83,8 @@ function unlabeled(html: string): string[] {
   let m: RegExpExecArray | null;
   while ((m = re.exec(html))) {
     if (/type="hidden"/.test(m[0])) continue;
+    // A picker's own input is never shown (class "hidden", aria-hidden): its button is what people see.
+    if (/class="hidden"/.test(m[0]) && /aria-hidden="true"/.test(m[0])) continue;
     const before = html.slice(0, m.index);
     if (before.lastIndexOf("<label") <= before.lastIndexOf("</label>")) bad.push(m[0]);
   }
@@ -91,7 +93,7 @@ function unlabeled(html: string): string[] {
 /** Every <button> is a box (a background or a border, and rounded corners). */
 const unboxed = (html: string) => (html.match(/<button\b[^>]*>/g) ?? []).filter((b) => !/class="[^"]*\brounded/.test(b) || !/class="[^"]*\b(bg-|border)/.test(b));
 /** A file input is never the browser's bare "Choose File / No file chosen". */
-const bareFile = (html: string) => (html.match(/<input\b[^>]*type="file"[^>]*>/g) ?? []).filter((i) => !/\bsr-only\b/.test(i) || !/aria-label="[^"]+"/.test(i));
+const bareFile = (html: string) => (html.match(/<input\b[^>]*type="file"[^>]*>/g) ?? []).filter((i) => !(/class="hidden"/.test(i) && /aria-hidden="true"/.test(i)) && (!/\bsr-only\b/.test(i) || !/aria-label="[^"]+"/.test(i)));
 
 function expectTidy(html: string) {
   expect(unlabeled(html)).toEqual([]);

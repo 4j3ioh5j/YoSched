@@ -70,7 +70,7 @@ describe("card #719: the logins backup carries the deleted flags", () => {
     await q(`UPDATE yosched_dir.schedules SET "deletedAt" = '2026-12-02T10:00:00Z', "deletedWithCompany" = true WHERE id = $1`, [E1]);
     const before = await flags();
     const p = await file();
-    expect(p.format).toBe(7); // card #719 2b: 7 adds the tombstones
+    expect(p.format).toBe(8); // card #753: 8 adds the server part; card #719 2b: 7 adds the tombstones
     expect(p.directory!.companies.find((c) => c.id === EAST)).toEqual({ id: EAST, slug: "east", name: "East", deletedAt: "2026-12-02T10:00:00.000Z" });
     expect(p.directory!.schedules.find((s) => s.id === E1)).toMatchObject({ deletedAt: "2026-12-02T10:00:00.000Z", deletedWithCompany: true });
     expect(p.directory!.schedules.find((s) => s.id === W1)).toMatchObject({ deletedAt: null, deletedWithCompany: false });
@@ -86,7 +86,7 @@ describe("card #719: the logins backup carries the deleted flags", () => {
   it("an older file (format 5) means nothing is deleted", async () => {
     const p = await file();
     const old = structuredClone(p);
-    old.format = 5;
+    old.format = 5; delete old.server;
     delete old.directory!.erased; // card #719 2b
     for (const c of old.directory!.companies) delete (c as { deletedAt?: unknown }).deletedAt;
     for (const s of old.directory!.schedules) { delete (s as { deletedAt?: unknown }).deletedAt; delete (s as { deletedWithCompany?: unknown }).deletedWithCompany; }
@@ -121,7 +121,7 @@ describe("card #719: the logins backup carries the deleted flags", () => {
     expect(bad((p) => { const s = p.directory!.schedules.find((x) => x.id === W1)!; s.deletedAt = "2026-12-01T00:00:00.000Z"; s.deletedWithCompany = true; })).toThrow(BackupFileError);
     expect(bad((p) => { p.directory!.companies.find((x) => x.id === WEST)!.deletedAt = "2026-12-01T00:00:00.000Z"; p.directory!.schedules.find((x) => x.id === W1)!.deletedWithCompany = true; })).toThrow(BackupFileError);
     // Format 5 must not carry them.
-    expect(bad((p) => { p.format = 5; })).toThrow(BackupFileError);
+    expect(bad((p) => { p.format = 5; delete p.server; })).toThrow(BackupFileError);
   }, 60_000);
 
   // Codex r1 (#4690): a file older than a schedule. The restore merges the file's flags with schedules the

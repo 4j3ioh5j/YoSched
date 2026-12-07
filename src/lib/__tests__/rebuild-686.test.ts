@@ -253,7 +253,7 @@ describe("card #686: rebuilding the companies and schedules a logins backup name
     const sched = await encodeBackup({ kind: "schedule", format: 3, tables: {} }, pass, { N: 1024 });
     await expect(readRebuildFile(sched, pass, null)).rejects.toThrow(/schedule backup/);
     const old = await file();
-    old.format = 4;
+    old.format = 4; delete old.server;
     delete old.directory;
     const four = await readRebuildFile(await encodeBackup(old, pass, { N: 1024 }), pass, null);
     const before = (await q(`SELECT count(*)::int n FROM yosched_dir.schedules`)).rows[0].n;

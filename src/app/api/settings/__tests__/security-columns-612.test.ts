@@ -56,9 +56,11 @@ describe("card #612 S3a: the browser changes the server security settings in one
     expect(sw).not.toMatch(/method:\s*"PUT"/);
     expect(sw).not.toMatch(/type="checkbox"/);
   });
-  it("Settings shows Server Security to server administrators only, and it saves through the directory route", () => {
+  it("Server Security lives on Admin › Server (card #753); Settings links server administrators there; it saves through the directory route", () => {
     const page = read("settings/settings-page.tsx");
-    expect(page).toMatch(/\{isServerAdmin && \(\s*<>\s*<SectionGroup label="Server" \/>[\s\S]{0,120}<ServerSecuritySection \/>/);
+    expect(page).not.toMatch(/<ServerSecuritySection \/>/);
+    expect(page).toMatch(/\{isServerAdmin && \(\s*<>\s*<SectionGroup label="Server" \/>[\s\S]{0,300}data-server-settings-group[\s\S]{0,200}\/admin\/server/);
+    expect(read("admin/server/server-settings.tsx")).toMatch(/<ServerSecurityPanel onError=/);
     expect(read("settings/page.tsx")).toMatch(/isServerAdmin=\{isServerAdmin === true\}/);
     const panel = read("settings/server-security-panel.tsx");
     expect(panel).toMatch(/const URL = "\/api\/dir\/security-settings"/);

@@ -8,14 +8,14 @@ import path from "node:path";
 const src = (p: string) => readFileSync(path.resolve(__dirname, "../../..", p), "utf8");
 
 describe("the logins backup in the UI", () => {
-  it("Settings offers the download to server administrators only, from its own route", () => {
-    const panel = src("app/settings/backup-panel.tsx");
-    expect(panel).toMatch(/status\?\.isServerAdmin && \(/);
+  // Card #753 slice A: the download and the restore moved to Admin › Server (server administrators only).
+  it("Admin › Server offers the download, from its own route", () => {
+    const panel = src("app/admin/server/logins-backup-panel.tsx");
     expect(panel).toMatch(/"\/api\/backup\/directory"/);
     expect(src("app/api/backup/status/route.ts")).toMatch(/isServerAdmin: isServerAdmin === true/);
   });
   it("after a logins restore the page goes to the sign-in page under the app's base path", () => {
-    const panel = src("app/settings/backup-panel.tsx");
+    const panel = src("app/admin/server/logins-backup-panel.tsx");
     expect(panel).toMatch(/window\.location\.href = `\$\{BASE_PATH\}\/login`/);
     // No page sends the browser to a bare root path: the app lives under BASE_PATH.
     expect(panel).not.toMatch(/location\.(href\s*=|assign\(|replace\()\s*["'`]\//);
@@ -32,9 +32,10 @@ describe("the logins backup in the UI", () => {
 describe("card #686: the logins restore text points to the rebuild", () => {
   it("skipped companies and schedules: a server administrator can rebuild them on the Server maintenance page under Admin", async () => {
     const { readFileSync } = await import("node:fs");
-    const ui = readFileSync("src/app/settings/backup-panel.tsx", "utf8");
+    const ui = readFileSync("src/app/admin/server/logins-backup-panel.tsx", "utf8");
     expect(ui).not.toMatch(/recreated yet/);
-    expect(ui).toContain("companies or schedules this server doesn't have skipped (a server administrator can rebuild them on the Server maintenance page under Admin)");
-    expect(ui).toContain("a server administrator can rebuild them on the Server maintenance page under Admin.</p>");
+    // Card #753: the restore is on the Server maintenance page itself now.
+    expect(ui).toContain("companies or schedules this server doesn't have skipped (rebuild them further down this page, under Server maintenance)");
+    expect(ui).toContain("rebuild them further down this page, under Server maintenance.</p>");
   });
 });

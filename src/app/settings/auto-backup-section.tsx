@@ -1,6 +1,6 @@
 "use client";
 
-import { formatClock, zoneLabel } from "@/lib/time-zone";
+import { formatClock, zoneChoices, zoneLabel } from "@/lib/time-zone";
 import { useEffect, useRef, useState } from "react";
 import { KeyFilePicker } from "./key-file-picker";
 import { TIME_ZONE_EVENT, useTimeZone } from "@/app/time-zone-provider";
@@ -32,8 +32,9 @@ export type AutoView = {
   folderError: string | null;
 };
 
-type Form = { autoTime: string; keepDaily: string; keepWeekly: string; keepMonthly: string; keepSafety: string };
-const formOf = (v: AutoView): Form => ({ autoTime: v.autoTime, keepDaily: String(v.keepDaily), keepWeekly: String(v.keepWeekly), keepMonthly: String(v.keepMonthly), keepSafety: String(v.keepSafety) });
+// Card #753: timeZone is the server's own zone (Admin › Server); a schedule's comes from its Settings.
+type Form = { autoTime: string; timeZone: string; keepDaily: string; keepWeekly: string; keepMonthly: string; keepSafety: string };
+const formOf = (v: AutoView): Form => ({ autoTime: v.autoTime, timeZone: v.storedZone ?? "UTC", keepDaily: String(v.keepDaily), keepWeekly: String(v.keepWeekly), keepMonthly: String(v.keepMonthly), keepSafety: String(v.keepSafety) });
 
 // Card #320: in the Settings time zone, with its label.
 function stamp(iso: string | null, zone: string): string {
@@ -102,7 +103,11 @@ export function makeZoneReloader<V extends { storedZone: string | null }>(o: {
   };
 }
 
-export function AutoBackupSection({ onError }: { onError: (e: string | undefined) => void }) {
+/** Card #753 slice A: api is where its view and changes go: a schedule's (the default) or the server's
+ *  ("/api/server/backup/auto"), which has its own time zone, chosen here (serverZone). */
+export function AutoBackupSection({ onError, api = "/api/backup/auto", serverZone = false, what = "everything" }: {
+  onError: (e: string | undefined) => void; api?: string; serverZone?: boolean; what?: string;
+}) {
   const [view, setView] = useState<AutoView | null>(null);
   const [form, setForm] = useState<Form | null>(null);
   const [busy, setBusy] = useState<null | "save" | "toggle" | "key" | "verify">(null);
@@ -116,16 +121,16 @@ export function AutoBackupSection({ onError }: { onError: (e: string | undefined
   const adopt = (v: AutoView) => { if (!alive.current) return; setView(v); setForm(formOf(v)); };
   useEffect(() => {
     alive.current = true;
-    fetch("/api/backup/auto", { cache: "no-store" })
+    fetch(api, { cache: "no-store" })
       .then(async (res) => (res.ok ? ((await res.json()) as AutoView) : Promise.reject(await errorOf(res))))
       .then(adopt)
       .catch((e: unknown) => { if (alive.current) onError(typeof e === "string" ? e : "Could not reach the server"); });
     return () => { alive.current = false; };
-  }, [onError]);
+  }, [onError, api]);
 
   const fail = (e: string) => { onError(e); setNote(null); };
   const reload = async () => {
-    const res = await fetch("/api/backup/auto", { cache: "no-store" });
+    const res = await fetch(api, { cache: "no-store" });
     if (res.ok) adopt((await res.json()) as AutoView);
   };
 
@@ -135,12 +140,13 @@ export function AutoBackupSection({ onError }: { onError: (e: string | undefined
   const tz = useTimeZone();
   const reloader = useRef<ReturnType<typeof makeZoneReloader<AutoView>> | null>(null);
   useEffect(() => {
+    if (serverZone) return; // the server's zone is its own, set below: no Settings zone moves under it
     const r = makeZoneReloader<AutoView>({ fetchView: () => readAutoView<AutoView>(), onView: adopt, onError: (e) => { if (alive.current) onError(e); } });
     reloader.current = r;
     const onVis = () => { if (document.visibilityState === "visible") void r.onVisible(); };
     document.addEventListener("visibilitychange", onVis);
     return () => { document.removeEventListener("visibilitychange", onVis); r.dispose(); reloader.current = null; };
-  }, [onError]);
+  }, [onError, serverZone]);
   useEffect(() => {
     void reloader.current?.onZone(view, tz);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -148,6 +154,7 @@ export function AutoBackupSection({ onError }: { onError: (e: string | undefined
 
   // Card #320: a zone saved elsewhere in Settings converts the backup time; show the new one.
   useEffect(() => {
+    if (serverZone) return;
     const on = () => { void reload(); };
     window.addEventListener(TIME_ZONE_EVENT, on);
     return () => window.removeEventListener(TIME_ZONE_EVENT, on);
@@ -157,7 +164,7 @@ export function AutoBackupSection({ onError }: { onError: (e: string | undefined
   async function put(body: unknown, kind: "save" | "toggle") {
     setBusy(kind); onError(undefined); setNote(null);
     try {
-      const res = await fetch("/api/backup/auto", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      const res = await fetch(api, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
       if (!res.ok) { fail(await errorOf(res)); if (res.status === 409) await reload(); return; }
       adopt((await res.json()) as AutoView);
     } finally { if (alive.current) setBusy(null); }
@@ -166,7 +173,7 @@ export function AutoBackupSection({ onError }: { onError: (e: string | undefined
   async function makeKey() {
     setBusy("key"); onError(undefined); setNote(null);
     try {
-      const res = await fetch("/api/backup/auto/key", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ passphrase: kpass }) });
+      const res = await fetch(`${api}/key`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ passphrase: kpass }) });
       if (!res.ok) return fail(await errorOf(res));
       const name = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? "YoSched key.yosched-key";
       const url = URL.createObjectURL(await res.blob());
@@ -185,7 +192,7 @@ export function AutoBackupSection({ onError }: { onError: (e: string | undefined
     try {
       const fd = new FormData();
       fd.set("keyfile", vfile); fd.set("passphrase", vpass);
-      const res = await fetch("/api/backup/auto/verify", { method: "POST", body: fd });
+      const res = await fetch(`${api}/verify`, { method: "POST", body: fd });
       if (!res.ok) { fail(await errorOf(res)); if (res.status === 409) await reload(); return; }
       adopt((await res.json()) as AutoView);
       setVfile(null); setVpass("");
@@ -208,7 +215,7 @@ export function AutoBackupSection({ onError }: { onError: (e: string | undefined
     <div className="space-y-3 text-sm text-slate-300">
       <h4 className="font-medium text-slate-200">Automatic backups</h4>
       <p className="text-xs text-slate-500">
-        Once a day YoSched saves a backup of everything into a folder on this server. Each one is locked with a key: it can only be
+        Once a day YoSched saves a backup of {what} into a folder on this server. Each one is locked with a key: it can only be
         opened with the key file and its passphrase, which you keep. Copy the backup folder to another computer or drive regularly,
         so a broken server doesn&apos;t take the backups with it.
       </p>
@@ -244,8 +251,8 @@ export function AutoBackupSection({ onError }: { onError: (e: string | undefined
           {view.key ? " Keep the old key file too, until the automatic backups made with it have been removed (they are kept for up to " + view.keepMonthly + " months)." : ""}
         </p>
         <div className="flex flex-wrap gap-2">
-          <input type="password" autoComplete="new-password" placeholder="Key passphrase" className={INPUT} value={kpass} onChange={(e) => setKpass(e.target.value)} disabled={busy !== null} />
-          <input type="password" autoComplete="new-password" placeholder="Key passphrase again" className={INPUT} value={kpass2} onChange={(e) => setKpass2(e.target.value)} disabled={busy !== null} />
+          <label><span className="sr-only">Key passphrase</span><input type="password" autoComplete="new-password" placeholder="Key passphrase" className={INPUT} value={kpass} onChange={(e) => setKpass(e.target.value)} disabled={busy !== null} /></label>
+          <label><span className="sr-only">Key passphrase again</span><input type="password" autoComplete="new-password" placeholder="Key passphrase again" className={INPUT} value={kpass2} onChange={(e) => setKpass2(e.target.value)} disabled={busy !== null} /></label>
           <button type="button" className={BTN} disabled={busy !== null || !kpassOk} onClick={makeKey}>{busy === "key" ? "Making…" : "Make key file"}</button>
         </div>
         {kpass2 && kpass !== kpass2 && <p className="text-xs text-amber-400">The two passphrases differ.</p>}
@@ -261,7 +268,7 @@ export function AutoBackupSection({ onError }: { onError: (e: string | undefined
           </p>
           <div className="flex flex-wrap gap-2 items-center">
             <KeyFilePicker file={vfile} onChange={setVfile} disabled={busy !== null} />
-            <input type="password" autoComplete="off" placeholder="Key passphrase" className={INPUT} value={vpass} onChange={(e) => setVpass(e.target.value)} disabled={busy !== null} />
+            <label><span className="sr-only">Key passphrase</span><input type="password" autoComplete="off" placeholder="Key passphrase" className={INPUT} value={vpass} onChange={(e) => setVpass(e.target.value)} disabled={busy !== null} /></label>
             <button type="button" className={BTN} disabled={busy !== null || !vfile || !vpass} onClick={verify}>{busy === "verify" ? "Checking…" : "Check key file"}</button>
           </div>
         </div>
@@ -272,7 +279,11 @@ export function AutoBackupSection({ onError }: { onError: (e: string | undefined
         <div className="flex flex-wrap gap-x-4 gap-y-2">
           <label className="flex items-center gap-2">Every day at
             <input className={`${INPUT} w-20`} placeholder="01:00" value={form.autoTime} onChange={(e) => setForm({ ...form, autoTime: e.target.value })} disabled={busy !== null} />
-            <span data-zone-label>{zoneLabel(new Date(), view.zone)}</span> (24-hour clock)
+            {serverZone
+              ? <select aria-label="Time zone" className={INPUT} value={form.timeZone} onChange={(e) => setForm({ ...form, timeZone: e.target.value })} disabled={busy !== null} data-server-zone>
+                  {[...new Set([form.timeZone, ...zoneChoices()])].map((z) => <option key={z} value={z}>{z}</option>)}
+                </select>
+              : <span data-zone-label>{zoneLabel(new Date(), view.zone)}</span>} (24-hour clock)
           </label>
         </div>
         <div className="flex flex-wrap gap-x-4 gap-y-2">
@@ -284,7 +295,7 @@ export function AutoBackupSection({ onError }: { onError: (e: string | undefined
         <p className="text-xs text-slate-500">The newest backup is always kept. Backups you download yourself are never removed.</p>
         <button
           type="button" className={BTN} disabled={busy !== null || !dirty}
-          onClick={() => put({ zoneAtLoad: view.storedZone, autoTime: form.autoTime.trim(), keepDaily: Number(form.keepDaily), keepWeekly: Number(form.keepWeekly), keepMonthly: Number(form.keepMonthly), keepSafety: Number(form.keepSafety) }, "save")}
+          onClick={() => put({ zoneAtLoad: view.storedZone, ...(serverZone ? { timeZone: form.timeZone } : {}), autoTime: form.autoTime.trim(), keepDaily: Number(form.keepDaily), keepWeekly: Number(form.keepWeekly), keepMonthly: Number(form.keepMonthly), keepSafety: Number(form.keepSafety) }, "save")}
         >{busy === "save" ? "Saving…" : "Save"}</button>
       </div>
 

@@ -160,7 +160,7 @@ export async function createDirectoryBackup(passphrase: string): Promise<{ bytes
   return { bytes: await encodeBackup(payload, passphrase), createdAt: new Date(payload.createdAt) };
 }
 
-/** The logins folder (beside the first schedule's files): the automatic logins backups. */
+/** The logins folder: the server's automatic backups (card #753: the server's own job, src/lib/backup/server-auto.ts). */
 export function directoryBackupDir(): string {
   return path.join(backupRoot(), "directory");
 }
@@ -170,6 +170,8 @@ export async function directoryPayload() {
   const { dirPrisma } = await import("@/lib/directory/client");
   const { buildDirectoryPayload, dirMigrations } = await import("./directory");
   const { retryOnceIfDropped } = await import("@/lib/directory/db-errors");
+  const { ensureServerBackupRows } = await import("./server-rows");
+  await ensureServerBackupRows(); // card #753: before the REPEATABLE READ snapshot (never inside it)
   // Card #719 slice 2b: an erase that commits after this transaction's snapshot drops a schema the snapshot
   // still lists; the whole read runs again once (a new snapshot sees it erased). Never a partial file.
   return retryOnceIfDropped(() => dirPrisma().$transaction(async (tx) => {
@@ -235,7 +237,7 @@ export async function restoreFirstRun(bytes: Buffer, passphrase: string, keyFile
  *  inside the restore fence (S3a: the directory gate and every ready schedule's gate), since it
  *  rewrites links in each one's users table and sign-in itself runs under the directory gate. The current state is saved first, as
  *  pre-restore-<time> in the logins folder; restoring that file undoes this. */
-export async function restoreDirectory(bytes: Buffer, passphrase: string, keyFile: Buffer | null, callerLoginId: string) {
+export async function restoreDirectory(bytes: Buffer, passphrase: string, keyFile: Buffer | null, actor: import("@/lib/directory/dir-write").ActorClaims) {
   const decoded = await decodeBackup(bytes, passphrase, { keyFile }); // CPU work, outside the gates
   if (!decoded || typeof decoded !== "object" || (decoded as { kind?: unknown }).kind !== "directory") {
     throw new BackupFileError("This is a schedule backup, not a logins backup. Restore it under the schedule's own backup.");
@@ -254,7 +256,7 @@ export async function restoreDirectory(bytes: Buffer, passphrase: string, keyFil
           exec: (sql: string, ...params: unknown[]) => tx.$executeRawUnsafe(sql, ...params),
         };
         return replaceDirectory(db, decoded as never, secrets, {
-          gatedIds: new Set(ids), callerLoginId, meta: meta(),
+          gatedIds: new Set(ids), actor, meta: meta(),
           writeSafety: async (current) => path.basename(await writeSafetyFile(await encodeBackup(current, passphrase), dir)),
         });
       }, TX);
@@ -271,8 +273,8 @@ export async function restoreDirectory(bytes: Buffer, passphrase: string, keyFil
   const result = await withRestoreFence(async () => {
     try { return await run((await freshReadySchedules()).map((s) => s.id).sort()); } finally { forgetScheduleList(); }
   });
-  // The logins folder keeps as many safety copies as the first schedule's settings say.
-  const keep = await dirPrisma().$queryRawUnsafe<{ k: number }[]>(`SELECT "keepSafety" AS k FROM public."backup_settings" WHERE "id" = 'default'`)
+  // Card #753: the logins folder keeps as many safety copies as the server's own backup settings say.
+  const keep = await dirPrisma().$queryRawUnsafe<{ k: number }[]>(`SELECT "keepSafety" AS k FROM yosched_dir."server_backup_settings" WHERE "id" = 'default'`)
     .then((r) => r[0]?.k ?? 10, () => 10);
   await pruneSafetyFiles(result.safetyFile, { dir, keep });
   await cleanPartials(dir).catch(() => {});

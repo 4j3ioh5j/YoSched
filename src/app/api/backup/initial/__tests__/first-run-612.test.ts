@@ -123,7 +123,10 @@ describe("card #612 S3a: first-run setup is a directory route that fills the fir
     expect((await q(`SELECT "loginId" FROM public.users WHERE id = 'u1'`)).rows[0]?.loginId).toBe("la");
     // The signed-in logins replace through the real directory client (its server-admin check
     // returns void: Prisma must run it without reading a row back).
-    const r3 = await m.svc.restoreDirectory(files.logins, PASS, null, "la");
+    // Card #753: the caller's session claims, rechecked under the restore's locks.
+    const { getDirEpoch } = await import("@/lib/directory/logins");
+    const sv = (await q(`SELECT "sessionVersion" FROM yosched_dir.logins WHERE id = 'la'`)).rows[0].sessionVersion as number;
+    const r3 = await m.svc.restoreDirectory(files.logins, PASS, null, { loginId: "la", sv, ep: await getDirEpoch() });
     expect(r3).toMatchObject({ logins: 1 });
   });
 

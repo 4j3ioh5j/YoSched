@@ -36,7 +36,8 @@ export const RESERVED_SEGMENTS: ReadonlySet<string> = new Set([
 ]);
 
 const DIRECTORY_PAGES: ReadonlySet<string> = new Set(["/", "/login", "/privacy", "/robots.txt", "/sitemap.xml", "/account", "/schedules", "/schedules/manage", "/go", "/setup/restore"]);
-const DIRECTORY_API_PREFIXES = ["/api/auth", "/api/backup/initial", "/api/backup/directory", "/api/dir"];
+// Card #753: /api/server is the server's own settings (Admin › Server), never a schedule's.
+const DIRECTORY_API_PREFIXES = ["/api/auth", "/api/backup/initial", "/api/backup/directory", "/api/dir", "/api/server"];
 
 const under = (p: string, prefix: string) => p === prefix || p.startsWith(prefix + "/");
 
