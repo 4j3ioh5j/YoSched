@@ -51,6 +51,8 @@ export type CompanyAutoState = AutoState & {
   /** The company's own choices (null = the server's). */
   storedTime: string | null;
   storedZone: string | null;
+  /** Card #796 S5b: when the company was made (the "two days" warning counts from it before the first run). */
+  since: Date | null;
 };
 
 /** The company's settings and status, and the server's time and zone, from one consistent read. Switched on only
@@ -59,7 +61,7 @@ export async function readCompanyAutoState(companyId: string): Promise<CompanyAu
   await ensureServerBackupRows();
   const [c, row, st, server] = await dirPrisma().$transaction(
     async (tx) => [
-      await tx.company.findUnique({ where: { id: companyId }, select: { status: true, deletedAt: true } }),
+      await tx.company.findUnique({ where: { id: companyId }, select: { status: true, deletedAt: true, createdAt: true } }),
       await tx.companyBackupSettings.findUnique({ where: { companyId } }),
       await tx.companyBackupStatus.findUnique({ where: { companyId } }),
       await tx.serverBackupSettings.findUnique({ where: { id: "default" }, select: { autoTime: true, timeZone: true } }),
@@ -77,7 +79,7 @@ export async function readCompanyAutoState(companyId: string): Promise<CompanyAu
     autoChosenAt: row?.autoChosenAt ?? null,
   };
   const status: AutoStatus = { lastAutoSuccessAt: st?.lastAutoSuccessAt ?? null, lastAutoAttemptAt: st?.lastAutoAttemptAt ?? null, lastAutoError: st?.lastAutoError ?? null };
-  return { settings, status, zone: resolveZone(row?.timeZone ?? server?.timeZone ?? null), live, row, storedTime: row?.autoTime ?? null, storedZone: row?.timeZone ?? null };
+  return { settings, status, zone: resolveZone(row?.timeZone ?? server?.timeZone ?? null), live, row, storedTime: row?.autoTime ?? null, storedZone: row?.timeZone ?? null, since: c?.createdAt ?? null };
 }
 
 // --- The file ---
@@ -259,7 +261,7 @@ const shown = (k: ScheduleLockKeys["server"]) => (k ? { keyId: k.keyId, createdA
 
 /** The caller has checked the reader manages the company. */
 export async function getCompanyAutoView(companyId: string, reader: { isServerAdmin: boolean }, now = new Date()): Promise<CompanyAutoView> {
-  const { settings: s, status: st, zone, row, storedTime, storedZone } = await readCompanyAutoState(companyId);
+  const { settings: s, status: st, zone, row, storedTime, storedZone, since } = await readCompanyAutoState(companyId);
   const lock = await companyLockKeys(companyId);
   let autoFiles = 0, folderError: string | null = null;
   try {
@@ -275,7 +277,7 @@ export async function getCompanyAutoView(companyId: string, reader: { isServerAd
     keepDaily: s.keepDaily, keepWeekly: s.keepWeekly, keepMonthly: s.keepMonthly,
     lockedTo: { server: shown(lock.server), company: shown(lock.company) },
     lastSuccessAt: iso(st.lastAutoSuccessAt), lastAttemptAt: iso(st.lastAutoAttemptAt), lastError: st.lastAutoError,
-    health: autoHealth(now, s, st),
+    health: autoHealth(now, s, st, since),
     autoFiles, folderError,
     canSwitchOff: reader.isServerAdmin,
   };

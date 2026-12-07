@@ -1,7 +1,7 @@
 // Card #315: automatic daily backups — the pure rules. When one is due, when the amber note
 // shows, the file names, which old files the keep rule removes, and the settings' bounds.
 
-import { resolveZone, zonedSlot } from "../time-zone";
+import { convertWallTime, resolveZone, zonedSlot } from "../time-zone";
 
 /** Card #796 S2: what a schedule's automatic backup records while there is no server key to lock its files with. */
 export const WAITING_FOR_SERVER_KEY = "Automatic backups are waiting for the server's key. A server administrator makes it in Admin › Server";
@@ -29,6 +29,18 @@ export const DEFAULT_AUTO: AutoSettings = {
   publicKey: null, keyId: null, keyCreatedAt: null, verifiedAt: null,
 };
 
+/** Card #796 S5b: the server's backup time and zone (Admin › Server) and the schedule's zone, as SQL any schedule
+ *  connection can run (no row: the defaults below). */
+export const SERVER_TIME_SQL = `SELECT "autoTime", "timeZone" FROM yosched_dir."server_backup_settings" WHERE "id" = 'default'`;
+export const SCHEDULE_ZONE_SQL = `SELECT "timeZone" FROM "scheduling_preferences" ORDER BY "id" LIMIT 1`;
+
+/** Card #796 S5b (reviews #5328, #5336): a schedule with no settings row backs up at the server's time in the
+ *  server's zone. A row made for it later (a saved time, a zone change, the switch, a restore putting the switch
+ *  back) starts at that same moment, written as a wall clock in the schedule's zone. No server row: 02:00 UTC. */
+export function inheritedAutoTime(server: { autoTime: string; timeZone: string | null } | undefined, scheduleZone: string | null, now: Date): string {
+  return convertWallTime(server?.autoTime ?? DEFAULT_AUTO.autoTime, resolveZone(server?.timeZone ?? null), resolveZone(scheduleZone), now);
+}
+
 /** After a failed attempt, the next try waits this long. */
 export const RETRY_MS = 60 * 60_000;
 /** No success for this long shows the amber note. */
@@ -46,12 +58,14 @@ export function autoDue(now: Date, s: AutoSettings, st: AutoStatus, zone: string
   return true;
 }
 
-/** The amber note's sentence, or null when all is well (or automatic backups are off). */
-export function autoHealth(now: Date, s: AutoSettings, st: AutoStatus): string | null {
+/** The amber note's sentence, or null when all is well (or automatic backups are off).
+ *  since: when the schedule or company was made (card #796 S5b, review #5328): one that is on by default and has no
+ *  success, check or choice yet counts from then, so a new one is not stale before its first run. */
+export function autoHealth(now: Date, s: AutoSettings, st: AutoStatus, since?: Date | null): string | null {
   if (!s.autoEnabled) return null;
   if (st.lastAutoError === WAITING_FOR_SERVER_KEY) return WAITING_FOR_SERVER_KEY; // card #796 S2: not a failure
   if (st.lastAutoError) return `The last automatic backup failed: ${st.lastAutoError}`;
-  const ref = st.lastAutoSuccessAt ?? s.verifiedAt ?? s.autoChosenAt ?? null;
+  const ref = st.lastAutoSuccessAt ?? s.verifiedAt ?? s.autoChosenAt ?? since ?? null;
   if (!ref || now.getTime() - ref.getTime() > STALE_MS) return "No automatic backup has succeeded for 2 days";
   return null;
 }

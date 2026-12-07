@@ -7,7 +7,7 @@ import { inResolvedSchedule, resolveSchedule, runInScheduleId, type ScheduleRef 
 import { decodeBackup, encodeBackup, BackupConflictError, BackupFileError, MAX_FILE_BYTES } from "./format";
 import { FIRST_RUN_LOCK_SQL, SETUP_DONE_SQL } from "@/lib/directory/provision-lock";
 import { backupRoot } from "./root";
-import { planSafetyPrune } from "./auto";
+import { SCHEDULE_ZONE_SQL, SERVER_TIME_SQL, inheritedAutoTime, planSafetyPrune } from "./auto";
 import { cleanPartials, listBackupFolder, removeFiles, writeAtomic } from "./files";
 import { freshReadySchedules } from "@/lib/directory/schedules";
 import { SERVER_BACKUP_KIND, validatePayload, type BackupPayload } from "./tables";
@@ -118,8 +118,13 @@ async function keepAutoSwitch(db: Db, before: AutoSwitch | null): Promise<void> 
   const want = before ?? { autoEnabled: true, autoChosenAt: null };
   const same = (a: AutoSwitch) => a.autoEnabled === want.autoEnabled && (a.autoChosenAt?.getTime() ?? null) === (want.autoChosenAt?.getTime() ?? null);
   if (after ? same(after) : before === null) return;
-  await db.exec(`INSERT INTO "backup_settings" ("id", "autoEnabled", "autoChosenAt", "updatedAt") VALUES ('default', $1, $2, now())
-    ON CONFLICT ("id") DO UPDATE SET "autoEnabled" = EXCLUDED."autoEnabled", "autoChosenAt" = EXCLUDED."autoChosenAt"`, want.autoEnabled, want.autoChosenAt);
+  // Card #796 S5b (review #5336): a row made here (the file had none) starts at the server's moment, as the file's
+  // schedule ran; a row the file has keeps the file's time (ON CONFLICT changes only the switch).
+  const server = (await db.query<{ autoTime: string; timeZone: string | null }>(SERVER_TIME_SQL))[0];
+  const zone = (await db.query<{ timeZone: string | null }>(SCHEDULE_ZONE_SQL))[0]?.timeZone ?? null;
+  await db.exec(`INSERT INTO "backup_settings" ("id", "autoEnabled", "autoChosenAt", "autoTime", "updatedAt") VALUES ('default', $1, $2, $3, now())
+    ON CONFLICT ("id") DO UPDATE SET "autoEnabled" = EXCLUDED."autoEnabled", "autoChosenAt" = EXCLUDED."autoChosenAt"`,
+    want.autoEnabled, want.autoChosenAt, inheritedAutoTime(server, zone, new Date()));
 }
 
 /** Replace everything with the file's contents. "initial" only on an empty install;

@@ -36,7 +36,15 @@ export type AutoView = {
   folderError: string | null;
   /** Card #796 S5: a schedule's view only: false = the reader isn't a server administrator, who alone switches it off. */
   canSwitchOff?: boolean;
+  /** Card #796 S5b: a schedule's view only: nobody set its time, so it runs at the server's (autoTime shows that moment here). */
+  timeFromServer?: boolean;
 };
+
+/** Card #796 S5b: the end of "Automatic backups are on…": the time, and whose it is when the schedule has none of its own. */
+export function dailyAtSentence(view: Pick<AutoView, "enabled" | "autoTime" | "timeFromServer">, zoneText: string): string {
+  if (!view.enabled) return ".";
+  return `, every day at ${view.autoTime} ${zoneText}${view.timeFromServer ? ", the server's backup time (a time saved here becomes this schedule's own)" : ""}.`;
+}
 
 /** Card #796 S5 (decision #116): what the section offers while automatic backups are on. */
 export function offControl(view: Pick<AutoView, "enabled" | "canSwitchOff">): "switch-off" | "server-admin-only" | null {
@@ -256,7 +264,7 @@ export function AutoBackupSection({ onError, api = "/api/backup/auto", serverZon
 
       <div className="space-y-1">
         <p>Automatic backups are <span className={view.enabled ? "text-emerald-400" : "text-slate-200"}>{view.enabled ? "on" : "off"}</span>
-          {view.enabled ? `, every day at ${view.autoTime} ${zoneLabel(new Date(), view.zone)}.` : "."}</p>
+          {dailyAtSentence(view, zoneLabel(new Date(), view.zone))}</p>
         <p>Last automatic backup: {stamp(view.lastSuccessAt, view.zone)}{view.lastError && view.lastAttemptAt ? `; last try ${stamp(view.lastAttemptAt, view.zone)} failed` : ""}.</p>
         <p>Folder on the server: <span className="font-mono text-xs text-slate-200">{view.folder}</span> ({view.autoFiles} automatic {view.autoFiles === 1 ? "backup" : "backups"} kept).</p>
         {view.lockedTo

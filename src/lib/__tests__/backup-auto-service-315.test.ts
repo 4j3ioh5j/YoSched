@@ -39,10 +39,17 @@ vi.mock("@/lib/prisma", () => {
     return sql.includes('"autoTime"') ? [{ autoTime: h.settings!.autoTime }] : [{ timeZone: h.prefs!.timeZone }];
   };
   // Card #796 S5: the switch-off rule reads the login's server administrator flag (only "ladmin" here).
-  p.$queryRawUnsafe = async (sql: string, id: string) => { if (!sql.includes("isServerAdmin")) throw new Error(`unexpected ${sql}`); return [{ sa: id === "ladmin" }]; };
+  // Card #796 S5b: the server's backup time (no row here: 02:00 UTC) and when the schedule was made (unknown here).
+  p.$queryRawUnsafe = async (sql: string, id: string) => {
+    if (sql.includes('"server_backup_settings"') || sql.includes('"createdAt" FROM yosched_dir."schedules"')) return [];
+    if (sql.includes('FROM "scheduling_preferences"')) return [{ timeZone: h.prefs?.timeZone ?? null }]; // a new row's zone
+    if (!sql.includes("isServerAdmin")) throw new Error(`unexpected ${sql}`);
+    return [{ sa: id === "ladmin" }];
+  };
   p.$transaction = async (fn: (tx: unknown) => unknown, opts?: unknown) => { h.txOpts.push(opts); return fn(p); };
   return { prisma: p };
 });
+vi.mock("@/lib/backup/server-rows", () => ({ ensureServerBackupRows: async () => {} }));
 vi.mock("@/lib/backup/service", () => ({ backupDir: () => h.dir, snapshotPayload: async () => ({ format: 1, tables: {} }) }));
 vi.mock("@/lib/backup/schedule-keys", async (orig) => ({ ...(await orig<object>()), scheduleLockKeys: async (id: string) => { if (id !== "s1") throw new Error(`wrong schedule ${id}`); return h.lock; } }));
 vi.mock("@/lib/schedule-context", async (orig) => ({ ...(await orig<object>()), resolveSchedule: async () => ({ id: "s1", schemaName: "public" }) }));

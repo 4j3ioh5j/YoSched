@@ -1,12 +1,13 @@
 import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { writeGate } from "@/lib/write-gate";
-import { DEFAULT_AUTO, autoHealth, planPrune, type AutoSettings, type AutoSettingsInput, type AutoStatus } from "./auto";
+import { DEFAULT_AUTO, SCHEDULE_ZONE_SQL, SERVER_TIME_SQL, autoHealth, inheritedAutoTime, planPrune, type AutoSettings, type AutoSettingsInput, type AutoStatus } from "./auto";
 import { autoTick, startAutoBackupLoop, type AutoState, type JobDeps } from "./auto-job";
 import { readySchedules } from "@/lib/directory/schedules";
 import { resolveSchedule, runInSchedule } from "@/lib/schedule-context";
 import { BackupFileError, encodeMultiKeyBackup } from "./format";
 import { lockKeyList, scheduleLockKeys, type ScheduleLockKeys } from "./schedule-keys";
+import { ensureServerBackupRows } from "./server-rows";
 import { cleanPartials, findKeyFiles, listBackupFolder, removeFiles, writeAtomic } from "./files";
 import { backupDir, snapshotPayload } from "./service";
 import { convertWallTime, isValidZone, resolveZone } from "../time-zone";
@@ -46,30 +47,55 @@ function toStatus(row: StatusRow | null): AutoStatus {
   return { lastAutoSuccessAt: row?.lastAutoSuccessAt ?? null, lastAutoAttemptAt: row?.lastAutoAttemptAt ?? null, lastAutoError: row?.lastAutoError ?? null };
 }
 
-/** Settings and status from one consistent read. */
-export async function readAutoState(): Promise<AutoState & { pending: SettingsRow | null; storedZone: string | null }> {
-  const [s, st, prefs] = await prisma.$transaction(
+/** Card #796 S5b (review #5328): the server's backup time and zone (Admin › Server), which a schedule with no
+ *  settings row of its own runs at. No row there yet: 02:00 UTC, as the server's own job reads it. */
+async function serverTimeTx(tx: Prisma.TransactionClient): Promise<{ autoTime: string; zone: string }> {
+  const r = await tx.$queryRawUnsafe<{ autoTime: string; timeZone: string | null }[]>(SERVER_TIME_SQL);
+  return { autoTime: r[0]?.autoTime ?? DEFAULT_AUTO.autoTime, zone: resolveZone(r[0]?.timeZone ?? null) };
+}
+
+/** The time a settings row made now starts with (inheritedAutoTime). Every creator of the row uses it: the zone read
+ *  here cannot move before the row exists, since the only zone writer (setTimeZone) holds the row first. */
+async function inheritedTimeTx(tx: Prisma.TransactionClient, now: Date): Promise<string> {
+  const server = await tx.$queryRawUnsafe<{ autoTime: string; timeZone: string | null }[]>(SERVER_TIME_SQL);
+  const zone = await tx.$queryRawUnsafe<{ timeZone: string | null }[]>(SCHEDULE_ZONE_SQL);
+  return inheritedAutoTime(server[0], zone[0]?.timeZone ?? null, now);
+}
+
+/** Settings and status from one consistent read. zone: the zone the backup time is a wall clock in (the job's).
+ *  fromServer: set when the schedule has no settings row: its time and zone are then the server's (card #796 S5b).
+ *  since: when the schedule was made (the "two days" warning counts from it before the first run). */
+export async function readAutoState(): Promise<AutoState & { pending: SettingsRow | null; storedZone: string | null;
+  fromServer: { autoTime: string; zone: string } | null; since: Date | null }> {
+  await ensureServerBackupRows();
+  const ref = await resolveSchedule();
+  const [s, st, prefs, server, made] = await prisma.$transaction(
     async (tx) => [
       await tx.backupSettings.findUnique({ where: { id: ID } }),
       await tx.backupStatus.findUnique({ where: { id: ID } }),
       await tx.schedulingPreferences.findFirst({ select: { timeZone: true } }),
+      await serverTimeTx(tx),
+      await tx.$queryRawUnsafe<{ createdAt: Date }[]>(`SELECT "createdAt" FROM yosched_dir."schedules" WHERE "id" = $1`, ref.id),
     ] as const,
     { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
   );
   // Card #320: the backup time is a wall clock in the Settings zone (UTC while none is chosen).
   const storedZone = prefs?.timeZone ?? null;
-  return { settings: toSettings(s), status: toStatus(st), pending: s, zone: resolveZone(storedZone), storedZone };
+  const since = made[0]?.createdAt ?? null;
+  if (!s) return { settings: { ...toSettings(null), autoTime: server.autoTime }, status: toStatus(st), pending: null, zone: server.zone, storedZone, fromServer: server, since };
+  return { settings: toSettings(s), status: toStatus(st), pending: s, zone: resolveZone(storedZone), storedZone, fromServer: null, since };
 }
 
 /** Card #320: lock order for every writer of the backup time or the zone: backup_settings, then
  *  scheduling_preferences. Both rows exist afterwards, so FOR UPDATE always locks something. */
-async function lockTimeRows(tx: Prisma.TransactionClient): Promise<{ autoTime: string; storedZone: string | null }> {
+async function lockTimeRows(tx: Prisma.TransactionClient, now = new Date()): Promise<{ autoTime: string; storedZone: string | null }> {
   // Prisma upserts (not raw INSERTs): they fill @updatedAt, which has no database default.
-  // Card #796 S5: a row made here is nobody's choice, so it is on, as no row was.
-  await tx.backupSettings.upsert({ where: { id: ID }, create: { id: ID, autoEnabled: true }, update: {} });
   if (!(await tx.schedulingPreferences.findFirst({ select: { id: true } }))) {
     await tx.schedulingPreferences.upsert({ where: { id: "default" }, create: { id: "default" }, update: {} });
   }
+  // Card #796 S5: a row made here is nobody's choice, so it is on, as no row was. Card #796 S5b: and it keeps the
+  // moment the schedule ran at with no row (the server's time).
+  await tx.backupSettings.upsert({ where: { id: ID }, create: { id: ID, autoEnabled: true, autoTime: await inheritedTimeTx(tx, now) }, update: {} });
   const b = await tx.$queryRaw<{ autoTime: string }[]>`SELECT "autoTime" FROM "backup_settings" WHERE "id" = ${ID} FOR UPDATE`;
   const p = await tx.$queryRaw<{ timeZone: string | null }[]>`SELECT "timeZone" FROM "scheduling_preferences" ORDER BY "id" LIMIT 1 FOR UPDATE`;
   return { autoTime: b[0].autoTime, storedZone: p[0]?.timeZone ?? null };
@@ -87,7 +113,7 @@ function checkZoneAtLoad(storedZone: string | null, zoneAtLoad: unknown): void {
 export async function setTimeZone(zone: string, zoneAtLoad: unknown, now = new Date()): Promise<{ timeZone: string; autoTime: string }> {
   if (!isValidZone(zone)) throw new BackupFileError("Choose a time zone from the list");
   return prisma.$transaction(async (tx) => {
-    const { autoTime, storedZone } = await lockTimeRows(tx);
+    const { autoTime, storedZone } = await lockTimeRows(tx, now);
     checkZoneAtLoad(storedZone, zoneAtLoad);
     const converted = convertWallTime(autoTime, resolveZone(storedZone), zone, now);
     await tx.backupSettings.update({ where: { id: ID }, data: { autoTime: converted } });
@@ -187,6 +213,8 @@ export type AutoView = {
   folderError: string | null;
   /** Card #796 S5: the schedule's view for a person only: whether they may switch it off (a server administrator). */
   canSwitchOff?: boolean;
+  /** Card #796 S5b: a schedule's view: nobody set its time, so it runs at the server's (autoTime shows that moment). */
+  timeFromServer?: boolean;
 };
 
 const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
@@ -194,7 +222,11 @@ const shown = (k: ScheduleLockKeys["server"]) => (k ? { keyId: k.keyId, createdA
 
 /** viewer: who reads it (the schedule's Settings): the view then says whether they may switch it off (decision #116). */
 export async function getAutoView(now = new Date(), viewer?: { loginId: string }): Promise<AutoView> {
-  const { settings: s, status: st, zone, storedZone } = await readAutoState();
+  const { settings: s, status: st, storedZone, fromServer, since } = await readAutoState();
+  // Shown in the schedule's own zone (Settings). Card #796 S5b: with no row of its own the server's time, shown as
+  // that moment on the schedule's clock today; saving a time makes the row, and its own time from then on.
+  const zone = resolveZone(storedZone);
+  const autoTime = fromServer ? convertWallTime(fromServer.autoTime, fromServer.zone, zone, now) : s.autoTime;
   const lock = await scheduleLockKeys((await resolveSchedule()).id);
   const folder = await backupDir();
   let autoFiles = 0, keyFilesInFolder: string[] = [], folderError: string | null = null;
@@ -207,13 +239,13 @@ export async function getAutoView(now = new Date(), viewer?: { loginId: string }
     folderError = `The backup folder can't be read (${(e as NodeJS.ErrnoException).code ?? "error"})`;
   }
   return {
-    enabled: s.autoEnabled, autoTime: s.autoTime, storedZone, zone,
+    enabled: s.autoEnabled, autoTime, storedZone, zone, timeFromServer: !!fromServer,
     keepDaily: s.keepDaily, keepWeekly: s.keepWeekly, keepMonthly: s.keepMonthly, keepSafety: s.keepSafety,
     key: s.keyId ? { keyId: s.keyId, createdAt: iso(s.keyCreatedAt), verifiedAt: iso(s.verifiedAt) } : null,
     pendingKey: null, // card #796 S2: a schedule's own key is never made or checked any more
     lockedTo: { server: shown(lock.server), company: shown(lock.company) },
     lastSuccessAt: iso(st.lastAutoSuccessAt), lastAttemptAt: iso(st.lastAutoAttemptAt), lastError: st.lastAutoError,
-    health: autoHealth(now, s, st),
+    health: autoHealth(now, s, st, since),
     folder, autoFiles, keyFilesInFolder, folderError,
     ...(viewer ? { canSwitchOff: await isServerAdminTx(prisma, viewer.loginId) } : {}),
   };
@@ -236,7 +268,19 @@ export async function setAutoEnabled(on: boolean, by?: { loginId: string }): Pro
   await prisma.$transaction(async (tx) => {
     // Card #796 S5 (decision #116): off only by a server administrator, read here under that login's row lock.
     if (!on && !(by && (await isServerAdminTx(tx, by.loginId, true)))) throw new AutoOffError();
-    await tx.backupSettings.upsert({ where: { id: ID }, create: { id: ID, autoEnabled: on, autoChosenAt }, update: { autoEnabled: on, autoChosenAt } });
+    // Card #796 S5b (review #5336): a row made by the switch keeps the server's moment too.
+    await tx.backupSettings.upsert({ where: { id: ID }, create: { id: ID, autoEnabled: on, autoChosenAt, autoTime: await inheritedTimeTx(tx, autoChosenAt) }, update: { autoEnabled: on, autoChosenAt } });
+  }, { timeout: 10_000 });
+}
+
+/** Card #796 S5b: the Admin home's Turn on, for a schedule that is off with nobody's choice (it predates the record
+ *  of who chose). Anything else means the page is out of date: refused (409), nothing written. */
+export const AUTO_CHANGED_SINCE = "This schedule's automatic backup was changed after the page was loaded. Reload the page.";
+export async function turnOnUnchosen(): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    const r = await tx.$queryRaw<{ autoEnabled: boolean; autoChosenAt: Date | null }[]>`SELECT "autoEnabled", "autoChosenAt" FROM "backup_settings" WHERE "id" = ${ID} FOR UPDATE`;
+    if (!r[0] || r[0].autoEnabled || r[0].autoChosenAt) throw new AutoConflictError(AUTO_CHANGED_SINCE);
+    await tx.backupSettings.update({ where: { id: ID }, data: { autoEnabled: true, autoChosenAt: new Date() } });
   }, { timeout: 10_000 });
 }
 
@@ -253,6 +297,6 @@ export function keyFileName(createdAt: Date, keyId: string): string {
 
 /** The amber note's sentence for the header, or null. */
 export async function currentAutoHealth(now = new Date()): Promise<string | null> {
-  const { settings, status } = await readAutoState();
-  return autoHealth(now, settings, status);
+  const { settings, status, since } = await readAutoState();
+  return autoHealth(now, settings, status, since);
 }

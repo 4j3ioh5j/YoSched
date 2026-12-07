@@ -38,3 +38,16 @@ describe("the Switch off control", () => {
     expect(src).toMatch(/offControl\(view\) === "switch-off"\s*\? <button[^>]*onClick=\{\(\) => put\(\{ enabled: false \}, "toggle"\)\}>Switch off<\/button>\s*: <p[^>]*data-off-server-admin-only>\{OFF_SERVER_ADMIN_ONLY\}<\/p>/);
   });
 });
+
+// Card #796 S5b (review #5328): a schedule nobody set a time for says it runs at the server's time.
+describe("the daily time sentence", () => {
+  it("says whose time it is when the schedule has none of its own", async () => {
+    const { dailyAtSentence } = await import("../auto-backup-section");
+    expect(dailyAtSentence({ enabled: true, autoTime: "13:45" }, "UTC")).toBe(", every day at 13:45 UTC.");
+    expect(dailyAtSentence({ enabled: true, autoTime: "13:45", timeFromServer: true }, "UTC"))
+      .toBe(", every day at 13:45 UTC, the server's backup time (a time saved here becomes this schedule's own).");
+    expect(dailyAtSentence({ enabled: false, autoTime: "13:45", timeFromServer: true }, "UTC")).toBe(".");
+    const src = readFileSync(path.join(__dirname, "../auto-backup-section.tsx"), "utf8");
+    expect(src).toContain("{dailyAtSentence(view, zoneLabel(new Date(), view.zone))}");
+  });
+});

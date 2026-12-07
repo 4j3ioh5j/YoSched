@@ -15,6 +15,8 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/admin",
 }));
 vi.mock("@/app/nav-header", () => ({ NavHeader: () => null }));
+// Card #796 S5b: the Admin home reads its automatic backup notices (nothing to show here).
+vi.mock("@/lib/backup/auto-notices", () => ({ autoBackupNotices: async () => ({ waitingForServerKey: false, off: [] }) }));
 const session = vi.hoisted(() => ({ value: { loginId: "l1", isServerAdmin: true } as Record<string, unknown> }));
 const overview = vi.hoisted(() => ({ value: null as unknown }));
 vi.mock("@/lib/auth-guard", () => ({ getDirectorySession: async () => session.value }));

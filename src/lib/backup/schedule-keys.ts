@@ -25,6 +25,11 @@ export async function companyLockKeys(companyId: string): Promise<ScheduleLockKe
   return readLockKeys(`SELECT $1::text`, companyId);
 }
 
+/** Card #796 S5b: the server's checked key alone (null: every level's automatic backup waits for it). */
+export async function serverLockKey(): Promise<LockKey | null> {
+  return (await readLockKeys(`SELECT $1::text WHERE false`, "")).server;
+}
+
 /** companySql: one parameter ($1), one row naming the company. */
 async function readLockKeys(companySql: string, param: string): Promise<ScheduleLockKeys> {
   // A fresh server makes its backup rows the first time they are read (the server's job runs first in each tick).
