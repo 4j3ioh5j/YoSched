@@ -237,7 +237,7 @@ export async function restoreServerPart(o: ServerRestoreInput, hooks: RunHooks =
     if (row.status === "erased") throw new ServerRestoreError(ERASED_HERE, 409);
     if (row.status !== "ready") throw new ServerRestoreError("This schedule is being made or rebuilt here. Finish that first, then restore it.", 409);
     if (row.companyId !== sec.company.id) throw new ServerRestoreError("This schedule belongs to another company here than in the file.", 409);
-    const r = await runInSchedule({ id: o.scheduleId, schemaName: row.schemaName }, () => restoreBackup(Buffer.alloc(0), o.passphrase, "replace", null, saved.backup));
+    const r = await runInSchedule({ id: o.scheduleId, schemaName: row.schemaName }, () => restoreBackup(Buffer.alloc(0), o.passphrase, "replace", null, saved.backup, { serverSettings: true }));
     return { part: "schedule" as const, scheduleId: o.scheduleId, counts: r.counts, safetyFile: r.safetyFile, deleted: row.deletedAt !== null };
   });
 }
@@ -312,7 +312,7 @@ export async function restoreSavedSchedules(file: ServerBackup, passphrase: stri
       await hooks.beforeSchedule?.(s.id!);
       try {
         await runInSchedule({ id: s.id!, schemaName: row.schemaName }, () =>
-          restoreBackup(Buffer.alloc(0), passphrase, "replace", null, s.backup, { requireNoData: mode === "fill", safety }));
+          restoreBackup(Buffer.alloc(0), passphrase, "replace", null, s.backup, { requireNoData: mode === "fill", safety, serverSettings: true }));
         done.push(s.id!);
       } catch (e) {
         if (mode === "fill" && e instanceof HasDataError) { skipped.push({ kind: "schedule", id: s.id!, name: s.name, reason: e.message }); continue; }

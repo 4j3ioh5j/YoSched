@@ -16,7 +16,7 @@ const h = vi.hoisted(() => ({
 vi.mock("@/lib/auth-guard", () => ({
   getSession: async (need?: string) => (need && !h.perms.includes(need)
     ? { error: NextResponse.json({ error: "Forbidden" }, { status: 403 }), session: null }
-    : { error: null, userId: "u1", permissions: h.perms }),
+    : { error: null, userId: "u1", loginId: "l1", actor: { loginId: "l1", sv: 0, ep: "e" }, permissions: h.perms }),
 }));
 vi.mock("@/lib/backup/auto-service", async () => {
   class AutoConflictError extends Error {}
@@ -99,7 +99,7 @@ describe("automatic backup routes (card #315)", () => {
     fd.set("passphrase", "correct horse battery");
     fd.set("confirm", "REPLACE");
     expect((await restore(new Request("http://x", { method: "POST", body: fd }))).status).toBe(200);
-    expect(h.restore).toHaveBeenCalledWith(expect.any(Buffer), "correct horse battery", "replace", Buffer.from([1, 2, 3]));
+    expect(h.restore).toHaveBeenCalledWith(expect.any(Buffer), "correct horse battery", "replace", Buffer.from([1, 2, 3]), undefined, { serverSettings: { loginId: "l1" }, recheck: expect.any(Function) }); // card #753 F
     expect((await check(new Request("http://x", { method: "POST", body: fd }))).status).toBe(200);
     expect(h.check).toHaveBeenCalledWith(expect.any(Buffer), "correct horse battery", Buffer.from([1, 2, 3]));
   });

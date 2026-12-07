@@ -10,11 +10,12 @@ import { formOf, useDirRequest } from "../../use-dir-request";
 import { createRequestGuard } from "@/lib/request-guard";
 import { ADMIN_PATH, adminHref, goToAdmin, Crumbs, DeleteForm, ErrorLine, ExportForm, FormButtons, NameAndAddress, PeopleLeft, Section } from "../../parts";
 import type { StrandedPerson } from "../../deleting";
+import { RestoreSchedule } from "./restore-schedule";
 
 // Card #719: a schedule's page. Who has access (give or remove), and the actions on the schedule
-// (rename, make a copy, export, delete). Open goes into the schedule itself.
+// (rename, make a copy, export, restore, delete). Open goes into the schedule itself.
 
-type Open = "grant" | "rename-schedule" | "copy-schedule" | "export-schedule" | "delete-schedule" | null;
+type Open = "grant" | "rename-schedule" | "copy-schedule" | "export-schedule" | "restore-schedule" | "delete-schedule" | null;
 
 export const FIRST_SCHEDULE_LINE = "This is the server's first schedule. It holds the server's sign-in and backup settings, so it can't be deleted.";
 
@@ -112,6 +113,7 @@ export function ScheduleView({ isServerAdmin, company, schedule, canOpen, canCop
           <Button onClick={() => toggle("rename-schedule")} data-rename-schedule-open>Rename or change web address</Button>
           {canCopy && <Button onClick={() => toggle("copy-schedule")} data-copy-schedule-open>Make a copy</Button>}
           <Button onClick={() => toggle("export-schedule")} data-export-schedule-open>Export for another server</Button>
+          <Button onClick={() => toggle("restore-schedule")} data-restore-schedule-open>Restore this schedule</Button>
           {canDelete && <Button variant="danger" onClick={() => toggle("delete-schedule")} data-delete-schedule-open>Delete schedule</Button>}
         </>}>
         {!canDelete && <p className="text-sm text-slate-400" data-first-schedule="">{FIRST_SCHEDULE_LINE}</p>}
@@ -146,6 +148,7 @@ export function ScheduleView({ isServerAdmin, company, schedule, canOpen, canCop
             help="The package holds the schedule and the names and emails of its people. It holds no passwords, two-factor secrets or mail password."
             onExport={(f) => void req.download("/api/dir/schedules/export", { scheduleId: s.id }, f, "YoSched schedule.yosched-backup")} />
         )}
+        {open === "restore-schedule" && <RestoreSchedule schedule={s} isServerAdmin={isServerAdmin} onCancel={close} />}
         {canDelete && open === "delete-schedule" && (
           <DeleteForm what="schedule" name={s.name} busy={req.busy} error={panelError} onDelete={(n) => void deleteSchedule(n)} onCancel={close} data-delete-schedule-form="">
             <div className="space-y-3 text-sm text-slate-300">

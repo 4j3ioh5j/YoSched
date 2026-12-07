@@ -4,20 +4,23 @@ import { exclusiveRoute } from "@/lib/write-gate";
 import { restoreBackup } from "@/lib/backup/service";
 import { readUpload, refusal } from "../http";
 import { CONFIRM_WORD } from "@/lib/backup/reminder";
+import { settingsRecheck } from "@/lib/backup/restore-recheck";
 
 // Card #314: replace this schedule's data with a backup file (card #679: one schedule, not the logins). The admin types REPLACE to confirm;
 // what is there now is saved on the server first.
 
 async function handlePOST(req: Request) {
-  const { error } = await getSession("data:backup");
+  const { error, actor, loginId } = await getSession("data:backup");
   if (error) return error;
   const up = await readUpload(req);
   if (up instanceof NextResponse) return up;
   if (up.form.get("confirm") !== CONFIRM_WORD) return NextResponse.json({ error: `Type ${CONFIRM_WORD} to confirm` }, { status: 400 });
   try {
-    const { counts, safetyFile } = await restoreBackup(up.bytes, up.passphrase, "replace", up.keyFile);
+    // Card #753 F: the caller checked again inside the restore; the server's sign-in rules only if a Server Admin.
+    const { counts, safetyFile, signInRulesSkipped } = await restoreBackup(up.bytes, up.passphrase, "replace", up.keyFile, undefined,
+      { serverSettings: { loginId }, recheck: settingsRecheck(actor) });
     console.log(`[backup] restore (replace) committed: ${Object.values(counts).reduce((a, b) => a + b, 0)} rows; safety file ${safetyFile}`);
-    return NextResponse.json({ ok: true, counts, safetyFile: safetyFile ? safetyFile.split("/").pop() : null });
+    return NextResponse.json({ ok: true, counts, safetyFile: safetyFile ? safetyFile.split("/").pop() : null, signInRulesSkipped });
   } catch (e) {
     return refusal(e);
   }

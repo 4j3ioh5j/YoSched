@@ -14,3 +14,7 @@ export function backupFileName(at: Date): string {
 
 /** The word an admin types to confirm a restore over existing data. */
 export const CONFIRM_WORD = "REPLACE";
+
+/** Card #753 slice F: said after a restore that left an older file's sign-in rules alone (only a Server Admin's
+ *  restore applies them). */
+export const SIGN_IN_RULES_SKIPPED = "Sign-in rules belong to the server; a Server Admin sets them.";

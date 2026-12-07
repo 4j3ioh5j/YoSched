@@ -735,10 +735,13 @@ async function run(c: Client, plan: RestorePlan, o: Common, safetyFile: string, 
     .sort((a, b) => a.slug.localeCompare(b.slug));
   for (const [i, s] of steps.entries()) {
     try {
-      if (!(await mayRestoreCompany(o.actor.loginId, plan.companyId, c))) await requireAuthority(c, o.actor, plan.companyId);
+      const may = await mayRestoreCompany(o.actor.loginId, plan.companyId, c);
+      if (!may) await requireAuthority(c, o.actor, plan.companyId);
       await hooks.beforeSchedule?.(i, s.slug);
       if (s.r) {
-        const out = await runInSchedule({ id: s.r.id, schemaName: s.r.schemaName }, () => restoreBackup(Buffer.alloc(0), o.passphrase, "replace", null, s.r!.payload));
+        // Card #753 F: the server's sign-in rules only on a Server Admin's restore, as read just above under the lock.
+        const out = await runInSchedule({ id: s.r.id, schemaName: s.r.schemaName }, () =>
+          restoreBackup(Buffer.alloc(0), o.passphrase, "replace", null, s.r!.payload, may?.isServerAdmin ? { serverSettings: true } : {}));
         if (out.safetyFile) scheduleSafetyFiles++;
       } else {
         await remakeSchedule(c, plan, s.m!, o.actor);

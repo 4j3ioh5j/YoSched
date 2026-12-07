@@ -15,7 +15,7 @@ const h = vi.hoisted(() => ({
 vi.mock("@/lib/auth-guard", () => ({
   getSession: async (need?: string) => (need && !h.perms.includes(need)
     ? { error: NextResponse.json({ error: "Forbidden" }, { status: 403 }), session: null }
-    : { error: null, userId: "u1", permissions: h.perms }),
+    : { error: null, userId: "u1", loginId: "l1", actor: { loginId: "l1", sv: 0, ep: "e" }, permissions: h.perms }),
 }));
 vi.mock("@/lib/prisma", () => ({ prisma: { user: { count: async () => h.users }, schedulingPreferences: { findFirst: async () => ({ backupReminderDays: 7 }) } } }));
 vi.mock("@/lib/backup/service", async () => {
@@ -82,7 +82,7 @@ describe("backup routes (card #314)", () => {
     const ok = await restore(upload({ confirm: "REPLACE" }));
     expect(ok.status).toBe(200);
     expect(await ok.json()).toMatchObject({ safetyFile: "pre-restore-x.yosched-backup" }); // the name, never the server path
-    expect(h.restore).toHaveBeenCalledWith(expect.any(Buffer), "correct horse battery", "replace", null);
+    expect(h.restore).toHaveBeenCalledWith(expect.any(Buffer), "correct horse battery", "replace", null, undefined, { serverSettings: { loginId: "l1" }, recheck: expect.any(Function) }); // card #753 F: sign-in rules option + recheck
   });
 
   it("an oversized upload is refused before anything is read", async () => {

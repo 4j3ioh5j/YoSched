@@ -14,7 +14,7 @@ import { SERVER_BACKUP_KIND, validatePayload, type BackupPayload } from "./table
 import { rotateEpoch } from "@/lib/auth-epoch";
 import { linkedLogins, reconcileLogins } from "./logins-restore";
 import { appliedMigrations, buildPayload, readCatalog, replaceAll, type Db, type SecretCodec } from "./engine";
-import { reconcileServerSettingsAfterScheduleRestore } from "./server-settings-restore";
+import { carriesOldSignInRules, reconcileServerSettingsAfterScheduleRestore } from "./server-settings-restore";
 
 // Card #314: backup and restore, wired to the database. Both hold the write gate EXCLUSIVELY:
 // every in-flight request has finished before the first read, and no request runs until the
@@ -112,7 +112,15 @@ async function writeSafetyFile(bytes: Buffer, dir?: string): Promise<string> {
 export async function restoreBackup(bytes: Buffer, passphrase: string, mode: "initial" | "replace", keyFile: Buffer | null = null, decoded?: unknown,
   // Card #753 E2: "fill" (replace) refuses a schedule holding staff or shifts (HasDataError, nothing written);
   // safety: false only inside a whole-server run, whose server safety copy holds this schedule's data.
-  opts: { requireNoData?: boolean; safety?: boolean } = {}): Promise<{ counts: Record<string, number>; safetyFile: string | null }> {
+  opts: {
+    requireNoData?: boolean; safety?: boolean;
+    // Card #753 F (PLAN r2): only a Server Admin's restore changes the server's sign-in rules (an old file's).
+    // Absent: skipped (fail closed). true: the caller is a Server Admin, checked under the fence. { loginId }:
+    // that login's Server Admin flag, read inside this transaction.
+    serverSettings?: true | { loginId: string };
+    // Card #753 F (PLAN r2): run right after the first-run lock, before anything is read or written.
+    recheck?: (db: Db) => Promise<void>;
+  } = {}): Promise<{ counts: Record<string, number>; safetyFile: string | null; signInRulesSkipped: boolean }> {
   const payload = (decoded ?? (await decodeBackup(bytes, passphrase, { keyFile }))) as BackupPayload; // CPU work, outside the gate
   // Card #612: one schedule for the whole restore, the safety-copy prune after the gate included.
   return inResolvedSchedule(async () => {
@@ -126,6 +134,7 @@ export async function restoreBackup(bytes: Buffer, passphrase: string, mode: "in
     // AFTER the directory's schedules lock, and this restore locks those tables before it reaches the
     // directory; the shared lock taken first by both keeps the two from waiting on each other.
     await db.exec(FIRST_RUN_LOCK_SQL); // exec: a void result fails through $queryRaw
+    await opts.recheck?.(db); // after the first-run lock (the documented order), before the users/groups reads
     // Card #778: setup closed (a server file at step 1) after this upload was admitted: refused before any write.
     if (mode === "initial" && (await db.query<{ done: boolean }>(SETUP_DONE_SQL))[0]?.done === true) throw new FirstRunClosedError();
     const catalog = await readCatalog(db);
@@ -150,14 +159,18 @@ export async function restoreBackup(bytes: Buffer, passphrase: string, mode: "in
         }
       }
     }, () => reconcileLogins(db, loginsBefore, { initial: mode === "initial" }));
-    // Card #612 S3a: the server's security settings and the first schedule's copy of them.
-    await reconcileServerSettingsAfterScheduleRestore(db, payload);
+    // Card #612 S3a: the server's security settings (an old file's, never weaker). Card #753 F: a Server Admin's only.
+    const by = opts.serverSettings;
+    const serverAdmin = by === true || (by !== undefined && (await db.query<{ sa: boolean }>(
+      `SELECT "isServerAdmin" AS sa FROM yosched_dir."logins" WHERE "id" = $1`, by.loginId))[0]?.sa === true);
+    if (serverAdmin) await reconcileServerSettingsAfterScheduleRestore(db, payload);
+    const signInRulesSkipped = !serverAdmin && carriesOldSignInRules(payload);
     // Card #319 / #612 S2: every session of this schedule's logins ended above (their session
     // version moved). First-run setup also starts a new epoch for the whole server; a restore of
     // one schedule leaves the other schedules' sessions alone.
     if (mode === "initial") await rotateEpoch(db);
     await markBackedUp(db, new Date());
-    return { counts, safetyFile };
+    return { counts, safetyFile, signInRulesSkipped };
   }, TX));
   if (result.safetyFile) await pruneSafetyFiles(path.basename(result.safetyFile));
   return result;
@@ -290,7 +303,7 @@ export async function restoreFirstRun(bytes: Buffer, passphrase: string, keyFile
   }
   if (!decoded || typeof decoded !== "object" || (decoded as { kind?: unknown }).kind !== "directory") {
     if (!target) throw new FirstRunNoScheduleError();
-    const { counts } = await runInScheduleId(target.id, () => restoreBackup(bytes, passphrase, "initial", keyFile, decoded));
+    const { counts } = await runInScheduleId(target.id, () => restoreBackup(bytes, passphrase, "initial", keyFile, decoded, { serverSettings: true }));
     return { kind: "schedule", counts };
   }
   const { dirPrisma } = await import("@/lib/directory/client");

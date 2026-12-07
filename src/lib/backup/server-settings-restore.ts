@@ -32,3 +32,9 @@ export async function reconcileServerSettingsAfterScheduleRestore(db: Db, payloa
       require, days);
   }
 }
+
+/** Card #753 F: a file made before the settings moved, holding the old sign-in rules (what a restore by someone
+ *  who isn't a Server Admin leaves out, and says so). */
+export function carriesOldSignInRules(payload: Pick<BackupPayload, "migrations" | "tables">): boolean {
+  return !payload.migrations.includes(SERVER_SETTINGS_MIGRATION) && (payload.tables.scheduling_preferences ?? []).length > 0;
+}

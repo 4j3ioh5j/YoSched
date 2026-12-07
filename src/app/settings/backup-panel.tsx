@@ -3,7 +3,7 @@
 import { useTimeZone } from "@/app/time-zone-provider";
 import { formatClock, wallClock } from "@/lib/time-zone";
 import { useEffect, useRef, useState } from "react";
-import { CONFIRM_WORD } from "@/lib/backup/reminder";
+import { CONFIRM_WORD, SIGN_IN_RULES_SKIPPED } from "@/lib/backup/reminder";
 import { AutoBackupSection } from "./auto-backup-section";
 import { KeyFilePicker, BackupFilePicker } from "./key-file-picker";
 import { backupKindOf, restoreGuide, HEAD_BYTES, type BackupKind } from "./restore-kind";
@@ -37,6 +37,13 @@ export function lastBackupLabel(iso: string | null, zone: string, now: Date = ne
 async function errorOf(res: Response): Promise<string> {
   const body = (await res.json().catch(() => null)) as { error?: string } | null;
   return body?.error ?? `The server answered ${res.status}`;
+}
+
+/** Card #753 slice F: what Settings says after a restore; an older file's sign-in rules are applied only by a
+ *  Server Admin's restore, and the answer says when they were left alone. */
+export function restoredText(out: { safetyFile: string | null; signInRulesSkipped?: boolean }): string {
+  const text = `Restored. The data it replaced was saved on the server as "${out.safetyFile}".`;
+  return `${text}${out.signInRulesSkipped ? ` ${SIGN_IN_RULES_SKIPPED}` : ""} Reloading…`;
 }
 
 export function BackupPanel({ onError }: { onError: (e: string | undefined) => void }) {
@@ -125,9 +132,9 @@ export function BackupPanel({ onError }: { onError: (e: string | undefined) => v
       fd.set("confirm", confirm);
       const res = await fetch("/api/backup/restore", { method: "POST", body: fd });
       if (!res.ok) return fail(await errorOf(res));
-      const out = (await res.json()) as { safetyFile: string | null };
-      setNote({ at: "restore", text: `Restored. The data it replaced was saved on the server as "${out.safetyFile}". Reloading…` });
-      setTimeout(() => window.location.reload(), 2500);
+      const out = (await res.json()) as { safetyFile: string | null; signInRulesSkipped?: boolean };
+      setNote({ at: "restore", text: restoredText(out) });
+      setTimeout(() => window.location.reload(), out.signInRulesSkipped ? 6000 : 2500);
     } finally { setBusy(null); }
   }
 
@@ -181,7 +188,7 @@ export function BackupPanel({ onError }: { onError: (e: string | undefined) => v
 
       <div className="border-t border-slate-700 pt-4 space-y-2">
         <h4 className="font-medium text-slate-200">Restore from a backup</h4>
-        <p className="text-xs text-slate-500">Works for both kinds: a manual backup you downloaded, or an automatic one copied from the server&apos;s backup folder. This replaces this schedule&apos;s data and settings with the file&apos;s contents. Sign-ins and other schedules stay as they are: sign-ins come back from the server backup, and each other schedule from its own backup. The server&apos;s security settings stay too, except that a backup made by an older YoSched can make them stricter (two-factor required, a shorter trusted-device period), never looser. Everyone signed in to this schedule is signed out. What is here now is saved on the server first.</p>
+        <p className="text-xs text-slate-500">Works for both kinds: a manual backup you downloaded, or an automatic one copied from the server&apos;s backup folder. This replaces this schedule&apos;s data and settings with the file&apos;s contents. Sign-ins and other schedules stay as they are: sign-ins come back from the server backup, and each other schedule from its own backup. The server&apos;s security settings stay too, except that, when a Server Admin restores it, a backup made by an older YoSched can make them stricter (two-factor required, a shorter trusted-device period), never looser. Everyone signed in to this schedule is signed out. What is here now is saved on the server first.</p>
         <div className="flex flex-wrap items-center gap-2">
           Backup file:
           <BackupFilePicker file={file} onChange={pickBackup} disabled={busy !== null} />
