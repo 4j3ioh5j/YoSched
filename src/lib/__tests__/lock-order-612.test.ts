@@ -575,11 +575,11 @@ beforeAll(async () => {
   await pg.admin.query(`INSERT INTO yosched_dir."schedules" ("id","companyId","slug","name","schemaName","status","updatedAt") VALUES
     ($1,'cmain0000000000000000000','era','ERA',$2,'ready',now()), ($3,$4,'ecb','ECB',$5,'ready',now()), ($6,$7,'eco','ECO',$8,'ready',now())`,
     [ERASE_ONE, `s_${ERASE_ONE}`, ERASE_CO_ONE, ERASE_CA, `s_${ERASE_CO_ONE}`, ERASE_CO_DONE, ERASE_CO, `s_${ERASE_CO_DONE}`]);
-  // The real migrations: the directory's server_settings and its mirror, and the first schedule's
-  // reverse mirror (prisma/migrations/20261226000000_server_settings_612, via pg-harness).
+  // The real migrations: the directory's server_settings; card #753 slice B retired both of its mirrors
+  // (the directory's and the first schedule's), so neither trigger may be left.
   const { rows } = await pg.admin.query(`SELECT to_regclass('yosched_dir.server_settings') AS t,
-    (SELECT count(DISTINCT tgname)::int FROM pg_trigger WHERE tgname IN ('server_settings_mirror', 'prefs_mirror_to_server_settings')) AS n`);
-  if (!rows[0].t || rows[0].n !== 2) throw new Error("the server_settings migrations are missing");
+    (SELECT count(DISTINCT tgname)::int FROM pg_trigger WHERE tgname IN ('server_settings_mirror', 'prefs_mirror_to_server_settings', 'logins_mirror_to_users', 'users_mirror_to_login')) AS n`);
+  if (!rows[0].t || rows[0].n !== 0) throw new Error("the server_settings migration is missing, or a retired mirror is still there");
   for (const sc of SCHEDULES) {
     await pg.admin.query(`SET search_path = ${sc.schema}`);
     const db: Db = {
@@ -622,17 +622,26 @@ describe("card #612 S3a: lock order, every pair at every pause point", () => {
     expect(topo.public.indexOf("scheduling_preferences")).toBeLessThan(topo.public.indexOf("users"));
   }, 60_000);
 
-  it("r3's order reproduces #4010: a schedule restore against saveServerSecurity deadlocks", async () => {
-    const { findings } = await sweep("r3", (a, b) => [a.name, b.name].includes("restore public") && [a.name, b.name].includes("saveServerSecurity"));
-    console.log(`r3 (restore × saveServerSecurity):\n${findings.map(describeFinding).join("\n")}`);
-    expect(findings.some((f) => f.code === "40P01" && pairIs(f, "restore public", "saveServerSecurity"))).toBe(true);
-  }, 120_000);
+  // The harness can find a deadlock (a sweep that finds nothing proves something only if it could): two
+  // transactions taking a schedule table and the logins table in opposite orders.
+  it("the harness detects a deadlock between two opposite lock orders", async () => {
+    const lock = (t: string) => s(`EXCLUSIVE ${t}`, `LOCK TABLE ${t} IN EXCLUSIVE MODE`);
+    const A: Actor = { name: "users then logins", steps: [lock(`public."users"`), lock(`yosched_dir."logins"`)] };
+    const B: Actor = { name: "logins then users", steps: [lock(`yosched_dir."logins"`), lock(`public."users"`)] };
+    const findings = await runPair(A, B, 1);
+    expect(findings.some((f) => f.code === "40P01"), JSON.stringify(findings)).toBe(true);
+  }, 60_000);
 
-  it("r4's order reproduces #4023: a users edit against recordFailedAttempt deadlocks", async () => {
-    const { findings } = await sweep("r4", (a, b) => [a.name, b.name].some((n) => n.startsWith("users edit: a server admin's group")) && [a.name, b.name].includes("recordFailedAttempt"));
-    console.log(`r4 (users edit × recordFailedAttempt):\n${findings.map(describeFinding).join("\n")}`);
-    expect(findings.some((f) => f.code === "40P01" && pairIs(f, "users edit: a server admin's group", "recordFailedAttempt"))).toBe(true);
-  }, 120_000);
+  // r3 (#4010) and r4 (#4023) deadlocked through the card-612 mirror (directory -> the first schedule's
+  // prefs) and the schedule-side server-admin check. Card #753 slice B retired both: the old orders no
+  // longer deadlock.
+  it("card #753: r3's and r4's old orders no longer deadlock", async () => {
+    const r3 = await sweep("r3", (a, b) => [a.name, b.name].includes("restore public") && [a.name, b.name].includes("saveServerSecurity"));
+    const r4 = await sweep("r4", (a, b) => [a.name, b.name].some((n) => n.startsWith("users edit: a server admin's group")) && [a.name, b.name].includes("recordFailedAttempt"));
+    expect(r3.runs + r3.fencedRuns).toBeGreaterThan(0);
+    expect(r4.runs + r4.fencedRuns).toBeGreaterThan(0);
+    expect([...r3.findings, ...r4.findings].filter((f) => f.code === "40P01").map(describeFinding)).toEqual([]);
+  }, 240_000);
 
   // What makes the removal wait is the grant's users table lock: the removal's dirWrite takes users ROW
   // EXCLUSIVE before anything else. (The role row FOR SHARE is not enough alone: a removal that got past

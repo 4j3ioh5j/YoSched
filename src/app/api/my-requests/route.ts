@@ -1,60 +1,11 @@
 import { Prisma } from "@/generated/prisma/client";
-import { formatDateTimeZoned, resolveZone } from "@/lib/time-zone";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/auth-guard";
-import { buildSelfRequestInput, canWithdrawOwnRequest, describeRequest, validateOffStrategyOrder } from "@/lib/schedule-requests";
-import { isEmailConfigured, buildConfirmationEmail, sendSmtpMail, type EmailConfig } from "@/lib/email";
-import { formatDate, type DateFormatKey } from "@/lib/date-format";
+import { sendConfirmationEmail } from "@/lib/request-confirmation-email";
+import { buildSelfRequestInput, canWithdrawOwnRequest, validateOffStrategyOrder } from "@/lib/schedule-requests";
 import { NextRequest, NextResponse } from "next/server";
 import type { ScheduleRequest } from "@/generated/prisma/client";
 import { gated } from "@/lib/write-gate";
-
-// Best-effort confirmation email to the requester's linked login. Never throws —
-// emailing must not break request submission. No-op unless SMTP is configured.
-async function sendConfirmationEmail(created: ScheduleRequest, userId: string): Promise<void> {
-  const row = await prisma.emailSettings.findUnique({ where: { id: "default" } });
-  const config: EmailConfig = {
-    enabled: row?.enabled ?? false,
-    host: row?.host ?? null,
-    port: row?.port ?? 587,
-    secure: row?.secure ?? false,
-    username: row?.username ?? null,
-    password: row?.password ?? null,
-    fromAddress: row?.fromAddress ?? null,
-  };
-  if (!isEmailConfigured(config)) return;
-
-  const ids = [...created.shiftTypeIds, created.leaveShiftTypeId].filter((x): x is string => !!x);
-  const [user, staff, prefs, shifts] = await Promise.all([
-    prisma.user.findUnique({ where: { id: userId }, select: { email: true, name: true } }),
-    prisma.staff.findUnique({ where: { id: created.staffId }, select: { name: true } }),
-    prisma.schedulingPreferences.findFirst({ select: { dateFormat: true, timeZone: true } }),
-    ids.length ? prisma.shiftType.findMany({ where: { id: { in: ids } }, select: { id: true, code: true } }) : Promise.resolve([]),
-  ]);
-  if (!user?.email) return;
-
-  const codeMap = new Map(shifts.map((s) => [s.id, s.code]));
-  const df = (prefs?.dateFormat ?? "MMMM D, YYYY") as DateFormatKey;
-  const onDay = (d: Date) => formatDate(new Date(d.toISOString().slice(0, 10) + "T12:00:00"), df);
-  const startStr = onDay(created.startDate);
-  const endStr = onDay(created.endDate);
-  const ra = created.receivedAt;
-  // Card #320: date and time in the Settings zone, with its label (the server's own clock is UTC).
-  const submitted = formatDateTimeZoned(ra, resolveZone(prefs?.timeZone), df);
-
-  const { subject, text } = buildConfirmationEmail({
-    staffName: staff?.name ?? user.name ?? "there",
-    requestDescription: describeRequest(
-      { kind: created.kind as never, shiftTypeIds: created.shiftTypeIds, leaveShiftTypeId: created.leaveShiftTypeId, strength: created.strength as never },
-      (id) => codeMap.get(id) ?? id
-    ),
-    dateRange: startStr === endStr ? startStr : `${startStr} – ${endStr}`,
-    flexible: created.strength === "soft",
-    submitted,
-    reference: created.id,
-  });
-  await sendSmtpMail(config, { to: user.email, subject, text });
-}
 
 // Staff self-service requests. Every handler forces the row to the caller's
 // linked staff — a staff can only see and act on their OWN requests.

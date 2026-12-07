@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { startTestPg, type TestPg } from "./pg-harness";
 import type { Db } from "@/lib/backup/engine";
-import { readySchemasForDeploy, otherSchemas, reconcileSecurityForDeploy, DeployRefusedError } from "@/lib/deploy/schedules-deploy";
+import { readySchemasForDeploy, otherSchemas, DeployRefusedError } from "@/lib/deploy/schedules-deploy";
 
 // Card #612 S3a (B11): the deploy's directory steps, on a REAL Postgres (a private embedded
 // server; never the live database), and their place in deploy.sh.
@@ -52,29 +52,6 @@ describe("card #612 S3a: deploy checks the schedules", () => {
   });
 });
 
-describe("card #612 S3a: deploy reconciles the server security settings", () => {
-  const set = async (server: [boolean, number], copy: [boolean, number]) => q(`SET session_replication_role = replica;
-    DELETE FROM public.scheduling_preferences;
-    INSERT INTO public.scheduling_preferences (id, "requireTotp", "deviceTrustDays") VALUES ('default', ${copy[0]}, ${copy[1]});
-    UPDATE yosched_dir.server_settings SET "requireTotp" = ${server[0]}, "deviceTrustDays" = ${server[1]};
-    SET session_replication_role = origin;`);
-  const both = async () => ({
-    dir: (await q(`SELECT "requireTotp", "deviceTrustDays" FROM yosched_dir.server_settings`)).rows[0],
-    copy: (await q(`SELECT "requireTotp", "deviceTrustDays" FROM public.scheduling_preferences`)).rows[0],
-  });
-  it("the old build changed the first schedule's copy after the directory copied it: the stricter wins, both agree", async () => {
-    await set([false, 30], [true, 10]);
-    await reconcileSecurityForDeploy(db());
-    expect(await both()).toEqual({ dir: { requireTotp: true, deviceTrustDays: 10 }, copy: { requireTotp: true, deviceTrustDays: 10 } });
-  });
-  it("a weaker copy never weakens the server; the copy is put back; running it again changes nothing", async () => {
-    await set([true, 7], [false, 90]);
-    await reconcileSecurityForDeploy(db());
-    await reconcileSecurityForDeploy(db());
-    expect(await both()).toEqual({ dir: { requireTotp: true, deviceTrustDays: 7 }, copy: { requireTotp: true, deviceTrustDays: 7 } });
-  });
-});
-
 describe("card #612 S3a: deploy.sh order", () => {
   const sh = readFileSync(path.join(ROOT, "deploy.sh"), "utf8");
   const at = (s: string) => { const i = sh.indexOf(s); expect(i, s).toBeGreaterThan(-1); return i; };
@@ -85,15 +62,15 @@ describe("card #612 S3a: deploy.sh order", () => {
     const migrate = sh.indexOf("npx prisma migrate deploy\n");
     const others = at("pnpm run deploy:schedules migrate-others");
     const check2 = sh.indexOf("pnpm run deploy:schedules check", check1 + 1);
-    const reconcile = at("pnpm run deploy:schedules reconcile-security");
     const restart = at("sudo -n systemctl restart yosched-app");
     expect(dirMigrate).toBeLessThan(check1);
     expect(check1).toBeLessThan(build);
     expect(build).toBeLessThan(migrate);
     expect(migrate).toBeLessThan(others);
     expect(others).toBeLessThan(check2);
-    expect(check2).toBeLessThan(reconcile);
-    expect(reconcile).toBeLessThan(restart);
+    expect(check2).toBeLessThan(restart);
+    // Card #753 slice B: the security settings are no longer reconciled from the first schedule's old copy.
+    expect(sh).not.toMatch(/reconcile-security/);
     expect(sh).toMatch(/^set -euo pipefail$/m); // a refusal stops the deploy
   });
   it("the package script exists", () => {
@@ -151,7 +128,7 @@ describe("card #719 2b: erase and the deploy", () => {
     const { setScheduleLoaderForTests } = await import("@/lib/directory/schedules");
     setScheduleLoaderForTests(null);
     await q(`INSERT INTO public.groups (id, name, permissions, "updatedAt") VALUES ('gA', 'Admin', ARRAY['users:edit'], now()) ON CONFLICT DO NOTHING`);
-    await q(`INSERT INTO yosched_dir.logins (id, email, name, "isServerAdmin", "updatedAt") VALUES ('ladmin', 'user-1@example.com', 'Admin', true, now()) ON CONFLICT DO NOTHING`);
+    await q(`INSERT INTO yosched_dir.logins (id, email, name, "passwordHash", "isServerAdmin", "updatedAt") VALUES ('ladmin', 'user-1@example.com', 'Admin', 'hash', true, now()) ON CONFLICT DO NOTHING`);
     await q(`INSERT INTO public.users (id, name, "groupId", "loginId", "isActive", "updatedAt") VALUES ('uA', 'Admin', 'gA', 'ladmin', true, now()) ON CONFLICT DO NOTHING`);
     await q(`INSERT INTO yosched_dir.schedules (id, "companyId", slug, name, "schemaName", status, "deletedAt", "updatedAt") VALUES ($1, 'cmain0000000000000000000', 'b', 'B', 's_b', 'ready', now(), now())`, [SB]);
     await q(`ALTER SCHEMA s_b RENAME TO "s_${SB}"`);

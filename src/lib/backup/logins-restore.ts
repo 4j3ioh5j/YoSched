@@ -10,8 +10,6 @@ import { isServerAdminGuardViolation } from "../directory/logins";
 
 const CRED = ["email", "passwordHash", "totpSecret", "totpEnabled", "failedAttempts", "lockedUntil", "mustChangePassword", "sessionVersion"] as const;
 const cols = (prefix = "") => CRED.map((c) => `${prefix}"${c}"`).join(", ");
-export const MIRROR_ON = `SELECT set_config('yosched.mirror', '1', true)`;
-export const MIRROR_OFF = `SELECT set_config('yosched.mirror', '', true)`;
 
 /** The logins this schedule's users rows name right now (read before the restore replaces them). */
 export async function linkedLogins(db: Db): Promise<string[]> {
@@ -19,19 +17,15 @@ export async function linkedLogins(db: Db): Promise<string[]> {
   return rows.map((r) => r.id);
 }
 
-/** The users table's credential columns, rebuilt from the directory. `mirrored`: the first
- *  schedule's table, which mirrors its rows' logins for one release; any other holds none. Run with
- *  the mirror flag set. Every email is cleared first: the column is unique and checked row by
- *  row, so two rows that swapped logins would collide half way (Codex, card #612 S2c). */
-export async function rebuildCredentialMirror(db: Db, table: string, mirrored: boolean): Promise<void> {
-  if (mirrored) {
-    await db.exec(`UPDATE ${table} SET "email" = NULL WHERE "email" IS NOT NULL`);
-    await db.exec(`UPDATE ${table} u SET (${cols()}) = (SELECT ${cols("l.")} FROM yosched_dir."logins" l WHERE l."id" = u."loginId") WHERE u."loginId" IS NOT NULL`);
-  }
+/** Card #753 slice B: a users table holds no sign-in details (they live only in the directory's logins;
+ *  the first schedule's copy ended with the schedule migration 20261227000000_retire_mirrors_753). A
+ *  restored file's copy of them is cleared. sessionVersion is left as it is. */
+export async function blankCredentials(db: Db, table: string): Promise<void> {
   await db.exec(
     `UPDATE ${table} SET "email" = NULL, "passwordHash" = NULL, "totpSecret" = NULL, "totpEnabled" = false, "failedAttempts" = 0,
             "lockedUntil" = NULL, "mustChangePassword" = false
-      WHERE ${mirrored ? `"loginId" IS NULL AND` : ""} ("email" IS NOT NULL OR "passwordHash" IS NOT NULL OR "totpSecret" IS NOT NULL)`);
+      WHERE "email" IS NOT NULL OR "passwordHash" IS NOT NULL OR "totpSecret" IS NOT NULL OR "totpEnabled"
+         OR "failedAttempts" <> 0 OR "lockedUntil" IS NOT NULL OR "mustChangePassword"`);
 }
 
 /** After the restored rows are written, before the triggers come back:
@@ -40,13 +34,11 @@ export async function rebuildCredentialMirror(db: Db, table: string, mirrored: b
  *  3. a link to a login that no longer exists is dropped (the row becomes a shell);
  *  4. every login named before or after the restore ends its sessions (session version + 1),
  *     so a restored grant never revives an old session's view of this schedule;
- *  5. the rows' credential columns are rebuilt from the directory (the first schedule's mirror
- *     for one release; any other schedule's rows hold none);
- *  6. a server administrator who can sign in must remain (the users table's own deferred check
- *     is paused with its other triggers, so it is asked here). A first-run restore must END with
- *     one: a schedule backup holds no sign-in details, so the logins backup comes first. */
+ *  5. the rows' credential columns are cleared (card #753 slice B: no schedule holds them);
+ *  6. a server administrator who can sign in must remain. A first-run restore must END with one:
+ *     a schedule backup holds no sign-in details, so the logins backup comes first. Card #753 slice B:
+ *     usable = a server administrator login with an email and a password; no schedule access needed. */
 export async function reconcileLogins(db: Db, before: string[], opts: { initial?: boolean } = {}): Promise<void> {
-  await db.query(MIRROR_ON);
   const [{ n }] = await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM yosched_dir."logins"`);
   if (n === 0) {
     await db.exec(
@@ -68,9 +60,7 @@ export async function reconcileLogins(db: Db, before: string[], opts: { initial?
   const all = [...new Set([...before, ...after])];
   if (all.length) await db.exec(`UPDATE yosched_dir."logins" SET "sessionVersion" = "sessionVersion" + 1, "updatedAt" = now() WHERE "id" = ANY($1::text[])`, all);
 
-  const [{ s }] = await db.query<{ s: string }>(`SELECT current_schema() AS s`);
-  await rebuildCredentialMirror(db, `"users"`, s === "public");
-  await db.query(MIRROR_OFF);
+  await blankCredentials(db, `"users"`);
 
   // Strict, as on every other path; skipped only on a server that has no server administrator at
   // all (nothing this restore could take away; a first-run restore is checked just below).
@@ -82,8 +72,7 @@ export async function reconcileLogins(db: Db, before: string[], opts: { initial?
   }
   if (opts.initial) {
     const [{ ok }] = await db.query<{ ok: boolean }>(
-      `SELECT EXISTS (SELECT 1 FROM "users" u JOIN yosched_dir."logins" l ON l."id" = u."loginId" JOIN "groups" g ON g."id" = u."groupId"
-        WHERE u."isActive" AND l."isServerAdmin" AND g."permissions" @> ARRAY['users:edit']) AS ok`);
+      `SELECT EXISTS (SELECT 1 FROM yosched_dir."logins" WHERE "isServerAdmin" AND "email" IS NOT NULL AND "passwordHash" IS NOT NULL) AS ok`);
     if (!ok) throw new BackupFileError("Nobody could sign in after restoring this backup: it holds no sign-in details. Restore the logins backup first, then this one.");
   }
 }

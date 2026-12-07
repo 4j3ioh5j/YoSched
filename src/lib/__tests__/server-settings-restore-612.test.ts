@@ -6,8 +6,8 @@ import type { Db } from "@/lib/backup/engine";
 import { reconcileServerSettingsAfterScheduleRestore, SERVER_SETTINGS_MIGRATION } from "@/lib/backup/server-settings-restore";
 
 // Card #612 S3a (C3, R3): after a schedule restore, a file made before the settings moved can only
-// make the server STRICTER; a newer file leaves them alone; the first schedule's copy always ends
-// equal to the directory. On a REAL Postgres (a private embedded server; never the live database).
+// make the server STRICTER; a newer file leaves them alone. Card #753 slice B: the first schedule's
+// old columns are no longer rewritten (nothing reads them). On a REAL Postgres (a private embedded server; never the live database).
 
 let pg: TestPg;
 const db = (): Db => ({
@@ -33,36 +33,28 @@ const legacy = ["20261101000000_something"];
 const current = [...legacy, SERVER_SETTINGS_MIGRATION];
 
 describe("card #612 S3a: server settings after a schedule restore", () => {
-  it("a legacy file that is stricter makes the server stricter, and the copy follows", async () => {
+  it("a legacy file that is stricter makes the server stricter; the file's columns stay as restored", async () => {
     const p = await restored({ r: false, d: 30 }, { r: true, d: 7 });
     await reconcileServerSettingsAfterScheduleRestore(db(), { ...p, migrations: legacy });
     expect(await settings()).toEqual({ requireTotp: true, deviceTrustDays: 7 });
     expect(await copy()).toEqual({ requireTotp: true, deviceTrustDays: 7 });
   });
-  it("a legacy file that is weaker changes nothing on the server, and the copy is put back", async () => {
+  it("a legacy file that is weaker changes nothing on the server; card #753: the copy is no longer rewritten", async () => {
     const p = await restored({ r: true, d: 7 }, { r: false, d: 90 });
     await reconcileServerSettingsAfterScheduleRestore(db(), { ...p, migrations: legacy });
     expect(await settings()).toEqual({ requireTotp: true, deviceTrustDays: 7 });
-    expect(await copy()).toEqual({ requireTotp: true, deviceTrustDays: 7 });
+    expect(await copy()).toEqual({ requireTotp: false, deviceTrustDays: 90 });
   });
   it("mixed: each setting takes its stricter value", async () => {
     const p = await restored({ r: true, d: 30 }, { r: false, d: 3 });
     await reconcileServerSettingsAfterScheduleRestore(db(), { ...p, migrations: legacy });
     expect(await settings()).toEqual({ requireTotp: true, deviceTrustDays: 3 });
   });
-  it("a newer file never changes the server's settings, even a stricter one; the copy follows the server", async () => {
+  it("a newer file never changes the server's settings, even a stricter one; card #753: the copy is left as restored", async () => {
     const p = await restored({ r: false, d: 30 }, { r: true, d: 2 });
     await reconcileServerSettingsAfterScheduleRestore(db(), { ...p, migrations: current });
     expect(await settings()).toEqual({ requireTotp: false, deviceTrustDays: 30 });
-    expect(await copy()).toEqual({ requireTotp: false, deviceTrustDays: 30 });
-  });
-  it("the copy's rewrite doesn't echo back into the directory (mirror flag), and the flag is cleared after", async () => {
-    const p = await restored({ r: false, d: 30 }, { r: true, d: 2 });
-    await pg.admin.query(`BEGIN`);
-    await reconcileServerSettingsAfterScheduleRestore(db(), { ...p, migrations: current });
-    expect((await pg.admin.query(`SELECT coalesce(current_setting('yosched.mirror', true), '') AS f`)).rows[0].f).toBe("");
-    await pg.admin.query(`COMMIT`);
-    expect(await settings()).toEqual({ requireTotp: false, deviceTrustDays: 30 });
+    expect(await copy()).toEqual({ requireTotp: true, deviceTrustDays: 2 });
   });
   it("the schedule restore runs it inside its transaction, after the rows are back", () => {
     const src = readFileSync(path.resolve(__dirname, "../backup/service.ts"), "utf8");

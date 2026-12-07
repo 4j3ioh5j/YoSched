@@ -43,14 +43,14 @@ beforeAll(async () => {
       ('ufirst', 'First', 'gadmin', true, 'ladmin', now()), ('uboth', 'Both', 'gstaff', true, 'lboth', now())`);
   });
   await q(`SET search_path = public`);
-  await q(`INSERT INTO yosched_dir.logins (id, email, name, "isServerAdmin", "updatedAt") VALUES
-    ('ladmin', 'user-1@example.com', 'Server Admin', true, now()),
-    ('lsa2', 'user-2@example.com', 'Second Admin', true, now()),
-    ('lco', 'user-3@example.com', 'Company Admin', false, now()),
-    ('lplain', 'user-4@example.com', 'Plain', false, now()),
-    ('lonly', 'user-5@example.com', 'Only Alpha', false, now()),
-    ('lboth', 'user-6@example.com', 'Both', false, now()),
-    ('lab', 'user-7@example.com', 'Alpha Bravo', false, now())`);
+  await q(`INSERT INTO yosched_dir.logins (id, email, name, "isServerAdmin", "updatedAt", "passwordHash") VALUES
+    ('ladmin', 'user-1@example.com', 'Server Admin', true, now(), 'hash'),
+    ('lsa2', 'user-2@example.com', 'Second Admin', true, now(), 'hash'),
+    ('lco', 'user-3@example.com', 'Company Admin', false, now(), NULL),
+    ('lplain', 'user-4@example.com', 'Plain', false, now(), NULL),
+    ('lonly', 'user-5@example.com', 'Only Alpha', false, now(), NULL),
+    ('lboth', 'user-6@example.com', 'Both', false, now(), NULL),
+    ('lab', 'user-7@example.com', 'Alpha Bravo', false, now(), NULL)`);
   const { setScheduleLoaderForTests } = await import("@/lib/directory/schedules");
   setScheduleLoaderForTests(null); // the real directory
   const { createCompany, addCompanyAdmin } = await import("@/lib/directory/company-admin");
@@ -306,24 +306,17 @@ describe("card #719: deleting and restoring a company", () => {
 });
 
 describe("card #719: a server administrator who can sign in always remains", () => {
-  it("deleting the schedule (or company) that holds the last usable one's access is refused; nothing changes", async () => {
-    const { deleteSchedule, deleteCompany } = await import("@/lib/directory/delete");
-    const { ServerAdminGuardError } = await import("@/lib/directory/logins");
-    // ladmin gives up the role: lsa2 (whose only access is Charlie's Admin group) is the last usable one.
+  it("card #753: deleting the schedule that holds the last server administrator's only access is allowed; they stay usable", async () => {
+    const { deleteSchedule } = await import("@/lib/directory/delete");
+    // ladmin gives up the role: lsa2 (whose only access is Charlie's Admin group) is the last one.
     await q(`UPDATE yosched_dir.logins SET "isServerAdmin" = false WHERE id = 'ladmin'`);
     try {
-      await expect(deleteSchedule(await actor("lsa2"), { scheduleId: C, confirmName: "Charlie" })).rejects.toBeInstanceOf(ServerAdminGuardError);
-      expect(await row(C)).toEqual({ deletedAt: null, deletedWithCompany: false });
-      await expect(deleteCompany(await actor("lsa2"), { companyId: SOUTH, confirmName: "South" })).rejects.toBeInstanceOf(ServerAdminGuardError);
-      expect(await coRow(SOUTH)).toEqual({ deletedAt: null });
-      expect(await row(C)).toEqual({ deletedAt: null, deletedWithCompany: false });
+      await deleteSchedule(await actor("lsa2"), { scheduleId: C, confirmName: "Charlie" });
+      expect((await row(C)).deletedAt).toBeInstanceOf(Date);
+      // A server administrator needs no schedule: lsa2 is still the usable one, and can't be demoted.
+      await expect(q(`UPDATE yosched_dir.logins SET "isServerAdmin" = false WHERE id = 'lsa2'`)).rejects.toMatchObject({ code: "P0612" });
     } finally {
       await q(`UPDATE yosched_dir.logins SET "isServerAdmin" = true WHERE id = 'ladmin'`);
     }
-    // With ladmin usable again (in the first schedule), Charlie may go.
-    await deleteSchedule(await actor("lsa2"), { scheduleId: C, confirmName: "Charlie" });
-    expect((await row(C)).deletedAt).toBeInstanceOf(Date);
-    // And now the database itself refuses taking ladmin's role away: lsa2's access is in a deleted schedule.
-    await expect(q(`UPDATE yosched_dir.logins SET "isServerAdmin" = false WHERE id = 'ladmin'`)).rejects.toMatchObject({ code: "P0612" });
   }, 60_000);
 });

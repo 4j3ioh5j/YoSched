@@ -62,17 +62,17 @@ beforeAll(async () => {
       ('ufirst', 'First', 'gadmin', true, 'ladmin', now()), ('uboth', 'Both', 'gstaff', true, 'lboth', now())`);
   });
   await q(`SET search_path = public`);
-  await q(`INSERT INTO yosched_dir.logins (id, email, name, "isServerAdmin", "updatedAt") VALUES
-    ('ladmin', 'user-1@example.com', 'Server Admin', true, now()),
-    ('lco', 'user-3@example.com', 'Company Admin', false, now()),
-    ('lplain', 'user-4@example.com', 'Plain', false, now()),
-    ('lonly', 'user-5@example.com', 'Only Alpha', false, now()),
-    ('lboth', 'user-6@example.com', 'Both', false, now()),
-    ('lonlyd', 'user-7@example.com', 'Only Delta', false, now()),
-    ('lrole', 'user-8@example.com', 'Role Holder', false, now()),
-    ('lgone', 'user-9@example.com', 'Only Gone', false, now()),
-    ('lgadm', 'user-10@example.com', 'Gone Admin', false, now()),
-    ('lx', 'user-11@example.com', 'Reach', false, now())`);
+  await q(`INSERT INTO yosched_dir.logins (id, email, name, "isServerAdmin", "updatedAt", "passwordHash") VALUES
+    ('ladmin', 'user-1@example.com', 'Server Admin', true, now(), 'hash'),
+    ('lco', 'user-3@example.com', 'Company Admin', false, now(), NULL),
+    ('lplain', 'user-4@example.com', 'Plain', false, now(), NULL),
+    ('lonly', 'user-5@example.com', 'Only Alpha', false, now(), NULL),
+    ('lboth', 'user-6@example.com', 'Both', false, now(), NULL),
+    ('lonlyd', 'user-7@example.com', 'Only Delta', false, now(), NULL),
+    ('lrole', 'user-8@example.com', 'Role Holder', false, now(), NULL),
+    ('lgone', 'user-9@example.com', 'Only Gone', false, now(), NULL),
+    ('lgadm', 'user-10@example.com', 'Gone Admin', false, now(), NULL),
+    ('lx', 'user-11@example.com', 'Reach', false, now(), NULL)`);
   const { setScheduleLoaderForTests } = await import("@/lib/directory/schedules");
   setScheduleLoaderForTests(null);
   const { createCompany, addCompanyAdmin } = await import("@/lib/directory/company-admin");

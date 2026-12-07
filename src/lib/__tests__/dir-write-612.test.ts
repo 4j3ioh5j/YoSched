@@ -58,7 +58,7 @@ describe("card #612 S3a: dirWrite", () => {
     for (const f of fns) {
       for (const t of tables) if (new RegExp(`(^|[^a-z_])"?${t}"?([^a-z_]|$)`).test(f.src.replace(/yosched_dir\."?\w+"?/g, ""))) touched.add(t);
     }
-    expect(touched.size).toBeGreaterThan(0);
+    // Card #753 slice B: the mirrors and the schedule-side admin checks are gone, so none is left today.
     expect([...touched].filter((t) => !(m.dw.DIR_TOUCHED_TABLES as readonly string[]).includes(t))).toEqual([]);
   });
 
@@ -89,11 +89,11 @@ describe("card #612 S3a: dirWrite", () => {
     expect(await email("la")).toBe("user-1@example.com");
   });
 
-  it("a current session writes, and the mirror carries it to the first schedule", async () => {
+  it("a current session writes; card #753: the first schedule's users row gets no copy", async () => {
     await reset();
     await m.L.adminSetEmail(await actor("la"), "lc", "user-9@example.com");
     expect(await email("lc")).toBe("user-9@example.com");
-    expect((await q(`SELECT email FROM public.users WHERE id = 'uc'`)).rows[0].email).toBe("user-9@example.com");
+    expect((await q(`SELECT email FROM public.users WHERE id = 'uc'`)).rows[0].email).toBeNull();
   });
 
   it("two administrators acting on each other at once: no deadlock", async () => {
@@ -113,7 +113,8 @@ describe("card #612 S3a: dirWrite", () => {
     await expect(m.L.saveServerSecurity(await actor("la"), { requireTotp: true, deviceTrustDays: 9 })).rejects.toBeInstanceOf(m.L.OwnTotpRequiredError);
     await m.L.saveServerSecurity(await actor("la"), { requireTotp: false, deviceTrustDays: 9 });
     expect((await q(`SELECT "deviceTrustDays" AS d FROM yosched_dir.server_settings`)).rows[0].d).toBe(9);
-    expect((await q(`SELECT "deviceTrustDays" AS d FROM public.scheduling_preferences`)).rows.map((r) => r.d)).toEqual([9]);
+    // Card #753 slice B: the first schedule's old copy is no longer written.
+    expect((await q(`SELECT "deviceTrustDays" AS d FROM public.scheduling_preferences`)).rows.map((r) => r.d)).toEqual([30]);
   });
 
   it("the pending two-factor count is server-wide: active logins without it, inactive rows and enrolled logins excluded", async () => {

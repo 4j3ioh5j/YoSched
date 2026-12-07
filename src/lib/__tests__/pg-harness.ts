@@ -4,7 +4,7 @@
 // written to be re-runnable (their triggers and data copies are what the tests exercise).
 
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -13,7 +13,7 @@ import type { Client } from "pg";
 
 const ROOT = path.resolve(__dirname, "../../..");
 /** Schedule migrations replayed on top of the schema.prisma build (each one re-runnable). */
-const RERUN_MIGRATIONS = ["20261225000000_logins_612", "20261226000000_server_settings_612"];
+const RERUN_MIGRATIONS = ["20261225000000_logins_612", "20261226000000_server_settings_612", "20261227000000_retire_mirrors_753"];
 
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -34,8 +34,12 @@ export type TestPg = {
   stop(): Promise<void>;
 };
 
+/** Card #753: build an older database: only the directory migrations named before `dirBefore`, and only the
+ *  schedule migrations named before `scheduleBefore` (a test then applies the rest itself, in deploy order). */
+export type HarnessBounds = { dirBefore?: string; scheduleBefore?: string };
+
 /** `schemas`: schedule schemas to build; `migrated`: those that get the build's migration row. */
-export async function startTestPg(schemas: string[], migrated: string[] = schemas, beforeSchedules?: (admin: Client, schema: string) => Promise<void>): Promise<TestPg> {
+export async function startTestPg(schemas: string[], migrated: string[] = schemas, beforeSchedules?: (admin: Client, schema: string) => Promise<void>, bounds: HarnessBounds = {}): Promise<TestPg> {
   const dataDir = mkdtempSync(path.join(tmpdir(), "yosched-pg-"));
   const port = await freePort();
   const pg = new EmbeddedPostgres({ databaseDir: dataDir, port, user: "t612", password: "t612", persistent: false, onLog: () => {}, onError: () => {} });
@@ -55,7 +59,7 @@ export async function startTestPg(schemas: string[], migrated: string[] = schema
   await admin.connect();
   await admin.query(`CREATE SCHEMA yosched_dir; SET search_path = yosched_dir;`);
   const dirMigrations = path.join(ROOT, "prisma/dir/migrations");
-  for (const d of readdirSync(dirMigrations).filter((n) => /^\d{14}_/.test(n)).sort()) {
+  for (const d of readdirSync(dirMigrations).filter((n) => /^\d{14}_/.test(n) && (!bounds.dirBefore || n < bounds.dirBefore)).sort()) {
     await admin.query(readFileSync(path.join(dirMigrations, d, "migration.sql"), "utf8"));
   }
   for (const s of schemas) {
@@ -63,7 +67,7 @@ export async function startTestPg(schemas: string[], migrated: string[] = schema
     await admin.query(tablesSql);
     await admin.query(`CREATE TABLE "_prisma_migrations" ("id" text PRIMARY KEY, "checksum" text NOT NULL, "finished_at" timestamptz, "migration_name" text NOT NULL, "logs" text, "rolled_back_at" timestamptz, "started_at" timestamptz NOT NULL DEFAULT now(), "applied_steps_count" int NOT NULL DEFAULT 0)`);
     if (beforeSchedules) await beforeSchedules(admin, s);
-    for (const mig of RERUN_MIGRATIONS) await admin.query(readFileSync(path.join(ROOT, "prisma/migrations", mig, "migration.sql"), "utf8"));
+    for (const mig of RERUN_MIGRATIONS.filter((m) => (!bounds.scheduleBefore || m < bounds.scheduleBefore) && existsSync(path.join(ROOT, "prisma/migrations", m)))) await admin.query(readFileSync(path.join(ROOT, "prisma/migrations", mig, "migration.sql"), "utf8"));
     if (migrated.includes(s)) await admin.query(`INSERT INTO "_prisma_migrations" ("id","checksum","finished_at","migration_name") VALUES ('m1','x',now(),$1)`, [REQUIRED_MIGRATION]);
   }
   await admin.query(`SET search_path = public`);

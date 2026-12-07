@@ -1,5 +1,4 @@
 import type { Db } from "../backup/engine";
-import { reconcileServerSettingsAfterScheduleRestore } from "../backup/server-settings-restore";
 import type { Client } from "pg";
 import { SCHEMA_NAME_RE } from "../directory/db-url";
 import { grantManualView, lockProvisioning, unlockProvisioning } from "../directory/provision-lock";
@@ -26,17 +25,6 @@ export async function readySchemasForDeploy(db: Db): Promise<string[]> {
 /** The schemas the plain `prisma migrate deploy` (schema public) doesn't cover. */
 export function otherSchemas(schemas: string[]): string[] {
   return schemas.filter((s) => s !== "public");
-}
-
-/** After the schedule migrations, before the restart: the old build may have changed the first
- *  schedule's two security columns after the directory copied them. Take the stricter of the
- *  two (a legacy reading, as for an old backup), then the first schedule's copy follows the
- *  directory. From here on the mirror trigger carries every write. Idempotent. */
-export async function reconcileSecurityForDeploy(db: Db): Promise<void> {
-  const [{ p }] = await db.query<{ p: string | null }>(`SELECT to_regclass('public."scheduling_preferences"')::text AS p`);
-  if (!p) return;
-  const rows = await db.query<Record<string, unknown>>(`SELECT "requireTotp", "deviceTrustDays" FROM public."scheduling_preferences" WHERE "id" = 'default'`);
-  await reconcileServerSettingsAfterScheduleRestore(db, { migrations: [], tables: { scheduling_preferences: rows } });
 }
 
 /** Card #612 S3b: the deploy's pass over every ready schedule but the first. It takes the provisioning

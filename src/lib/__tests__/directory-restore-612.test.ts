@@ -158,7 +158,7 @@ describe("replacing the logins directory (a signed-in server administrator)", ()
     expect(await link("public", "ur1")).toBe("lb");
     expect(await link("s_sb0000000000000000000000", "sb1")).toBeNull();
     expect(await login("ur1")).toBeUndefined();
-    expect((await q(`SELECT email FROM public.users WHERE id = 'ur1'`)).rows[0].email).toBe("user-3@example.com");
+    expect((await q(`SELECT email FROM public.users WHERE id = 'ur1'`)).rows[0].email).toBeNull(); // card #753: no copy
     expect(r.safetyFile).toBe("pre-restore-test.yosched-backup");
     await replace(safety);
     const after = await state();
@@ -186,7 +186,7 @@ describe("replacing the logins directory (a signed-in server administrator)", ()
     expect((await q(`SELECT email, "passwordHash" FROM public.users WHERE id = 'ur1'`)).rows[0]).toEqual({ email: null, passwordHash: null });
     await replace(safety);
     expect([await link("public", "ur1"), await link("s_sb0000000000000000000000", "sb1")]).toEqual(["ur1", "ur1"]);
-    expect((await q(`SELECT email FROM public.users WHERE id = 'ur1'`)).rows[0].email).toBe("user-1@example.com");
+    expect((await q(`SELECT email FROM public.users WHERE id = 'ur1'`)).rows[0].email).toBeNull(); // card #753: no copy
   });
 
   it("4. two rows swap their logins (public emails are unique), and the safety copy swaps them back", async () => {
@@ -196,7 +196,7 @@ describe("replacing the logins directory (a signed-in server administrator)", ()
     const { safety } = await replace(f);
     expect([await link("public", "ur1"), await link("public", "ur2")]).toEqual(["ur2", "ur1"]);
     const emails = (await q(`SELECT id, email FROM public.users WHERE id IN ('ur1','ur2') ORDER BY id`)).rows;
-    expect(emails).toEqual([{ id: "ur1", email: "user-2@example.com" }, { id: "ur2", email: "user-1@example.com" }]);
+    expect(emails).toEqual([{ id: "ur1", email: null }, { id: "ur2", email: null }]); // card #753: no copy
     await replace(safety);
     const after = await state();
     expect([after.links, after.logins, after.mirror]).toEqual([before.links, before.logins, before.mirror]);
@@ -251,7 +251,6 @@ describe("replacing the logins directory (a signed-in server administrator)", ()
     const { safety } = await replace(f);
     expect((await login("lb")).totpSecret).toBe("enc:KEYB");
     expect((await login("ur1")).sessionVersion).toBe(svBefore + 8);
-    expect((await q(`SELECT "sessionVersion" FROM public.users WHERE id = 'ur1'`)).rows[0].sessionVersion).toBe(svBefore + 8);
     const s1 = await state();
     expect(s1.epoch).not.toBe(before.epoch);
     expect(s1.epoch).toBeTruthy();
@@ -275,12 +274,25 @@ describe("replacing the logins directory (a signed-in server administrator)", ()
 
   it("10. a file whose only server administrator could not sign in is refused (409), nothing changed", async () => {
     const before = await state();
+    // Card #753 slice B: usable = a server administrator with an email and a password (no schedule needed).
     const f = await file();
-    // uadmin is the server administrator; the file links nobody to uadmin, so no usable one remains.
-    setLinks(f, MAIN, [["ur1", "ur1"], ["ur2", "ur2"]]);
+    f.tables.logins = f.tables.logins.map((l) => (l.id === "uadmin" ? { ...l, passwordHash: null } : l));
     await expect(replace(f)).rejects.toBeInstanceOf(BackupConflictError);
     await expect(replace(f)).rejects.toThrow(/no server administrator/);
     expect(await state()).toEqual(before);
+  });
+
+  it("10b. card #753: a server administrator with no schedule access restores the logins backup", async () => {
+    const f = await file();
+    // The file links nobody to uadmin (the caller): no schedule access at all, still a usable server administrator.
+    setLinks(f, MAIN, [["ur1", "ur1"], ["ur2", "ur2"]]);
+    await replace(f);
+    expect((await q(`SELECT count(*)::int AS n FROM public.users WHERE "loginId" = 'uadmin'`)).rows[0].n).toBe(0);
+    expect((await q(`SELECT "isServerAdmin" FROM yosched_dir.logins WHERE id = 'uadmin'`)).rows[0].isServerAdmin).toBe(true);
+    // Put the link back for the tests below (a file that links uadmin again).
+    const back = await file();
+    setLinks(back, MAIN, [["ur1", "ur1"], ["ur2", "ur2"], ["uadmin", "uadmin"]]);
+    await replace(back);
   });
 
   it("11. the caller would lose sign-in management: refused (409), nothing changed", async () => {
@@ -357,18 +369,19 @@ describe("card #612 S3a: the logins backup carries the server's security setting
     expect(bad((x) => { x.format = 4; delete x.server; })).toThrow(BackupFileError); // card #683: format 4 with names and addresses
   });
 
-  it("replacing from a format-3 file sets the settings and the first schedule's copy; the safety copy puts them back", async () => {
+  it("replacing from a format-3 file sets the settings (card #753: the first schedule's old copy is left alone); the safety copy puts them back", async () => {
     await setServer(false, 30);
+    const copyBefore = await copy();
     const p = await file();
     p.serverSettings = { requireTotp: true, deviceTrustDays: 4 };
     const { safety } = await replace(p);
     expect(await settings()).toEqual({ requireTotp: true, deviceTrustDays: 4 });
-    expect(await copy()).toEqual({ requireTotp: true, deviceTrustDays: 4 });
+    expect(await copy()).toEqual(copyBefore);
     expect(safety.format).toBe(8); // card #753: 8 adds the server part
     expect(safety.serverSettings).toEqual({ requireTotp: false, deviceTrustDays: 30 });
     await replace(safety);
     expect(await settings()).toEqual({ requireTotp: false, deviceTrustDays: 30 });
-    expect(await copy()).toEqual({ requireTotp: false, deviceTrustDays: 30 });
+    expect(await copy()).toEqual(copyBefore);
   });
 
   it("first run: a format-3 file restored on an empty directory sets the settings too (format 2 leaves them)", async () => {
@@ -385,7 +398,6 @@ describe("card #612 S3a: the logins backup carries the server's security setting
         await q(`SET LOCAL session_replication_role = origin`);
         await restoreDirectoryFirstRun(asDb(), p, codec);
         expect(await settings()).toEqual(want);
-        expect(await copy()).toEqual(want);
       } finally {
         await q("ROLLBACK");
       }

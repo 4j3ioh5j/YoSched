@@ -79,12 +79,10 @@ npx prisma migrate deploy
 # Card #612 S3a: every other ready schedule's schema (none in this release; the check refuses more).
 pnpm run deploy:schedules migrate-others
 
-# Card #612 S3a: the server security settings. The directory copied them from the first schedule
-# before the build; the old build may have changed them since. Take the stricter of the two, and
-# the first schedule's copy follows the directory. From now on its trigger carries every write.
-echo "--- reconcile server security settings"
+# Card #753 slice B: the server security settings live only in the directory; the first schedule's old
+# copy is no longer read or reconciled (that step would re-tighten the directory from stale values).
+echo "--- check schedules after the migrations"
 pnpm run deploy:schedules check
-pnpm run deploy:schedules reconcile-security
 
 # Card #674 round 3: the server must run as "localhost" (IPv4 first) or Next proxies every schedule
 # rewrite to itself over https (a 500). Edits two lines of the service env file; prints nothing of it.

@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/auth-guard";
+import { getLogin } from "@/lib/directory/logins";
 import { isEmailConfigured, sendSmtpMail, type EmailConfig } from "@/lib/email";
 import { NextResponse } from "next/server";
 import { gated } from "@/lib/write-gate";
@@ -23,7 +24,8 @@ async function handlePOST() {
     return NextResponse.json({ error: "Email isn't fully configured (and enabled) yet." }, { status: 400 });
   }
 
-  const me = await prisma.user.findUnique({ where: { id: result.userId }, select: { email: true, name: true } });
+  // Card #756: the address is the signed-in login's (the directory); a schedule's users row holds none.
+  const me = await getLogin(result.loginId);
   if (!me?.email) {
     return NextResponse.json({ error: "Your account has no email address to send to." }, { status: 400 });
   }
