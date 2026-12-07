@@ -71,11 +71,31 @@ function ServerIdentity({ onError }: { onError: (e: string | undefined) => void 
   );
 }
 
-export function ServerSettings() {
+/** Card #753 slice G: the server's public address, the install value (AUTH_URL), or what is missing without it. */
+export function PublicAddressLine({ address }: { address: string | null }) {
+  if (!address) {
+    return (
+      <p className="text-sm text-amber-300" data-public-address-missing="">
+        Public address: Not set. Sign-in links and search listings need it: set AUTH_URL in the server&apos;s settings file, then restart the server.
+      </p>
+    );
+  }
+  return (
+    <div className="space-y-1 text-sm text-slate-300">
+      <p>Public address: <span className="font-mono text-xs text-slate-200" data-public-address="">{address}</span></p>
+      <p className="text-xs text-slate-500">
+        Set when the server is installed (AUTH_URL in the server&apos;s settings file); a change applies after the server restarts.
+        Every company and schedule address is a path under it.
+      </p>
+    </div>
+  );
+}
+
+export function ServerSettings({ publicAddress }: { publicAddress: string | null }) {
   return (
     <div className="space-y-6">
-      <Section attr="data-server-identity" title="This server" description="Its name, and the id that tells it apart from any other YoSched server.">
-        {(onError) => <ServerIdentity onError={onError} />}
+      <Section attr="data-server-identity" title="This server" description="Its name, its public address, and the id that tells it apart from any other YoSched server.">
+        {(onError) => <><ServerIdentity onError={onError} /><PublicAddressLine address={publicAddress} /></>}
       </Section>
       <Section attr="data-server-security" title="Sign-in rules" description="For every company and schedule on this server: whether two-factor sign-in is required, and how long a trusted device is remembered.">
         {(onError) => <ServerSecurityPanel onError={onError} />}

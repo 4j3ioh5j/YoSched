@@ -1,6 +1,6 @@
 import Link from "next/link";
 import type { Metadata } from "next";
-import { canonicalUrl } from "@/lib/base-path";
+import { pageMetadata } from "@/lib/site-metadata";
 
 // Public privacy page. Two reasons it exists: (1) it's a real legitimacy signal
 // that URL-categorization engines look for when deciding a domain is a genuine
@@ -8,11 +8,10 @@ import { canonicalUrl } from "@/lib/base-path";
 // public landing footer. Content is a plain-English template — David should have
 // the specifics reviewed before relying on it as a legal document.
 
-export const metadata: Metadata = {
-  title: "Privacy",
-  description: "How YoSched handles your data.",
-  alternates: { canonical: canonicalUrl("/privacy") },
-};
+// Card #753 slice G: the canonical comes from the server's public address, per request.
+export function generateMetadata(): Metadata {
+  return pageMetadata("/privacy", { title: "Privacy", description: "How YoSched handles your data." });
+}
 
 // Rendered per-request so middleware's CSP nonce can be stamped onto Next's inline bootstrap
 // scripts — a nonce cannot be baked into prerendered HTML, and without one an enforced policy

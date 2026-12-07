@@ -1,5 +1,5 @@
 import type { MetadataRoute } from "next";
-import { canonicalUrl } from "@/lib/base-path";
+import { canonicalUrl } from "@/lib/public-address";
 
 // Serves /yosched/robots.txt.
 //
@@ -13,13 +13,18 @@ import { canonicalUrl } from "@/lib/base-path";
 // What actually keeps the authenticated app out of the index is `src/middleware.ts`, which
 // bounces every non-public path to /login before a crawler ever sees content, plus the
 // per-route `robots: { index: false }` metadata on /login itself.
+// Card #753 slice G: worked out per request, so it follows the public address the running server started with.
+export const dynamic = "force-dynamic";
+
 export default function robots(): MetadataRoute.Robots {
+  const sitemap = canonicalUrl("/sitemap.xml");
   return {
     rules: {
       userAgent: "*",
       allow: ["/", "/login", "/privacy"],
       disallow: ["/api/", "/settings", "/staff", "/users", "/equity", "/requests", "/my-requests", "/account"],
     },
-    sitemap: canonicalUrl("/sitemap.xml"),
+    // Card #753 slice G: only when the server has a public address (a sitemap needs an absolute one).
+    ...(sitemap ? { sitemap } : {}),
   };
 }

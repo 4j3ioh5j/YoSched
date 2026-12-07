@@ -37,6 +37,11 @@ git pull --ff-only
 echo "--- pnpm install"
 pnpm install --frozen-lockfile
 
+# Card #753 slice G: the server's public address is one install value, AUTH_URL in the service settings file.
+# Checked before the migrations and the build; prints the address only, nothing else of the file.
+echo "--- public address"
+pnpm exec tsx scripts/check-public-address.ts "$HOME/YoSched/.env" || { echo "==> ABORT: the server's public address (AUTH_URL) is missing or wrong"; exit 1; }
+
 echo "--- prisma generate"
 npx prisma generate
 # Card #612: the directory (companies and their schedules) has its own client.

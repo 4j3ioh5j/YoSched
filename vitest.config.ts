@@ -10,6 +10,9 @@ export default defineConfig({
     // step) timed out under load and stopped deploys. A test that really hangs still fails.
     testTimeout: 30_000,
     hookTimeout: 30_000,
+    // Card #753 slice G: next-auth imports "next/server" without an extension, which Node's own ESM loader refuses;
+    // run through Vite instead, so a test can drive the installed Auth.js (public-address-auth-753g.test.ts).
+    server: { deps: { inline: ["next-auth"] } },
   },
   resolve: {
     alias: {

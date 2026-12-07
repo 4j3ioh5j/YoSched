@@ -15,6 +15,7 @@ import { SCHEDULE_MIGRATIONS } from "@/lib/directory/schedule-migrations.generat
 
 const st = vi.hoisted(() => {
   process.env.TOTP_ENCRYPTION_KEY = "ef".repeat(32);
+  process.env.AUTH_URL = "https://marker-753g.example"; // slice G: the public address must never ride a backup
   return { who: { loginId: "ladmin", isServerAdmin: true } as { loginId: string; isServerAdmin: boolean }, captured: null as null | { providers: { authorize: (c: unknown) => Promise<unknown> }[] } };
 });
 vi.mock("next-auth/providers/credentials", () => ({ default: (c: unknown) => c }));
@@ -207,6 +208,23 @@ describe("card #753 E1: the server file", () => {
     expect(a.backup.tables.email_settings[0]).toMatchObject({ password: stored, enabled: true });
     expect((await import("@/lib/crypto")).decrypt(String(stored))).toBe("smtp-secret");
     expect(() => validateServerBackup(clone(F), (F.directory as { migrations: string[] }).migrations)).not.toThrow();
+  }, T);
+
+  it("holds no trace of the server's public address: company and schedule addresses stay relative to the server (card #753 slice G, PLAN T6)", async () => {
+    const { publicAddress } = await import("@/lib/public-address");
+    expect(publicAddress()?.origin).toBe("https://marker-753g.example"); // the address is set while the file is made
+    const text = JSON.stringify(F);
+    expect(text).not.toContain("marker-753g");
+    // Each company's own details and each schedule's address are names and slugs, never an absolute address.
+    for (const s of sections(F)) expect(JSON.stringify(s.company)).not.toMatch(/https?:\/\//);
+    const slugs: string[] = [];
+    const walk = (v: unknown): void => {
+      if (Array.isArray(v)) { v.forEach(walk); return; }
+      if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) { if (k === "slug" && typeof x === "string") slugs.push(x); else walk(x); }
+    };
+    walk(F);
+    expect(slugs).toEqual(expect.arrayContaining(["co-x", "co-y", "d-sched"]));
+    for (const slug of slugs) expect(slug).not.toMatch(/[/:]/);
   }, T);
 
   it("a schedule that changes during the build: one retry, then a good file; a second change fails; over the size limit nothing is made (PLAN test 2)", async () => {

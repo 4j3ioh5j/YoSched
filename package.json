@@ -1,9 +1,10 @@
 {
   "name": "yosched",
-  "version": "0.696.0",
+  "version": "0.697.0",
   "private": true,
   "author": {
     "name": "YoLogiq.com",
+    "email": "hello@yologiq.com",
     "url": "https://yologiq.com"
   },
   "scripts": {

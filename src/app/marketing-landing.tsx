@@ -35,6 +35,10 @@ const FEATURES: { title: string; body: string }[] = [
 
 export function MarketingLanding() {
   const year = new Date().getFullYear();
+  // Card #753 slice G: the maker's site and contact come from package.json "author" (read at build, next.config.ts
+  // env), never a literal in the code. A link whose value is missing is left out.
+  const makerUrl = process.env.YOSCHED_MAKER_URL ?? "";
+  const makerEmail = process.env.YOSCHED_MAKER_EMAIL ?? "";
 
   return (
     <div
@@ -102,21 +106,25 @@ export function MarketingLanding() {
         <div className="max-w-6xl mx-auto w-full px-6 py-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-sm text-white/40">
           <span>© {year} Yologiq. All rights reserved.</span>
           <nav className="flex items-center gap-5">
-            <a
-              href="https://yologiq.com"
-              className="hover:text-white/70 transition-colors"
-            >
-              Yologiq
-            </a>
+            {makerUrl && (
+              <a
+                href={makerUrl}
+                className="hover:text-white/70 transition-colors"
+              >
+                Yologiq
+              </a>
+            )}
             <Link href="/privacy" className="hover:text-white/70 transition-colors">
               Privacy
             </Link>
-            <a
-              href="mailto:hello@yologiq.com"
-              className="hover:text-white/70 transition-colors"
-            >
-              Contact
-            </a>
+            {makerEmail && (
+              <a
+                href={`mailto:${makerEmail}`}
+                className="hover:text-white/70 transition-colors"
+              >
+                Contact
+              </a>
+            )}
           </nav>
         </div>
       </footer>

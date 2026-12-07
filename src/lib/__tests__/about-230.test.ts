@@ -63,7 +63,15 @@ describe("readBuildInfo", () => {
       YOSCHED_COMMITTED_AT: "2026-11-15T00:41:07+00:00",
       YOSCHED_MAKER_NAME: "YoLogiq.com",
       YOSCHED_MAKER_URL: "https://yologiq.com",
+      YOSCHED_MAKER_EMAIL: "",
     });
+  });
+
+  it("reads the maker's contact email from package.json author (object and npm string form), card #753 slice G", () => {
+    expect(readBuildInfo(() => ({ ...pkg, author: { ...pkg.author, email: "user-1@example.com" } }), git).YOSCHED_MAKER_EMAIL).toBe("user-1@example.com");
+    const str = readBuildInfo(() => ({ version: "1.0.0", author: "Maker <user-1@example.com> (https://maker.example)" }), git);
+    expect(str).toMatchObject({ YOSCHED_MAKER_NAME: "Maker", YOSCHED_MAKER_URL: "https://maker.example", YOSCHED_MAKER_EMAIL: "user-1@example.com" });
+    expect(readBuildInfo(() => ({ version: "1.0.0", author: { name: "Maker", email: "not an email" } }), git).YOSCHED_MAKER_EMAIL).toBe("");
   });
 
   it("still builds when git is missing (empty values, not a failed build)", () => {
@@ -78,6 +86,7 @@ describe("readBuildInfo", () => {
     const out = readBuildInfo(() => ({ version: "0.1.0" }), git);
     expect(out.YOSCHED_MAKER_NAME).toBe("");
     expect(out.YOSCHED_MAKER_URL).toBe("");
+    expect(out.YOSCHED_MAKER_EMAIL).toBe("");
   });
 
   it("accepts the npm string form of author", () => {
@@ -99,5 +108,19 @@ describe("Settings page", () => {
     expect(about).not.toMatch(/yologiq/i);
     expect(about).not.toMatch(/\b20\d\d\b/);
     expect(about).not.toMatch(/\d+\.\d+\.\d+/);
+  });
+});
+
+describe("the public landing page footer, card #753 slice G (PLAN T7)", () => {
+  const landing = readFileSync(join(__dirname, "..", "..", "app", "marketing-landing.tsx"), "utf8");
+  it("links the maker's site and contact from package.json, never a literal", () => {
+    expect(landing).not.toMatch(/yologiq\.com/i);
+    expect(landing).toMatch(/process\.env\.YOSCHED_MAKER_URL/);
+    expect(landing).toMatch(/process\.env\.YOSCHED_MAKER_EMAIL/);
+    expect(landing).toMatch(/href=\{`mailto:\$\{makerEmail\}`\}/);
+  });
+  it("next.config passes the email to the build with the other values", () => {
+    const cfg = readFileSync(join(__dirname, "..", "..", "..", "next.config.ts"), "utf8");
+    expect(cfg).toMatch(/env: buildInfo/);
   });
 });

@@ -4,7 +4,7 @@ import { headers } from "next/headers";
 import { Providers } from "./providers";
 import { ScheduleShell } from "./schedule-shell";
 import { SCHEDULE_HEADER } from "@/lib/address";
-import { SITE_URL, canonicalUrl } from "@/lib/base-path";
+import { rootMetadata } from "@/lib/site-metadata";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -33,32 +33,10 @@ const printNarrow = Archivo_Narrow({
 // layout into every route that doesn't override it, so a canonical set here would make
 // /privacy (and every other page) claim to be the app root. Canonicals are declared
 // per-route instead.
-export const metadata: Metadata = {
-  metadataBase: new URL(SITE_URL),
-  title: {
-    default: "YoSched — Staff Scheduling Software",
-    template: "%s · YoSched",
-  },
-  description:
-    "YoSched is staff scheduling software for teams that run around the clock — automated schedule generation, fair shift distribution, time-off requests, and coverage rules.",
-  applicationName: "YoSched",
-  keywords: [
-    "staff scheduling",
-    "employee scheduling",
-    "shift scheduling software",
-    "workforce scheduling",
-    "schedule generator",
-    "shift management",
-  ],
-  openGraph: {
-    title: "YoSched — Staff Scheduling Software",
-    description:
-      "Automated, fair, and flexible staff scheduling. Smarter schedules and happier teams.",
-    url: canonicalUrl("/"),
-    siteName: "YoSched",
-    type: "website",
-  },
-};
+// Card #753 slice G: per request, from the server's public address (src/lib/site-metadata.ts).
+export function generateMetadata(): Metadata {
+  return rootMetadata();
+}
 
 export default async function RootLayout({
   children,

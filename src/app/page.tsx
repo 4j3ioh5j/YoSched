@@ -16,7 +16,7 @@ import { parseSpecialColumnOrder } from "@/lib/special-columns";
 import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth";
 import { MarketingLanding } from "./marketing-landing";
-import { canonicalUrl } from "@/lib/base-path";
+import { pageMetadata } from "@/lib/site-metadata";
 import type { Metadata } from "next";
 import { effectiveFte, effectiveFixedHours } from "@/lib/fte";
 import { dayShadingFrom } from "@/lib/day-shading";
@@ -26,9 +26,10 @@ import { loadHolidayRules } from "@/lib/holiday-rules-db";
 
 // This route is reachable at two live addresses (apex proxy + tunnel alias), so it has to
 // say which one is real. og:url is not a canonical signal to Google — only <link rel=canonical> is.
-export const metadata: Metadata = {
-  alternates: { canonical: canonicalUrl("/") },
-};
+// Card #753 slice G: the canonical comes from the server's public address, per request.
+export function generateMetadata(): Metadata {
+  return pageMetadata("/");
+}
 
 export const dynamic = "force-dynamic";
 
