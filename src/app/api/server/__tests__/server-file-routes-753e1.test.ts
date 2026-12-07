@@ -18,7 +18,7 @@ vi.mock("@/lib/auth-guard", () => ({
 }));
 vi.mock("@/lib/directory/delete", () => ({ isServerAdminNow: async () => st.saNow }));
 vi.mock("@/lib/backup/server-backup", () => ({
-  createServerBackupFile: async () => { st.built++; return { bytes: Buffer.from("server-file"), createdAt: new Date("2026-12-07T08:00:00Z") }; },
+  createServerBackupFile: async () => { st.built++; return { bytes: Buffer.from("server-file"), createdAt: new Date("2026-12-07T08:00:00Z"), scheduleIds: [] as string[] }; },
   ServerBackupChangedError: class extends Error {},
   ServerBackupTooBigError: class extends Error {},
 }));

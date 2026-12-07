@@ -164,9 +164,11 @@ export async function buildServerBackup(hooks: ServerBuildHooks = {}): Promise<S
 }
 
 /** The download: the server file locked with a passphrase. */
-export async function createServerBackupFile(passphrase: string): Promise<{ bytes: Buffer; createdAt: Date }> {
+/** Card #795: `scheduleIds`, every schedule the file holds with its data (marked backed up at `createdAt`). */
+export async function createServerBackupFile(passphrase: string): Promise<{ bytes: Buffer; createdAt: Date; scheduleIds: string[] }> {
   const file = await buildServerBackup();
-  return { bytes: await encodeServerBackup(() => encodeBackup(file, passphrase)), createdAt: new Date(file.createdAt) };
+  const scheduleIds = file.companies.flatMap((c) => c.schedules.flatMap((s) => (typeof s.id === "string" ? [s.id] : [])));
+  return { bytes: await encodeServerBackup(() => encodeBackup(file, passphrase)), createdAt: new Date(file.createdAt), scheduleIds };
 }
 
 /** Encoding over the file limits is the same plain refusal as a build over them. */

@@ -7,6 +7,7 @@ import { CopyNotAllowedError, CopySourceVersionError } from "@/lib/directory/cop
 import { exportPackage, PackageSourceError } from "@/lib/directory/schedule-package";
 import { MIN_PASSPHRASE } from "@/lib/backup/format";
 import { refusal } from "@/app/api/backup/http";
+import { markSchedulesBackedUp } from "@/lib/backup/backup-marks";
 import { SCHEDULE_DELETED, ScheduleDeletedError } from "@/lib/directory/deleted-errors";
 
 // Card #612 S5a: download one schedule as a package, to import it on another server. Someone who manages
@@ -25,7 +26,9 @@ async function handlePOST(req: Request) {
   const passphrase = typeof body?.passphrase === "string" ? body.passphrase : "";
   if (passphrase.length < MIN_PASSPHRASE) return NextResponse.json({ error: `The passphrase must be at least ${MIN_PASSPHRASE} characters` }, { status: 400 });
   try {
+    const startedAt = new Date(); // card #795: before the snapshot, so the mark is never later than the data
     const { bytes, fileName } = await exportPackage({ scheduleId, actorLoginId: r.actor.loginId, passphrase });
+    await markSchedulesBackedUp([{ scheduleId, at: startedAt }]); // card #795: best effort, never throws
     return new Response(new Uint8Array(bytes), {
       status: 200,
       headers: { "content-type": "application/octet-stream", "content-disposition": `attachment; filename="${fileName}"`, "cache-control": "no-store" },

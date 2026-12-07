@@ -246,7 +246,10 @@ export function assembleCompanyPackage(o: {
 }
 
 /** The package file (the format-1 envelope, the passphrase) and its file name. */
-export async function exportCompanyPackage(o: { companyId: string; actorLoginId: string; passphrase: string }, hooks: CompanyExportHooks = {}): Promise<{ bytes: Buffer; fileName: string }> {
+/** Card #795: `startedAt` (taken before the first schedule's snapshot) and `scheduleIds` (every schedule the file
+ *  holds) let the caller mark those schedules backed up. */
+export async function exportCompanyPackage(o: { companyId: string; actorLoginId: string; passphrase: string }, hooks: CompanyExportHooks = {}): Promise<{ bytes: Buffer; fileName: string; startedAt: Date; scheduleIds: string[] }> {
+  const startedAt = new Date();
   const pkg = await buildCompanyPackage(o, hooks);
   let bytes: Buffer;
   try {
@@ -255,7 +258,8 @@ export async function exportCompanyPackage(o: { companyId: string; actorLoginId:
     if (e instanceof BackupFileError && /too large/.test(e.message)) throw new CompanyExportError(TOO_LARGE, 422);
     throw e;
   }
-  return { bytes, fileName: backupFileName(new Date(pkg.createdAt)).replace(/^YoSched backup /, `YoSched company ${pkg.company.slug} `) };
+  const scheduleIds = pkg.schedules.flatMap((x) => (typeof x.id === "string" ? [x.id] : []));
+  return { bytes, fileName: backupFileName(new Date(pkg.createdAt)).replace(/^YoSched backup /, `YoSched company ${pkg.company.slug} `), startedAt, scheduleIds };
 }
 
 // --- Checking a file ---

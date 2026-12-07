@@ -4,6 +4,7 @@ import { dirRoute } from "@/lib/write-gate";
 import { createServerBackupFile, ServerBackupChangedError } from "@/lib/backup/server-backup";
 import { isServerAdminNow } from "@/lib/directory/delete";
 import { MIN_PASSPHRASE } from "@/lib/backup/format";
+import { markSchedulesBackedUp } from "@/lib/backup/backup-marks";
 import { refusal } from "../http";
 
 // Card #612 S2a r1: download the server's backup, encrypted with the passphrase given. Server administrators
@@ -18,8 +19,10 @@ async function handlePOST(req: Request) {
   const passphrase = typeof body?.passphrase === "string" ? body.passphrase : "";
   if (passphrase.length < MIN_PASSPHRASE) return NextResponse.json({ error: `The passphrase must be at least ${MIN_PASSPHRASE} characters` }, { status: 400 });
   try {
-    const { bytes, createdAt } = await createServerBackupFile(passphrase);
+    const { bytes, createdAt, scheduleIds } = await createServerBackupFile(passphrase);
     if (!(await isServerAdminNow(loginId))) return NextResponse.json({ error: "You are no longer a server administrator." }, { status: 403 });
+    // Card #795: the file holds these schedules' data, so it counts as their backup (best effort, never throws).
+    await markSchedulesBackedUp(scheduleIds.map((scheduleId) => ({ scheduleId, at: createdAt })));
     const stamp = createdAt.toISOString().slice(0, 16).replace(/[:T]/g, "-");
     return new Response(new Uint8Array(bytes), {
       status: 200,

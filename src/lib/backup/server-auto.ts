@@ -8,7 +8,8 @@ import { AutoConflictError, keyFileName, type AutoView } from "./auto-service";
 import { BackupFileError, MIN_PASSPHRASE, createBackupKey, decodeBackup, encodeAutoBackup, readBackupHeader } from "./format";
 import { cleanPartials, findKeyFiles, listBackupFolder, removeFiles, writeAtomic } from "./files";
 import { directoryBackupDir } from "./service";
-import { buildServerBackup, encodeServerBackup } from "./server-backup";
+import { buildServerBackup, encodeServerBackup, type ServerBackup } from "./server-backup";
+import { markSchedulesBackedUp, type BackupMark } from "./backup-marks";
 import { ensureServerBackupRows } from "./server-rows";
 import { isValidZone, resolveZone } from "../time-zone";
 
@@ -67,16 +68,22 @@ async function setServerStatus(data: Partial<StatusRow>): Promise<void> {
 /** The job's real dependencies: the logins folder, the server's settings and status. */
 export function serverJobDeps(): JobDeps {
   const dir = () => directoryBackupDir();
+  // Card #795: the schedules this run's file holds (with data), marked backed up once the file is written.
+  let held: BackupMark[] = [];
   return {
     now: () => new Date(),
     exclusive: (fn) => gateFor(DIRECTORY_GATE).shared(fn),
     readState: async () => { const { settings, status, zone } = await readServerAutoState(); return { settings, status, zone }; },
     recordAttempt: (at) => setServerStatus({ lastAutoAttemptAt: at }),
     // Card #753 E1: the server file (sign-ins and every company), no longer the logins file alone.
-    buildPayload: () => buildServerBackup(),
+    buildPayload: async () => { held = []; const file = await buildServerBackup(); held = scheduleMarks(file); return file; },
     encode: (payload, key) => encodeServerBackup(() => encodeAutoBackup(payload, key)),
     write: async (name, bytes) => { await writeAtomic(dir(), name, bytes); },
-    recordSuccess: (at) => setServerStatus({ lastAutoSuccessAt: at, lastAutoError: null, lastBackupAt: at }),
+    recordSuccess: async (at) => {
+      await setServerStatus({ lastAutoSuccessAt: at, lastAutoError: null, lastBackupAt: at });
+      const marks = held; held = [];
+      await markSchedulesBackedUp(marks, (m) => console.log(m.replace("[backup]", "[backup] server:"))); // never throws
+    },
     recordFailure: (_at, error) => setServerStatus({ lastAutoError: error.slice(0, 500) }),
     recordBusy: (at, why) => setServerStatus({ lastAutoAttemptAt: at, lastAutoError: why.slice(0, 500) }),
     list: () => listBackupFolder(dir()),
@@ -84,6 +91,15 @@ export function serverJobDeps(): JobDeps {
     cleanPartials: () => cleanPartials(dir()),
     log: (msg) => console.log(msg.replace("[backup]", "[backup] server:")),
   };
+}
+
+/** Card #795: every schedule a server file holds with its data (not its notIncluded ones), at the file's time
+ *  (the directory part's, read before the first schedule's snapshot). */
+export function scheduleMarks(file: Pick<ServerBackup, "createdAt" | "companies">): BackupMark[] {
+  const at = new Date(file?.createdAt);
+  if (Number.isNaN(at.getTime())) return [];
+  const companies = Array.isArray(file?.companies) ? file.companies : [];
+  return companies.flatMap((c) => (Array.isArray(c?.schedules) ? c.schedules : []).flatMap((s) => (typeof s?.id === "string" ? [{ scheduleId: s.id, at }] : [])));
 }
 
 /** One check of the server's automatic backup (the scheduler calls it before the schedules'). */

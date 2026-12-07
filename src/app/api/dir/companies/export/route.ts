@@ -6,6 +6,7 @@ import { canManageCompany } from "@/lib/directory/company-admin";
 import { CompanyExportError, exportCompanyPackage } from "@/lib/directory/company-package";
 import { MIN_PASSPHRASE } from "@/lib/backup/format";
 import { refusal } from "@/app/api/backup/http";
+import { markSchedulesBackedUp } from "@/lib/backup/backup-marks";
 import { COMPANY_DELETED } from "@/lib/directory/deleted-errors";
 
 // Card #612 S5b: download a whole company (every schedule and its administrators) as one package, to import
@@ -23,7 +24,9 @@ async function handlePOST(req: Request) {
   const passphrase = typeof body?.passphrase === "string" ? body.passphrase : "";
   if (passphrase.length < MIN_PASSPHRASE) return NextResponse.json({ error: `The passphrase must be at least ${MIN_PASSPHRASE} characters` }, { status: 400 });
   try {
-    const { bytes, fileName } = await exportCompanyPackage({ companyId, actorLoginId: r.actor.loginId, passphrase });
+    const { bytes, fileName, startedAt, scheduleIds } = await exportCompanyPackage({ companyId, actorLoginId: r.actor.loginId, passphrase });
+    // Card #795: the package holds these schedules' data, so it counts as their backup (best effort, never throws).
+    await markSchedulesBackedUp(scheduleIds.map((scheduleId) => ({ scheduleId, at: startedAt })));
     return new Response(new Uint8Array(bytes), {
       status: 200,
       headers: { "content-type": "application/octet-stream", "content-disposition": `attachment; filename="${fileName}"`, "cache-control": "no-store" },

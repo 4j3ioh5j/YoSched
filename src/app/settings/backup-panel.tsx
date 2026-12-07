@@ -154,13 +154,15 @@ export function BackupPanel({ onError }: { onError: (e: string | undefined) => v
   return (
     <div className="space-y-6 text-sm text-slate-300">
       <div>
-        <p>Last backup (manual or automatic): <span className={status.due ? "text-amber-400" : "text-slate-200"}>{lastBackupLabel(status.lastBackupAt, zone)}</span></p>
+        <p>Last backup: <span className={status.due ? "text-amber-400" : "text-slate-200"}>{lastBackupLabel(status.lastBackupAt, zone)}</span></p>
         <label className="mt-2 flex items-center gap-2">
           Remind me after
           <input className={`${INPUT} w-16`} inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value)} disabled={busy !== null} />
           days without a backup (0 = never)
           <button type="button" className={BTN} disabled={busy !== null || days === String(status.reminderDays)} onClick={saveDays}>Save</button>
         </label>
+        {/* Card #795: every file that holds this schedule's data counts. */}
+        <p className="mt-1 text-xs text-slate-500" data-backup-counts="">Any backup that holds this schedule counts: this schedule&apos;s own (manual or automatic), its company&apos;s export, this schedule&apos;s export for another server, and the server&apos;s backup (automatic or downloaded).</p>
       </div>
 
       <div className="space-y-2">

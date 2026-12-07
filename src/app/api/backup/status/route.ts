@@ -28,8 +28,10 @@ async function handlePUT(req: Request) {
     return NextResponse.json({ error: "Enter a whole number of days from 0 to 365 (0 = never remind)" }, { status: 400 });
   }
   const row = await prisma.schedulingPreferences.findFirst({ select: { id: true } });
-  if (!row) return NextResponse.json({ error: "Scheduling preferences are missing" }, { status: 409 });
-  await prisma.schedulingPreferences.update({ where: { id: row.id }, data: { backupReminderDays: days } });
+  if (row) await prisma.schedulingPreferences.update({ where: { id: row.id }, data: { backupReminderDays: days } });
+  // Card #795: a schedule with no preferences row yet gets the "default" one (its other values the defaults),
+  // as the automatic backup's settings make it; an existing row is never replaced.
+  else await prisma.schedulingPreferences.upsert({ where: { id: "default" }, create: { id: "default", backupReminderDays: days }, update: { backupReminderDays: days } });
   return NextResponse.json({ reminderDays: days });
 }
 

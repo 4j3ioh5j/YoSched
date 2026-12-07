@@ -6,7 +6,7 @@ vi.mock("@/lib/auth-guard", () => ({ getDirectorySession: async () => ({ error: 
 vi.mock("@/lib/directory/delete", () => ({ isServerAdminNow: async () => st.serverAdmin }));
 vi.mock("@/lib/write-gate", () => ({ dirRoute: (h: unknown) => h }));
 // Card #753 E1: the download is the server file.
-vi.mock("@/lib/backup/server-backup", () => ({ ServerBackupChangedError: class extends Error {}, createServerBackupFile: async () => { st.built++; return { bytes: Buffer.from("x"), createdAt: new Date("2026-12-03T21:00:00Z") }; } }));
+vi.mock("@/lib/backup/server-backup", () => ({ ServerBackupChangedError: class extends Error {}, createServerBackupFile: async () => { st.built++; return { bytes: Buffer.from("x"), createdAt: new Date("2026-12-03T21:00:00Z"), scheduleIds: [] as string[] }; } }));
 
 import { POST } from "../route";
 const req = (body: unknown) => new Request("http://t/api/backup/directory", { method: "POST", body: JSON.stringify(body) });

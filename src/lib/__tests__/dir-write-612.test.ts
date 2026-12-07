@@ -151,7 +151,9 @@ describe("card #612 S3a: T5, source rules", () => {
     // Card #753: server-auto.ts reads the server's backup state in one read-only snapshot.
     // Card #753 E2: server-restore.ts moves companies and schedules made after the file to Deleted, inside the
     // whole-server run's restore fence (as service.ts's restores do).
-    const allowed = new Set(["lib/directory/dir-write.ts", "lib/backup/service.ts", "lib/backup/server-auto.ts", "lib/backup/server-restore.ts"]);
+    // Card #795: backup-marks.ts bounds each Backup due mark with SET LOCAL timeouts; it reads yosched_dir.schedules
+    // and writes only a schedule's backup_status (no directory row, so no dirWrite lock order applies).
+    const allowed = new Set(["lib/directory/dir-write.ts", "lib/backup/service.ts", "lib/backup/server-auto.ts", "lib/backup/server-restore.ts", "lib/backup/backup-marks.ts"]);
     expect(all.filter((x) => /dirPrisma\(\)\.\$transaction/.test(x.text) && !allowed.has(x.f)).map((x) => x.f)).toEqual([]);
   });
 
