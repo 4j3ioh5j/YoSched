@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getDirectorySession } from "@/lib/auth-guard";
 import { readUpload, refusal } from "@/app/api/backup/http";
-import { ServerRestoreError } from "./server-restore";
+import { ServerRestoreError, ServerRunError } from "./server-restore";
 import type { ActorClaims } from "@/lib/directory/dir-write";
 import type { ErasedChoice } from "@/lib/directory/company-restore";
 
@@ -46,6 +46,11 @@ export function choicesField(form: FormData): Record<string, ErasedChoice> | nul
  *  and a lost role). */
 export async function serverRestoreRefusal(e: unknown): Promise<NextResponse> {
   if (e instanceof ServerRestoreError) return NextResponse.json({ error: e.message }, { status: e.status });
+  // Card #753 E2: a whole-server run that stopped after it started writing names the copy that puts it back.
+  if (e instanceof ServerRunError) return NextResponse.json({ error: e.message, safetyFile: e.safetyFile }, { status: 500 });
+  const { ImportLoginTakenError } = await import("@/lib/directory/company-package");
+  const { CompanySlugTakenError } = await import("@/lib/directory/company-admin");
+  if (e instanceof ImportLoginTakenError || e instanceof CompanySlugTakenError) return NextResponse.json({ error: e.message }, { status: 409 });
   const { CompanyRestoreError, CompanyRestorePartialError } = await import("@/lib/directory/company-restore");
   const { NotCompanyAdminError } = await import("@/lib/directory/company-admin");
   if (e instanceof CompanyRestorePartialError) return NextResponse.json({ error: e.message, restored: e.restored, failed: e.failed, safetyFile: e.safetyFile }, { status: 500 });

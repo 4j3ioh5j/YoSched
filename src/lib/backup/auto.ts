@@ -89,10 +89,11 @@ export function planPrune(names: string[], keep: { keepDaily: number; keepWeekly
 
 /** Safety copies made before a restore: all but the newest `keep` (their names sort by time).
  *  `made`, the copy just written, is always one of those kept, whatever the clock says (r1). */
-export function planSafetyPrune(names: string[], keep: number, made?: string): string[] {
+export function planSafetyPrune(names: string[], keep: number, made?: string, keepAlso: string[] = []): string[] {
   const safety = names.filter((n) => SAFETY_RE.test(n)).sort().reverse();
-  if (!made || !safety.includes(made)) return safety.slice(Math.max(1, keep));
-  return safety.filter((n) => n !== made).slice(Math.max(0, keep - 1));
+  // Card #753 E2 (review r1 C2): `keepAlso` (the copy a recovery restored from) is never removed, whatever `keep` is.
+  const plan = !made || !safety.includes(made) ? safety.slice(Math.max(1, keep)) : safety.filter((n) => n !== made).slice(Math.max(0, keep - 1));
+  return plan.filter((n) => !keepAlso.includes(n));
 }
 
 export type AutoSettingsInput = { autoTime: string; keepDaily: number; keepWeekly: number; keepMonthly: number; keepSafety: number };

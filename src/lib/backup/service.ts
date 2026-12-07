@@ -5,7 +5,7 @@ import { encrypt, decrypt } from "@/lib/crypto";
 import { writeGate, withRestoreFence } from "@/lib/write-gate";
 import { inResolvedSchedule, resolveSchedule, runInScheduleId, type ScheduleRef } from "@/lib/schedule-context";
 import { decodeBackup, encodeBackup, BackupConflictError, BackupFileError, MAX_FILE_BYTES } from "./format";
-import { FIRST_RUN_LOCK_SQL } from "@/lib/directory/provision-lock";
+import { FIRST_RUN_LOCK_SQL, SETUP_DONE_SQL } from "@/lib/directory/provision-lock";
 import { backupRoot } from "./root";
 import { planSafetyPrune } from "./auto";
 import { cleanPartials, listBackupFolder, removeFiles, writeAtomic } from "./files";
@@ -87,7 +87,18 @@ export async function checkBackup(bytes: Buffer, passphrase: string, keyFile: Bu
 }
 
 export class NotEmptyError extends Error {
-  constructor() { super("YoSched already has data, so a first-run restore isn't allowed. Sign in and use Settings › Backup and Restore."); this.name = "NotEmptyError"; }
+  constructor(message = "YoSched already has data, so a first-run restore isn't allowed. Sign in and use Settings › Backup and Restore.") { super(message); this.name = "NotEmptyError"; }
+}
+
+/** Card #753 E2: "Fill every rebuilt schedule" skips a schedule that is not as a rebuild left it. */
+export class HasDataError extends Error {
+  constructor() { super("it has data here (staff or shifts, or it was restored or backed up here): use One schedule to replace it"); this.name = "HasDataError"; }
+}
+
+/** Card #778: a first-run schedule upload admitted while setup was open, whose restore reaches the database after
+ *  a server file closed setup (setupDoneAt): refused under the first-run lock (409, as NotEmptyError). */
+export class FirstRunClosedError extends NotEmptyError {
+  constructor() { super("Setup is already finished on this server: sign in and restore this schedule on Admin › Server."); this.name = "FirstRunClosedError"; }
 }
 
 /** Written whole and synced, folder included, before the restore replaces anything (r1). */
@@ -98,7 +109,10 @@ async function writeSafetyFile(bytes: Buffer, dir?: string): Promise<string> {
 
 /** Replace everything with the file's contents. "initial" only on an empty install;
  *  "replace" first saves what is there now (encrypted with the same passphrase). */
-export async function restoreBackup(bytes: Buffer, passphrase: string, mode: "initial" | "replace", keyFile: Buffer | null = null, decoded?: unknown): Promise<{ counts: Record<string, number>; safetyFile: string | null }> {
+export async function restoreBackup(bytes: Buffer, passphrase: string, mode: "initial" | "replace", keyFile: Buffer | null = null, decoded?: unknown,
+  // Card #753 E2: "fill" (replace) refuses a schedule holding staff or shifts (HasDataError, nothing written);
+  // safety: false only inside a whole-server run, whose server safety copy holds this schedule's data.
+  opts: { requireNoData?: boolean; safety?: boolean } = {}): Promise<{ counts: Record<string, number>; safetyFile: string | null }> {
   const payload = (decoded ?? (await decodeBackup(bytes, passphrase, { keyFile }))) as BackupPayload; // CPU work, outside the gate
   // Card #612: one schedule for the whole restore, the safety-copy prune after the gate included.
   return inResolvedSchedule(async () => {
@@ -112,6 +126,8 @@ export async function restoreBackup(bytes: Buffer, passphrase: string, mode: "in
     // AFTER the directory's schedules lock, and this restore locks those tables before it reaches the
     // directory; the shared lock taken first by both keeps the two from waiting on each other.
     await db.exec(FIRST_RUN_LOCK_SQL); // exec: a void result fails through $queryRaw
+    // Card #778: setup closed (a server file at step 1) after this upload was admitted: refused before any write.
+    if (mode === "initial" && (await db.query<{ done: boolean }>(SETUP_DONE_SQL))[0]?.done === true) throw new FirstRunClosedError();
     const catalog = await readCatalog(db);
     const counts = validatePayload(payload, catalog, await appliedMigrations(db));
     let safetyFile: string | null = null;
@@ -121,8 +137,17 @@ export async function restoreBackup(bytes: Buffer, passphrase: string, mode: "in
         const [row] = await db.query<{ n: number }>(`SELECT ((SELECT count(*) FROM "users") + (SELECT count(*) FROM "staff") + (SELECT count(*) FROM "assignments"))::int AS n`);
         if (row.n > 0) throw new NotEmptyError();
       } else {
-        const current = await buildPayload(db, catalog, await appliedMigrations(db), secrets, meta());
-        safetyFile = await writeSafetyFile(await encodeBackup(current, passphrase));
+        if (opts.requireNoData) {
+          // Not filled yet: no staff, no shifts, and never restored or downloaded here (backup_status is never in
+          // a file; a restore and a download write it). A schedule just rebuilt has none of these.
+          const [row] = await db.query<{ n: number; marked: boolean }>(`SELECT ((SELECT count(*) FROM "staff") + (SELECT count(*) FROM "assignments"))::int AS n,
+            EXISTS (SELECT 1 FROM "backup_status" WHERE "lastBackupAt" IS NOT NULL) AS marked`);
+          if (row.n > 0 || row.marked) throw new HasDataError();
+        }
+        if (opts.safety !== false) {
+          const current = await buildPayload(db, catalog, await appliedMigrations(db), secrets, meta());
+          safetyFile = await writeSafetyFile(await encodeBackup(current, passphrase));
+        }
       }
     }, () => reconcileLogins(db, loginsBefore, { initial: mode === "initial" }));
     // Card #612 S3a: the server's security settings and the first schedule's copy of them.
@@ -250,8 +275,10 @@ export async function inFirstRun<T>(fn: (target: FirstRunTarget) => Promise<T>):
  *  One decode; the file's own kind says which it is. The logins file is taken only by an empty
  *  directory (restoreDirectoryFirstRun refuses otherwise); a schedule file only with a target (the
  *  caller runs this inside it; restoreBackup "initial" rechecks it is empty under the first-run lock). */
-export async function restoreFirstRun(bytes: Buffer, passphrase: string, keyFile: Buffer | null, target: FirstRunTarget = null, decodedIn?: unknown): Promise<{ kind: "directory" | "schedule"; counts: Record<string, number>; serverFile?: boolean }> {
+export async function restoreFirstRun(bytes: Buffer, passphrase: string, keyFile: Buffer | null, target: FirstRunTarget = null, decodedIn?: unknown,
+  hooks: import("./server-restore").RunHooks = {}): Promise<{ kind: "directory" | "schedule"; counts: Record<string, number>; serverFile?: boolean; made?: string[]; filled?: string[] }> {
   let decoded = decodedIn ?? await decodeBackup(bytes, passphrase, { keyFile });
+  const whole = decoded; // card #753 E2: a server file's whole contents, for the one-step first run
   const serverFile = !!decoded && typeof decoded === "object" && (decoded as { kind?: unknown }).kind === SERVER_BACKUP_KIND;
   // Card #753 E1: a server file opens step 1 with its directory part (the logins backup inside it). At step 2
   // (logins here already) it is refused: its schedules restore on Admin › Server after sign-in.
@@ -269,13 +296,17 @@ export async function restoreFirstRun(bytes: Buffer, passphrase: string, keyFile
   const { dirPrisma } = await import("@/lib/directory/client");
   const { validateDirectoryPayload, restoreDirectoryFirstRun, dirMigrations } = await import("./directory");
   const { forgetScheduleList } = await import("@/lib/directory/schedules");
+  const one: { finished?: { made: string[]; replaced: string[] } } = {};
   const counts = await withRestoreFence(async () => {
-    try {
+    const restored = await (async () => { try {
       return await dirPrisma().$transaction(async (tx) => {
         const db: Db = {
           query: <T>(sql: string, ...params: unknown[]) => tx.$queryRawUnsafe<T[]>(sql, ...params),
           exec: (sql: string, ...params: unknown[]) => tx.$executeRawUnsafe(sql, ...params),
         };
+        // Card #778: the first-run lock first (before any table lock), as every schedule restore takes it: the
+        // setupDoneAt write below and an initial schedule restore serialize in the database too.
+        await db.exec(FIRST_RUN_LOCK_SQL);
         const payload = validateDirectoryPayload(decoded, await dirMigrations(db));
         const restored = await restoreDirectoryFirstRun(db, payload, secrets);
         // Card #753 E1 (review r1): a server file finishes setup here, whatever its first schedule holds (it
@@ -285,9 +316,20 @@ export async function restoreFirstRun(bytes: Buffer, passphrase: string, keyFile
         if (marked !== 1) throw new Error("Restore check failed for server_settings: no settings row");
         return restored;
       }, { timeout: 60_000, maxWait: 15_000 });
-    } finally { forgetScheduleList(); } // card #683: before the fence opens
+    } finally { forgetScheduleList(); } })(); // card #683: before the fence opens
+    // Card #753 E2: a server file sets up everything in one step, inside the same fence.
+    if (serverFile) {
+      const { validateServerBackup } = await import("./server-backup");
+      const { finishFirstRun } = await import("./server-restore");
+      const db: Db = {
+        query: <T>(sql: string, ...params: unknown[]) => dirPrisma().$queryRawUnsafe<T[]>(sql, ...params),
+        exec: (sql: string, ...params: unknown[]) => dirPrisma().$executeRawUnsafe(sql, ...params),
+      };
+      one.finished = await finishFirstRun(validateServerBackup(whole, await dirMigrations(db)), passphrase, hooks);
+    }
+    return restored;
   });
-  return { kind: "directory", counts, ...(serverFile ? { serverFile: true } : {}) };
+  return { kind: "directory", counts, ...(serverFile ? { serverFile: true } : {}), ...(one.finished ? { made: one.finished.made, filled: one.finished.replaced } : {}) };
 }
 
 /** Card #612 S2c: a signed-in server administrator replaces every login, and the links of the
@@ -339,4 +381,29 @@ export async function restoreDirectory(bytes: Buffer, passphrase: string, keyFil
   await pruneSafetyFiles(result.safetyFile, { dir, keep });
   await cleanPartials(dir).catch(() => {});
   return result;
+}
+
+/** Card #753 E2: the sign-ins step of a whole-server run, which holds the restore fence (every ready schedule's
+ *  gate) and the provisioning lock. The logins restore's own transaction and checks (the caller's session,
+ *  still unchanged at this step, and "a server administrator who can sign in remains: the caller"), without its
+ *  logins safety copy: the run's server safety copy holds the directory. */
+export async function replaceDirectoryInRun(payload: import("./directory").DirectoryPayload, actor: import("@/lib/directory/dir-write").ActorClaims) {
+  const { dirPrisma } = await import("@/lib/directory/client");
+  const { replaceDirectory, NO_USABLE_ADMIN } = await import("./directory-restore");
+  const { isServerAdminGuardViolation } = await import("@/lib/directory/logins");
+  const { BackupConflictError } = await import("./format");
+  const { forgetScheduleList } = await import("@/lib/directory/schedules");
+  const ids = (await freshReadySchedules()).map((s) => s.id).sort();
+  try {
+    return await dirPrisma().$transaction(async (tx) => {
+      const db: Db = {
+        query: <T>(sql: string, ...params: unknown[]) => tx.$queryRawUnsafe<T[]>(sql, ...params),
+        exec: (sql: string, ...params: unknown[]) => tx.$executeRawUnsafe(sql, ...params),
+      };
+      return replaceDirectory(db, payload, secrets, { gatedIds: new Set(ids), actor, meta: meta(), writeSafety: async () => "" });
+    }, TX);
+  } catch (e) {
+    if (!(e instanceof BackupFileError) && isServerAdminGuardViolation(e)) throw new BackupConflictError(NO_USABLE_ADMIN);
+    throw e;
+  } finally { forgetScheduleList(); }
 }

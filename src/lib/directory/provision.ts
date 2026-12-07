@@ -12,7 +12,7 @@ import { CompanyDeletedError } from "./deleted-errors";
 import { SCHEDULE_MIGRATIONS } from "./schedule-migrations.generated";
 import { applyScheduleMigrations as applyMigrations, assertNewScheduleSchema, type ScheduleMigration } from "./schedule-migrate";
 export { assertNewScheduleSchema } from "./schedule-migrate";
-import { FIRST_RUN_LOCK_SQL, grantManualView, lockProvisioning, tryLockProvisioning, unlockProvisioning } from "./provision-lock";
+import { FIRST_RUN_LOCK_SQL, SETUP_DONE_SQL, grantManualView, lockProvisioning, tryLockProvisioning, unlockProvisioning } from "./provision-lock";
 import { NotServerAdminError, SessionEndedError, type ActorClaims } from "./dir-write";
 
 // The deploy tool runs before the build writes the generated migrations, so what it shares with
@@ -194,7 +194,7 @@ export const scheduleRowsSql = (schema: string) => {
  *  schedule holds (empty, or erased in that file). Only step 1 writes it (set for a server file, cleared for a
  *  logins file), and only while the server has no login; so once anyone can sign in it never changes, and a
  *  read without a lock is current. */
-export const SETUP_DONE_SQL = `SELECT "setupDoneAt" IS NOT NULL AS done FROM yosched_dir."server_settings" WHERE "id" = 'default'`;
+export { SETUP_DONE_SQL }; // card #778: in provision-lock.ts (the backup service reads it without this module)
 export async function setupDone(client: Pick<Client, "query">): Promise<boolean> {
   return (await client.query<{ done: boolean }>(SETUP_DONE_SQL)).rows[0]?.done === true;
 }
@@ -224,7 +224,11 @@ export async function recheckServerAdmin(client: Pick<Client, "query">, actor: A
 }
 
 export type FlipOptions = {
-  companyId: string; creator: { loginId: string; name: string }; defaultGroups: boolean; inFlip?: ProvisionHooks["inFlip"];
+  companyId: string;
+  /** Card #753 E2: null only for a whole-server run (its RunAuthority was checked once, before its sign-ins step
+   *  ended every session): no authority recheck here and no member added (the run restores the users rows). */
+  creator: { loginId: string; name: string } | null;
+  defaultGroups: boolean; inFlip?: ProvisionHooks["inFlip"];
   /** Card #686: the status the row must still have ('rebuilding' for a rebuilt schedule). */
   expected?: "provisioning" | "rebuilding";
   /** Card #686: recheck this session and server-administrator role inside the flip (Resume, rebuild). */
@@ -265,7 +269,7 @@ export async function flipStepsFor(client: Client, id: string, schema: string, o
   // Card #719: no new schedule in a deleted company (CAN_MANAGE_COMPANY_SQL skips one), except the schedules a
   // rebuild recreates (a server administrator, rechecked in the flip): a deleted company comes back deleted.
   const sql = o.expected === "rebuilding" && o.serverAdmin ? CAN_MANAGE_COMPANY_ANY_SQL : CAN_MANAGE_COMPANY_SQL;
-  const may = await client.query(`${sql} FOR KEY SHARE OF l`, [o.creator.loginId, o.companyId]);
+  const may = o.creator ? await client.query(`${sql} FOR KEY SHARE OF l`, [o.creator.loginId, o.companyId]) : { rowCount: 1 };
   if (!may.rowCount) {
     const gone = (await client.query<{ d: boolean }>(`SELECT "deletedAt" IS NOT NULL AS d FROM yosched_dir."companies" WHERE "id" = $1`, [o.companyId])).rows[0]?.d;
     if (gone) throw new CompanyDeletedError();
@@ -282,10 +286,12 @@ export async function flipStepsFor(client: Client, id: string, schema: string, o
   }
   const admin = (await client.query<{ id: string }>(`SELECT "id" FROM "groups" WHERE "name" = 'Admin'`)).rows[0];
   if (!admin) throw new Error("the new schedule has no Admin group");
-  const mine = await client.query(`UPDATE "users" SET "groupId" = $1, "isActive" = true, "updatedAt" = now() WHERE "loginId" = $2`, [admin.id, o.creator.loginId]);
-  if (!mine.rowCount) {
-    await client.query(`INSERT INTO "users" ("id", "name", "groupId", "loginId", "isActive", "updatedAt") VALUES ($1, $2, $3, $4, true, now())`,
-      [newScheduleId(), o.creator.name, admin.id, o.creator.loginId]);
+  if (o.creator) {
+    const mine = await client.query(`UPDATE "users" SET "groupId" = $1, "isActive" = true, "updatedAt" = now() WHERE "loginId" = $2`, [admin.id, o.creator.loginId]);
+    if (!mine.rowCount) {
+      await client.query(`INSERT INTO "users" ("id", "name", "groupId", "loginId", "isActive", "updatedAt") VALUES ($1, $2, $3, $4, true, now())`,
+        [newScheduleId(), o.creator.name, admin.id, o.creator.loginId]);
+    }
   }
   const live = (await client.query<{ id: string }>(`SELECT "id" FROM yosched_dir."logins" WHERE "id" IN (SELECT "loginId" FROM "users" WHERE "loginId" IS NOT NULL) ORDER BY "id" FOR KEY SHARE`)).rows.map((r) => r.id);
   await client.query(`UPDATE "users" SET "loginId" = NULL, "isActive" = false, "updatedAt" = now() WHERE "loginId" IS NOT NULL AND NOT ("loginId" = ANY($1::text[]))`, [live]);

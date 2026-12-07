@@ -61,6 +61,9 @@ export type ServerBuildHooks = {
   afterSnapshot?: (scheduleId: string, attempt: number) => Promise<void>;
   /** Tests: the size bound (default: the restore limit, 1 GB of JSON). */
   maxBytes?: number;
+  /** Card #753 E2: the safety copy of a whole-server run, which already holds the restore fence (@directory and
+   *  every ready schedule exclusive; the gates are re-entrant). Nothing can change under it: no retry. */
+  held?: boolean;
 };
 
 const byId = <T extends { id: string }>(a: T, b: T) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
@@ -136,6 +139,15 @@ async function buildOnce(attempt: number, hooks: ServerBuildHooks): Promise<Serv
 
 /** The server file's contents, from one directory read and each schedule's own consistent snapshot. */
 export async function buildServerBackup(hooks: ServerBuildHooks = {}): Promise<ServerBackup> {
+  if (hooks.held) {
+    if (gateFor(DIRECTORY_GATE).holding() !== "exclusive") throw new Error("internal: a held server backup outside the restore fence");
+    try {
+      return await buildOnce(0, hooks);
+    } catch (e) {
+      if (e instanceof Changed) throw new Error("internal: the server changed under the restore fence");
+      throw e;
+    }
+  }
   return gateFor(DIRECTORY_GATE).shared(async () => {
     try {
       return await buildOnce(0, hooks);

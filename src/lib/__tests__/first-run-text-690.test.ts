@@ -12,11 +12,10 @@ describe("card #690: the first-run setup page reports what the logins restore sk
     expect(firstRunLoginsText({ logins: 1, renamed: 2 }, true)).not.toMatch(/schedule's backup file|setup code/);
   });
 
-  it("card #753 E1: after a server backup's sign-ins, setup is finished and it says where its schedules are restored (review r1: no schedule step)", () => {
+  it("card #753 E1/E2: after a server backup, setup is finished and every schedule in it is restored (review r1: no schedule step)", () => {
     for (const finished of [false, true]) {
-      const t = firstRunLoginsText({ logins: 3 }, finished, true);
-      expect(t).toMatch(/^3 logins restored\. Setup is finished\. /);
-      expect(t).toMatch(/Sign in.*Admin › Server.*rebuild.*the first schedule too/);
+      const t = firstRunLoginsText({ logins: 3, made: 5, filled: 6 }, finished, true);
+      expect(t).toBe("3 logins restored. Setup is finished: 6 schedules in the file restored (5 made again with their own addresses). Sign in.");
       expect(t).not.toMatch(/setup code/);
     }
   });

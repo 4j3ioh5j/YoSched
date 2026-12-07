@@ -3,7 +3,7 @@
 const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
 
 /** `finished`: the logins backup ended setup (the server had no empty schedule to fill), so no schedule step follows.
- *  `serverFile` (card #753 E1): it was a server backup's sign-ins part; its schedules restore on Admin › Server. */
+ *  `serverFile` (card #753 E1): it was a server backup; E2: its companies and schedules were restored in the same step. */
 export function firstRunLoginsText(counts: Record<string, number> | undefined, finished = false, serverFile = false): string {
   const c = counts ?? {};
   const parts = [`${n(c.logins)} logins restored`];
@@ -16,7 +16,8 @@ export function firstRunLoginsText(counts: Record<string, number> | undefined, f
   if (n(c.erasedEntities)) parts.push(`${c.erasedEntities} ${c.erasedEntities === 1 ? "company or schedule was" : "companies or schedules were"} erased on this server and left as ${c.erasedEntities === 1 ? "it is" : "they are"}`);
   if (n(c.erasedInFileKeptHere)) parts.push(`${c.erasedInFileKeptHere} erased in the backup but still here ${c.erasedInFileKeptHere === 1 ? "was" : "were"} kept`);
   // Card #753 E1 (review r1): a server file always finishes setup (the server says done).
-  if (serverFile) return `${parts.join("; ")}. Setup is finished. Sign in; on Admin › Server, rebuild the companies and schedules from the same server backup, then restore each one from it (Restore one schedule; the first schedule too, when the file has data for it).`;
+  // Card #753 E2: and it restored every company and schedule in it, in the same step.
+  if (serverFile) return `${parts.join("; ")}. Setup is finished: ${n(c.filled) ? `${c.filled} ${c.filled === 1 ? "schedule" : "schedules"}` : "every schedule"} in the file restored${n(c.made) ? ` (${c.made} made again with their own addresses)` : ""}. Sign in.`;
   if (finished) return `${parts.join("; ")}. Setup is finished.`;
   return `${parts.join("; ")}. Now choose the schedule's backup file. The setup code stays the same.`;
 }

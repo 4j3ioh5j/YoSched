@@ -149,7 +149,9 @@ describe("card #612 S3a: T5, source rules", () => {
 
   it("no directory transaction outside dirWrite and the backup service", () => {
     // Card #753: server-auto.ts reads the server's backup state in one read-only snapshot.
-    const allowed = new Set(["lib/directory/dir-write.ts", "lib/backup/service.ts", "lib/backup/server-auto.ts"]);
+    // Card #753 E2: server-restore.ts moves companies and schedules made after the file to Deleted, inside the
+    // whole-server run's restore fence (as service.ts's restores do).
+    const allowed = new Set(["lib/directory/dir-write.ts", "lib/backup/service.ts", "lib/backup/server-auto.ts", "lib/backup/server-restore.ts"]);
     expect(all.filter((x) => /dirPrisma\(\)\.\$transaction/.test(x.text) && !allowed.has(x.f)).map((x) => x.f)).toEqual([]);
   });
 

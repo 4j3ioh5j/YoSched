@@ -41,4 +41,6 @@ export async function unlockProvisioning(client: Client): Promise<void> {
  *  transaction) and by the first-run ("initial") schedule restore, which fills the empty schedule. Held to
  *  commit, so a flip never reads the schedule half-filled, and no table is locked before the directory's
  *  schedules table (the order a directory migration uses: schedules, then schedule tables, then logins). */
+/** Whether setup finished (card #753 E1: a server file at first-run step 1 writes it). */
+export const SETUP_DONE_SQL = `SELECT "setupDoneAt" IS NOT NULL AS done FROM yosched_dir."server_settings" WHERE "id" = 'default'`;
 export const FIRST_RUN_LOCK_SQL = `SELECT pg_advisory_xact_lock(hashtextextended('yosched_dir:first-run:', 0))`;

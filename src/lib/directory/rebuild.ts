@@ -17,6 +17,7 @@
 //   the server-administrator role and first-run setup). A failure keeps the row and its addresses
 //   ('rebuilding': the startup cleanup leaves it) and stops the run; Resume finishes it, Discard removes it.
 
+import { isRunAuthority, type RunAuthority } from "@/lib/backup/run-authority";
 import type { Client } from "pg";
 import type { DirectoryPayload } from "@/lib/backup/directory";
 import { assertAddressInvariant, insertTombstones, validateDirectoryMeta } from "@/lib/backup/directory-meta";
@@ -110,13 +111,15 @@ async function tryInsert(client: Client, sql: string, params: unknown[]): Promis
 }
 
 /** Tx1 on the run's client (which holds the provisioning lock). Returns the schedules to build. */
-async function insertMissing(client: Client, actor: ActorClaims, payload: DirectoryPayload, out: RebuildResult): Promise<{ toBuild: { id: string; companyId: string }[]; creatorName: string }> {
+async function insertMissing(client: Client, who: ActorClaims | RunAuthority, payload: DirectoryPayload, out: RebuildResult): Promise<{ toBuild: { id: string; companyId: string }[]; creatorName: string }> {
   const d = payload.directory!;
   await client.query("BEGIN");
   try {
     for (const step of REBUILD_TX1_LOCKS) await client.query(step.sql);
     await assertFirstRunClosed(client);
-    const { name: creatorName } = await recheckServerAdmin(client, actor);
+    // Card #753 E2: a whole-server run checked its caller once, before its sign-ins step ended every session.
+    const creatorName = isRunAuthority(who) ? who.name : (await recheckServerAdmin(client, who)).name;
+    const by = isRunAuthority(who) ? who.by : who.loginId;
     const db: Db = {
       query: async <T,>(sql: string, ...p: unknown[]) => (await client.query(sql, p)).rows as T[],
       exec: async (sql: string, ...p: unknown[]) => (await client.query(sql, p)).rowCount ?? 0,
@@ -193,7 +196,7 @@ async function insertMissing(client: Client, actor: ActorClaims, payload: Direct
         `SELECT "id" FROM yosched_dir."logins" WHERE "id" = ANY($1::text[]) ORDER BY "id" FOR KEY SHARE`, [[...new Set(admins.map((a) => a.loginId))]])).rows.map((r) => r.id));
       for (const a of admins) {
         if (!present.has(a.loginId)) continue;
-        await client.query(`INSERT INTO yosched_dir."company_admins" ("companyId", "loginId", "createdBy") VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, [a.companyId, a.loginId, actor.loginId]);
+        await client.query(`INSERT INTO yosched_dir."company_admins" ("companyId", "loginId", "createdBy") VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, [a.companyId, a.loginId, by]);
       }
     }
 
@@ -225,15 +228,15 @@ async function dropOwnSchema(client: Client, id: string): Promise<void> {
 /** Build one 'rebuilding' schedule on the run's client (which holds the provisioning lock): its own
  *  half-made storage area dropped, made again from this build's migrations, then the ready flip with
  *  the session, server-administrator and first-run rechecks. */
-async function buildRebuilding(client: Client, s: { id: string; companyId: string }, actor: ActorClaims, creatorName: string, hooks: RebuildHooks): Promise<void> {
+async function buildRebuilding(client: Client, s: { id: string; companyId: string }, who: ActorClaims | RunAuthority, creatorName: string, hooks: RebuildHooks): Promise<void> {
   const schema = assertNewScheduleSchema(`s_${s.id}`);
   await dropOwnSchema(client, s.id);
   await buildScheduleSchema(client, schema);
   if (hooks.beforeFlip) await hooks.beforeFlip(client, schema, s.id);
-  await readyFlip(client, s.id, schema, {
-    companyId: s.companyId, creator: { loginId: actor.loginId, name: creatorName }, defaultGroups: true,
-    expected: "rebuilding", serverAdmin: actor,
-  });
+  await readyFlip(client, s.id, schema, isRunAuthority(who)
+    // Card #753 E2: the run fills it from the file next; no member and no session recheck (see insertMissing).
+    ? { companyId: s.companyId, creator: null, defaultGroups: true, expected: "rebuilding" }
+    : { companyId: s.companyId, creator: { loginId: who.loginId, name: creatorName }, defaultGroups: true, expected: "rebuilding", serverAdmin: who });
 }
 
 /** A run's connection: the provisioning lock (waited for up to 60 s), its timeouts, and an overall
@@ -258,22 +261,34 @@ async function withRunClient<T>(limitMs: number, fn: (client: Client) => Promise
 export async function rebuildFromLoginsBackup(actor: ActorClaims, payload: DirectoryPayload, hooks: RebuildHooks = {}): Promise<RebuildResult> {
   if (payload.format < 5 || !payload.directory) throw new BackupFileError("This logins backup is from an older YoSched: it doesn't list the companies and schedules. Make a new logins backup on the old server.");
   validateDirectoryMeta(payload);
+  return withRunClient(PROVISION_TIMEOUT_MS * Math.max(1, payload.directory.schedules.length), (client) => rebuildOn(client, actor, payload, hooks));
+}
+
+async function rebuildOn(client: Client, who: ActorClaims | RunAuthority, payload: DirectoryPayload, hooks: RebuildHooks): Promise<RebuildResult> {
   const out: RebuildResult = { companies: 0, schedules: 0, skipped: [], skippedAddresses: 0, reserved: 0, erasedInFileKeptHere: 0, done: [], unfinished: [] };
-  return withRunClient(PROVISION_TIMEOUT_MS * Math.max(1, payload.directory.schedules.length), async (client) => {
-    const { toBuild, creatorName } = await insertMissing(client, actor, payload, out);
-    for (const [i, s] of toBuild.entries()) {
-      try {
-        await buildRebuilding(client, s, actor, creatorName, hooks);
-        out.done.push(s.id);
-      } catch (e) {
-        out.error = e instanceof Error ? e.message : String(e);
-        out.unfinished = toBuild.slice(i).map((x) => x.id);
-        console.error(`[schedules] rebuilding schedule ${s.id} failed (Resume or Discard it): ${out.error}`);
-        break;
-      }
+  const { toBuild, creatorName } = await insertMissing(client, who, payload, out);
+  for (const [i, s] of toBuild.entries()) {
+    try {
+      await buildRebuilding(client, s, who, creatorName, hooks);
+      out.done.push(s.id);
+    } catch (e) {
+      out.error = e instanceof Error ? e.message : String(e);
+      out.unfinished = toBuild.slice(i).map((x) => x.id);
+      console.error(`[schedules] rebuilding schedule ${s.id} failed (Resume or Discard it): ${out.error}`);
+      break;
     }
-    return out;
-  });
+  }
+  return out;
+}
+
+/** Card #753 E2: the rebuild inside a whole-server run, on the run's own connection, which already holds the
+ *  provisioning lock (taking it again on another connection would wait on the run itself). The run's authority,
+ *  never a session: the run's sign-ins step ended every session. */
+export async function rebuildInRun(client: Client, authority: RunAuthority, payload: DirectoryPayload, hooks: RebuildHooks = {}): Promise<RebuildResult> {
+  if (!isRunAuthority(authority)) throw new Error("internal: a rebuild in a run needs the run's authority");
+  if (payload.format < 5 || !payload.directory) throw new BackupFileError("This logins backup is from an older YoSched: it doesn't list the companies and schedules. Make a new logins backup on the old server.");
+  validateDirectoryMeta(payload);
+  return rebuildOn(client, authority, payload, hooks);
 }
 
 /** After the lock wait: the row is still 'rebuilding' and the actor still a signed-in server

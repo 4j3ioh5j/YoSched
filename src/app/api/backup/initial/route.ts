@@ -37,7 +37,7 @@ async function handlePOST(req: Request) {
     try {
       // Card #612 S2a r1: the logins backup comes first; the setup code stays valid for the
       // schedule's backup, which follows it (it holds no sign-in details of its own).
-      const { kind, counts, serverFile } = await restoreFirstRun(up.bytes, up.passphrase, up.keyFile, target);
+      const { kind, counts, serverFile, made, filled } = await restoreFirstRun(up.bytes, up.passphrase, up.keyFile, target);
       // `done`: setup is finished (the page offers Sign in), or a schedule's backup comes next.
       if (kind === "directory") {
         // Card #753 slice C: with no empty schedule to fill, setup ends here (it is closed now a login exists).
@@ -45,7 +45,8 @@ async function handlePOST(req: Request) {
         const done = !target || serverFile === true;
         if (done) await removeSetupCode(backupRoot());
         console.log(`[backup] first-run logins restore committed: ${counts.logins} logins`);
-        return NextResponse.json({ ok: true, kind, counts, done, ...(serverFile ? { serverFile: true } : {}) }); // card #753 E1
+        // Card #753 E1; E2: a server file also made and filled every company and schedule.
+        return NextResponse.json({ ok: true, kind, counts: serverFile ? { ...counts, made: made?.length ?? 0, filled: filled?.length ?? 0 } : counts, done, ...(serverFile ? { serverFile: true } : {}) });
       }
       await removeSetupCode(backupRoot());
       console.log(`[backup] first-run restore committed: ${Object.values(counts).reduce((a, b) => a + b, 0)} rows`);

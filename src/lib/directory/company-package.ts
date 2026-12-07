@@ -188,6 +188,12 @@ export function packageLoginIds(admins: string[], schedules: CompanyPackageSched
   return ids;
 }
 
+/** The SMTP password of one schedule's tables cleared (the mail settings switched off where one was set): the
+ *  export does it, and moving a company in from a server file (card #753 E2), which keeps it as stored. */
+export function clearMailPasswords(t: Record<string, Record<string, unknown>[]>): void {
+  if (t.email_settings) t.email_settings = t.email_settings.map((r) => (r.password ? { ...r, password: null, enabled: false } : { ...r, password: null }));
+}
+
 /** Card #753 E1: the package of a company from its parts, the ONE function the export and the server file's
  *  company sections share: who is in it, the links to people no longer here cleared, how each person signs in
  *  (with sign-in details) and the SMTP password (cleared, mail off, unless keepMailPassword: the server file is a
@@ -223,7 +229,7 @@ export function assembleCompanyPackage(o: {
     // A login deleted since the snapshot: its rows travel unlinked, so the package passes its own validator.
     t.users = (t.users ?? []).map((u) => (typeof u.loginId === "string" && !known.has(u.loginId) ? { ...u, loginId: null } : u));
     // The SMTP password is a secret of this server: an export never carries it; the mail settings arrive switched off.
-    if (t.email_settings && !o.keepMailPassword) t.email_settings = t.email_settings.map((r) => (r.password ? { ...r, password: null, enabled: false } : { ...r, password: null }));
+    if (!o.keepMailPassword) clearMailPasswords(t);
   }
   return {
     kind: COMPANY_PACKAGE_KIND,
@@ -421,12 +427,15 @@ export type CompanyImportResult = {
  *  import fills one, and the company administrators matched as its people are. A server administrator only.
  *  All or nothing: nothing is visible until the final transaction commits, and any failure removes it all. */
 export async function importCompanyPackage(
-  o: { bytes: Buffer; passphrase: string; name: string; slug: string; withAccess: boolean; importer: { loginId: string; name: string } },
+  o: { bytes: Buffer; passphrase: string; name: string; slug: string; withAccess: boolean; importer: { loginId: string; name: string };
+    /** Card #753 E2: a server file's section, already decoded (bytes unused), and its schedules that were deleted
+     *  when that file was made (id -> deletedAt): they arrive in Deleted. */
+    decoded?: unknown; deletedThen?: Map<string, string> },
   hooks: CompanyImportHooks = {},
 ): Promise<CompanyImportResult> {
   const me = await dirPrisma().login.findUnique({ where: { id: o.importer.loginId }, select: { isServerAdmin: true } });
   if (!me?.isServerAdmin) throw new NotServerAdminError();
-  const pkg = validateCompanyPackage(await decodeBackup(o.bytes, o.passphrase));
+  const pkg = validateCompanyPackage(o.decoded ?? await decodeBackup(o.bytes, o.passphrase));
 
   const { target, notLinked } = await mapPackageLogins(pkg.logins, o.withAccess, o.importer.loginId);
   // Card #753 D1: with access, a person with no login here whom the file says how to sign in is re-added: a new
@@ -466,6 +475,7 @@ export async function importCompanyPackage(
   const companyId = newScheduleId();
   let companyMade = false;
   const made: { id: string; slug: string; schemaName: string }[] = [];
+  const deletedAt = new Map<string, string>(); // new schedule id -> the file's deletedAt (card #753 E2)
   try {
     // One run at a time, held to the end: every schedule stays provisioning, so no cleanup can fire.
     await lockProvisioning(client, "60s");
@@ -484,6 +494,8 @@ export async function importCompanyPackage(
     for (const [i, s] of pkg.schedules.entries()) {
       const id = newScheduleId();
       made.push({ id, slug: s.slug, schemaName: `s_${id}` }); // recorded before the row exists: cleanup knows it
+      const was = s.id ? o.deletedThen?.get(s.id) : undefined;
+      if (was) deletedAt.set(id, was);
       await makeScheduleSchema(client, { id, companyId, slug: s.slug, name: s.name });
       await fillFromPackage(client, s.backup, target, { afterReplace: hooks.afterReplace ? () => hooks.afterReplace!(i) : undefined });
       await hooks.afterSchedule?.(i);
@@ -532,6 +544,7 @@ export async function importCompanyPackage(
       const added = await insertCompanyAdminsInFlip(client, companyId, adminTargets, o.importer.loginId);
       notAdmins = adminTargets.filter((t) => !added.includes(t));
       await client.query(`UPDATE yosched_dir."schedules" SET "status" = 'ready', "updatedAt" = now() WHERE "id" = ANY($1::text[])`, [ids]);
+      for (const [id, at] of deletedAt) await client.query(`UPDATE yosched_dir."schedules" SET "deletedAt" = $2::timestamptz, "deletedWithCompany" = false WHERE "id" = $1`, [id, at]);
       await client.query("COMMIT");
     } catch (e) {
       await client.query("ROLLBACK").catch(() => {});

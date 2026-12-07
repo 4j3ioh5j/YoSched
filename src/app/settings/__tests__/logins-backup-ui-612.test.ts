@@ -43,7 +43,7 @@ describe("card #686: the logins restore text points to the rebuild", () => {
     expect(ui).not.toMatch(/recreated yet/);
     // Card #753: the restore is on the Server maintenance page itself now.
     expect(ui).toContain("companies or schedules this server doesn't have skipped (rebuild them further down this page, under Server maintenance)");
-    // Card #753 E1: the panel restores parts of a server file; its intro sends missing ones to Rebuild first.
-    expect(ui).toContain("are made with Rebuild, further down this page under Server maintenance; then restore each one here.</p>");
+    // Card #753 E2: the whole-server restore makes the missing ones itself (E1's intro sent them to Rebuild first).
+    expect(ui).toContain("The whole server also makes the companies and schedules in the file that this server doesn&apos;t have.</p>");
   });
 });

@@ -23,13 +23,15 @@ describe("the server backup panel", () => {
         { id: "cy", name: "Company Y", slug: "co-y", deletedThen: true, here: "deleted", schedules: [{ id: "se", name: "E", slug: "e", deletedThen: true, here: "absent" }], notIncluded: [] },
       ],
     } as never);
-    expect(opts.filter((o) => !o.disabled).map((o) => o.value)).toEqual(["signins", "company:cx", "schedule:sa", "schedule:sc"]);
+    // Card #753 E2 adds the whole server, fill and moving a company in.
+    expect(opts.filter((o) => !o.disabled).map((o) => o.value)).toEqual(["server", "signins", "company:cx", "schedule:sa", "schedule:sc", "fill", "move:cx", "move:cy"]);
     expect(opts.find((o) => o.value === "company:cy")).toMatchObject({ disabled: true });
     expect(opts.find((o) => o.value === "schedule:sx")!.why).toMatch(/erased/);
     expect(opts.find((o) => o.value === "schedule:se")!.why).toMatch(/rebuild/i);
-    // Another server's file: sign-ins only (moving a company in comes with the whole-server restore).
+    // Another server's file: sign-ins, and (card #753 E2) moving a company in as a new company.
     const other = restoreOptions({ kind: "server", sameServer: false, companies: [{ id: "cx", name: "X", slug: "x", deletedThen: false, here: "active", schedules: [], notIncluded: [] }] } as never);
-    expect(other.filter((o) => !o.disabled).map((o) => o.value)).toEqual(["signins"]);
+    expect(other.filter((o) => !o.disabled).map((o) => o.value)).toEqual(["signins", "move:cx"]);
+    expect(other.find((o) => o.value === "server")!.why).toMatch(/fresh install/);
   });
 
   it("checks the file and restores one part through the server's routes", () => {

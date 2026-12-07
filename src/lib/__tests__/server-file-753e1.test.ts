@@ -513,23 +513,18 @@ describe("card #753 E1: the server file", () => {
     const svc = await import("@/lib/backup/service");
     await stopServer();
     await startSource();
-    // Step 1 takes the directory part.
+    // Step 1 with the server file does it all (card #753 E2): sign-ins, every schedule made again, every one filled.
     const r = await svc.restoreFirstRun(bytes, PASS, null);
     expect(r).toMatchObject({ kind: "directory", serverFile: true });
     // Step 2 refuses a server file with its sentence.
     await expect(svc.restoreFirstRun(bytes, PASS, null, { id: W.FIRST.id, schemaName: "public" })).rejects.toThrow(/Admin › Server/);
-    const { restoreServerPart, ServerRestoreError } = await sr();
-    // A schedule not here yet: rebuild first.
-    const absent = await restoreServerPart({ part: "schedule", scheduleId: W.A.id, bytes, passphrase: PASS, keyFile: null, actor: await actor() }).catch((x) => x);
-    expect(absent).toBeInstanceOf(ServerRestoreError);
-    expect(absent.message).toMatch(/rebuild from this file first/);
-    // The first schedule (same id on every install), then the rebuild, then every schedule.
-    await restoreServerPart({ part: "schedule", scheduleId: W.FIRST.id, bytes, passphrase: PASS, keyFile: null, actor: await actor() });
+    const { restoreServerPart } = await sr();
+    for (const s of [W.FIRST, W.A, W.B, W.C, W.E]) expect(await hashSchema(s.schemaName)).toEqual(srcHashes[s.id]);
+    // The old manual steps still work after it, and change nothing: the rebuild has nothing left to make, and a
+    // schedule restored again from the same file comes out the same.
     const { readRebuildFile, rebuildFromLoginsBackup } = await import("@/lib/directory/rebuild");
     await rebuildFromLoginsBackup(await actor(), await readRebuildFile(bytes, PASS, null));
-    for (const s of [W.A, W.B, W.C, W.E]) {
-      await restoreServerPart({ part: "schedule", scheduleId: s.id, bytes, passphrase: PASS, keyFile: null, actor: await actor() });
-    }
+    await restoreServerPart({ part: "schedule", scheduleId: W.A.id, bytes, passphrase: PASS, keyFile: null, actor: await actor() });
     for (const s of [W.FIRST, W.A, W.B, W.C, W.E]) expect(await hashSchema(s.schemaName)).toEqual(srcHashes[s.id]);
     expect(await mailPassword(W.A.schemaName)).toBe("smtp-secret");
     const deleted = (await q(`SELECT id FROM yosched_dir.schedules WHERE "deletedAt" IS NOT NULL ORDER BY id`)).rows.map((x) => x.id);

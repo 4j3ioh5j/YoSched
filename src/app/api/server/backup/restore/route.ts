@@ -1,13 +1,15 @@
 import { NextResponse } from "next/server";
 import { exclusiveRoute } from "@/lib/write-gate";
 import { CONFIRM_WORD } from "@/lib/backup/reminder";
+import { checkCompanyInput } from "@/lib/directory/company-admin";
 import { restoreServerPart, type ServerRestoreInput } from "@/lib/backup/server-restore";
 import { choicesField, idField, serverRestoreRefusal, serverUpload } from "@/lib/backup/server-restore-http";
 
 // Card #753 E1: restore ONE part of a server file on Admin › Server: the sign-ins ("signins"), one company
 // ("company", companyId, the erased-schedule choices) or one schedule ("schedule", scheduleId). A Server Admin
 // types REPLACE; a safety copy of what that part replaces is written first. The restore takes the restore
-// fence itself (exclusive), so this route holds no gate meanwhile.
+// fence itself (exclusive), so this route holds no gate meanwhile. Card #753 E2: "server" (the whole server, a
+// server safety copy first), "fill" (every rebuilt schedule) and "move" (a company in as a new company).
 async function handlePOST(req: Request) {
   const up = await serverUpload(req);
   if (up instanceof NextResponse) return up;
@@ -26,6 +28,15 @@ async function handlePOST(req: Request) {
     const scheduleId = idField(up.form, "scheduleId");
     if (!scheduleId) return NextResponse.json({ error: "Choose a schedule." }, { status: 400 });
     input = { ...base, part, scheduleId };
+  } else if (part === "server" || part === "fill") {
+    input = { ...base, part }; // card #753 E2: the whole server; fill every rebuilt schedule
+  } else if (part === "move") {
+    // Card #753 E2: one company's section as a NEW company (this server's file or another's).
+    const companyId = idField(up.form, "companyId");
+    if (!companyId) return NextResponse.json({ error: "Choose a company." }, { status: 400 });
+    const named = checkCompanyInput({ name: up.form.get("name") ?? undefined, slug: up.form.get("slug") ?? undefined }); // as the D1 import
+    if ("error" in named) return NextResponse.json({ error: named.error }, { status: 400 });
+    input = { ...base, part, companyId, ...named, withAccess: up.form.get("withAccess") === "true" };
   } else return NextResponse.json({ error: "Choose what to restore from the file." }, { status: 400 });
   try {
     const r = await restoreServerPart(input);

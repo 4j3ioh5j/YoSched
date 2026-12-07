@@ -12,6 +12,9 @@ import { backupKindOf, restoreGuide, HEAD_BYTES, type BackupKind } from "@/app/s
 // the companies' and schedules' names and addresses, this server's name, id and backup settings, AND every
 // company's data (deleted ones included). Restoring one: check the file, then restore its sign-ins, one
 // company or one schedule from it. Server administrators only (the routes refuse anyone else).
+// Card #753 slice E2: also the whole server (a safety copy of the whole server first, kept on the server and
+// listed here with "Put the server back"), "fill every rebuilt schedule", and moving a company in as a new company
+// (from this server's file or another's).
 
 const MIN_PASS = 12;
 const BTN = "px-3 py-1.5 text-xs bg-blue-600 hover:bg-blue-500 disabled:opacity-40 rounded text-white";
@@ -53,6 +56,9 @@ const WHY: Record<HereState, string | undefined> = {
 export function restoreOptions(f: FileSummary): RestoreOption[] {
   const out: RestoreOption[] = [{ value: "signins", label: "Sign-ins and server settings", disabled: false }];
   if (f.kind !== "server") return out;
+  // Card #753 E2.
+  const other = f.sameServer ? undefined : `${OTHER_SERVER}: set up a fresh install with it, or move its companies in`;
+  out.unshift({ value: "server", label: "The whole server: every company, schedule and sign-in as in the file (what was made since moves to Deleted)", disabled: !!other, why: other });
   for (const c of f.companies) {
     const cWhy = !f.sameServer ? OTHER_SERVER
       : c.here === "deleted" ? "deleted here: bring it back from Deleted first, or restore its schedules one at a time" : WHY[c.here] ?? (c.here === "busy" ? "being imported here" : undefined);
@@ -63,11 +69,26 @@ export function restoreOptions(f: FileSummary): RestoreOption[] {
       out.push({ value: `schedule:${s.id}`, label: `One schedule: ${c.name} › ${s.name}${notes.length ? ` (${notes.join("; ")})` : ""}`, disabled: !!sWhy, why: sWhy });
     }
   }
+  out.push({ value: "fill", label: "Fill every rebuilt schedule from this file (schedules with no staff or shifts that were not restored here yet)", disabled: !!other, why: other });
+  for (const c of f.companies) out.push({ value: `move:${c.id}`, label: `Move in as a new company: ${c.name}`, disabled: false });
   return out;
 }
 
 /** What a part's restore did, in words. */
 export function serverRestoreText(out: Record<string, unknown>): string {
+  if (out.part === "server") {
+    const r = out as unknown as { safetyFile: string; replaced: string[]; made: string[]; movedToDeleted: { companies: string[]; schedules: string[] }; leftOut: { name: string; reason: string }[] };
+    const moved = r.movedToDeleted.companies.length + r.movedToDeleted.schedules.length;
+    return `Restored the whole server: ${r.replaced.length} schedules${r.made.length ? ` (${r.made.length} of them made again)` : ""}.${moved ? ` Made after the file and moved to Deleted: ${r.movedToDeleted.companies.length} companies, ${r.movedToDeleted.schedules.length} schedules.` : ""}${r.leftOut.length ? ` Left out: ${r.leftOut.map((x) => `${x.name} (${x.reason})`).join("; ")}.` : ""} The server as it was is saved as "${r.safetyFile}" (Safety copies, below): putting it back undoes this. Everyone is signed out: taking you to sign in…`;
+  }
+  if (out.part === "fill") {
+    const r = out as unknown as { filled: string[]; skipped: { name: string; reason: string }[] };
+    return `Filled ${r.filled.length} schedules from the file.${r.skipped.length ? ` Not filled: ${r.skipped.map((x) => `${x.name} (${x.reason})`).join("; ")}.` : ""}`;
+  }
+  if (out.part === "move") {
+    const r = out as unknown as { slug: string; schedules: unknown[]; notLinked: unknown[]; reAdded: unknown[] };
+    return `Moved the company in as a new company at "${r.slug}" with ${r.schedules.length} schedules${r.reAdded.length ? `; ${r.reAdded.length} people added` : ""}${r.notLinked.length ? `; ${r.notLinked.length} people not linked` : ""}. Its mail settings arrive switched off (the mail password stays with the server that made the file).`;
+  }
   if (out.part === "company") {
     const r = out as unknown as CompanyCheck & { companyName: string; safetyFile: string };
     const later = r.deletedThen.length ? ` Deleted when the file was made, so not restored here: ${r.deletedThen.map((s) => s.name).join(", ")}. Restore each one's data with One schedule.` : "";
@@ -103,6 +124,12 @@ export function LoginsBackupPanel({ onError }: { onError: (e: string | undefined
   const checked = summary && summary.file === lfile ? summary.s : null;
   const options = checked ? restoreOptions(checked) : [];
   const companyId = choice.startsWith("company:") ? choice.slice(8) : null;
+  const moveId = choice.startsWith("move:") ? choice.slice(5) : null;
+  const [mname, setMname] = useState("");
+  const [mslug, setMslug] = useState("");
+  const [maccess, setMaccess] = useState(true);
+  const [copies, setCopies] = useState<{ name: string; bytes: number; madeAt: string }[] | null>(null);
+  const [back, setBack] = useState<{ name: string; pass: string; confirm: string } | null>(null);
   const companyReady = !companyId || (company?.id === companyId && company.c.erased.every((e) => erased[e.id]));
 
   async function download() {
@@ -162,15 +189,40 @@ export function LoginsBackupPanel({ onError }: { onError: (e: string | undefined
     setBusy("restore"); onError(undefined); setNote(null);
     try {
       const extra: Record<string, string> = { confirm: lconfirm };
-      if (choice === "signins") extra.part = "signins";
+      if (choice === "signins" || choice === "server" || choice === "fill") extra.part = choice;
+      else if (moveId) { extra.part = "move"; extra.companyId = moveId; extra.name = mname; extra.slug = mslug; extra.withAccess = String(maccess); }
       else if (companyId) { extra.part = "company"; extra.companyId = companyId; extra.choices = JSON.stringify(erased); }
       else { extra.part = "schedule"; extra.scheduleId = choice.slice(9); }
       const res = await fetch("/api/server/backup/restore", { method: "POST", body: form(extra) });
-      if (!res.ok) return fail(await errorOf(res));
+      if (!res.ok) {
+        const body = (await res.json().catch(() => null)) as { error?: string; safetyFile?: string } | null;
+        if (body?.safetyFile) void loadCopies(); // a whole-server run stopped: its safety copy is listed below
+        return fail(body?.error ?? `The server answered ${res.status}`);
+      }
       const out = (await res.json()) as Record<string, unknown>;
       setNote({ at: "restore", text: serverRestoreText(out) });
       setLconfirm("");
-      if (out.part === "signins") setTimeout(() => { window.location.href = `${BASE_PATH}/login`; }, 4000);
+      if (out.part === "signins" || out.part === "server") setTimeout(() => { window.location.href = `${BASE_PATH}/login`; }, 4000);
+    } finally { setBusy(null); }
+  }
+
+  async function loadCopies() {
+    const res = await fetch("/api/server/backup/safety");
+    if (!res.ok) return fail(await errorOf(res));
+    setCopies(((await res.json()) as { copies: { name: string; bytes: number; madeAt: string }[] }).copies);
+  }
+
+  async function putBack() {
+    if (!back) return;
+    setBusy("restore"); onError(undefined); setNote(null);
+    try {
+      const fd = new FormData();
+      fd.set("safetyName", back.name); fd.set("passphrase", back.pass); fd.set("confirm", back.confirm);
+      const res = await fetch("/api/server/backup/safety", { method: "POST", body: fd });
+      if (!res.ok) { void loadCopies(); return fail(await errorOf(res)); }
+      setNote({ at: "restore", text: serverRestoreText((await res.json()) as Record<string, unknown>) });
+      setBack(null);
+      setTimeout(() => { window.location.href = `${BASE_PATH}/login`; }, 4000);
     } finally { setBusy(null); }
   }
 
@@ -192,7 +244,7 @@ export function LoginsBackupPanel({ onError }: { onError: (e: string | undefined
 
       <div className="border-t border-slate-700 pt-4 space-y-2">
         <h4 className="font-medium text-slate-200">Restore from a server backup</h4>
-        <p className="text-xs text-slate-500">Choose the file and check it; then restore its sign-ins and server settings, one company, or one schedule. A copy of what that part replaces is saved on the server first, and restoring that copy undoes it. Companies and schedules in the file that this server doesn&apos;t have are made with Rebuild, further down this page under Server maintenance; then restore each one here.</p>
+        <p className="text-xs text-slate-500">Choose the file and check it; then restore the whole server, its sign-ins and server settings, one company or one schedule, fill the schedules a rebuild made, or move a company in as a new company. A copy of what that part replaces is saved on the server first, and restoring that copy undoes it. The whole server also makes the companies and schedules in the file that this server doesn&apos;t have.</p>
         <div className="flex flex-wrap items-center gap-2">
           Server backup file (a logins backup from an earlier YoSched works too):
           <BackupFilePicker file={lfile} onChange={pickLogins} disabled={busy !== null} />
@@ -241,16 +293,42 @@ export function LoginsBackupPanel({ onError }: { onError: (e: string | undefined
                 })}
               </div>
             )}
+            {moveId && (
+              <div className="flex flex-wrap items-center gap-2 text-xs" data-move-part>
+                New company name <input className={`${INPUT} w-48`} aria-label="New company name" value={mname} onChange={(e) => setMname(e.target.value)} disabled={busy !== null} />
+                address <input className={`${INPUT} w-40`} aria-label="New company address" value={mslug} onChange={(e) => setMslug(e.target.value)} disabled={busy !== null} />
+                <label className="flex items-center gap-1"><input type="checkbox" checked={maccess} onChange={(e) => setMaccess(e.target.checked)} disabled={busy !== null} />give its people access (matched by email; missing ones added)</label>
+              </div>
+            )}
             {choice && (
               <label className="flex flex-wrap items-center gap-2">
-                Type {CONFIRM_WORD} to {choice === "signins" ? "replace every login (everyone is signed out)" : companyId ? "replace this company" : "replace this schedule's data"}:
+                Type {CONFIRM_WORD} to {choice === "signins" ? "replace every login (everyone is signed out)" : choice === "server" ? "replace the whole server (everyone is signed out)" : choice === "fill" ? "fill the rebuilt schedules" : moveId ? "make the new company" : companyId ? "replace this company" : "replace this schedule's data"}:
                 <input className={`${INPUT} w-28`} value={lconfirm} onChange={(e) => setLconfirm(e.target.value)} disabled={busy !== null} />
-                <button type="button" className={BTN_DANGER} disabled={busy !== null || lconfirm !== CONFIRM_WORD || !companyReady} onClick={restore}>{busy === "restore" ? "Restoring…" : "Restore"}</button>
+                <button type="button" className={BTN_DANGER} disabled={busy !== null || lconfirm !== CONFIRM_WORD || !companyReady || (!!moveId && (!mname.trim() || !mslug.trim()))} onClick={restore}>{busy === "restore" ? "Restoring…" : "Restore"}</button>
               </label>
             )}
           </div>
         )}
         {note?.at === "restore" && <p className="text-xs text-emerald-400">{note.text}</p>}
+      </div>
+
+      <div className="border-t border-slate-700 pt-4 space-y-2" data-server-safety>
+        <h4 className="font-medium text-slate-200">Safety copies of the whole server</h4>
+        <p className="text-xs text-slate-500">Restoring the whole server first saves the server as it was, here on the server, locked with the passphrase of the file you restored. Putting one back undoes that restore (it saves the server as it is first, too). What was made after the copy moves to Deleted.</p>
+        <button type="button" className={BTN} disabled={busy !== null} onClick={loadCopies}>{copies ? "Refresh" : "Show safety copies"}</button>
+        {copies && copies.length === 0 && <p className="text-xs text-slate-500">None yet.</p>}
+        {copies && copies.map((c) => (
+          <div key={c.name} className="flex flex-wrap items-center gap-2 text-xs">
+            <span>{day(c.madeAt)} ({Math.max(1, Math.round(c.bytes / 1024))} KB)</span>
+            {back?.name === c.name ? (
+              <>
+                <input type="password" autoComplete="off" placeholder="Its passphrase" aria-label="Its passphrase" className={INPUT} value={back.pass} onChange={(e) => setBack({ ...back, pass: e.target.value })} disabled={busy !== null} />
+                Type {CONFIRM_WORD}: <input className={`${INPUT} w-28`} value={back.confirm} onChange={(e) => setBack({ ...back, confirm: e.target.value })} disabled={busy !== null} />
+                <button type="button" className={BTN_DANGER} disabled={busy !== null || !back.pass || back.confirm !== CONFIRM_WORD} onClick={putBack}>{busy === "restore" ? "Putting back…" : "Put the server back to this"}</button>
+              </>
+            ) : <button type="button" className={BTN} disabled={busy !== null} onClick={() => setBack({ name: c.name, pass: "", confirm: "" })}>Put the server back to this…</button>}
+          </div>
+        ))}
       </div>
     </div>
   );
