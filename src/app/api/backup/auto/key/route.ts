@@ -1,28 +1,15 @@
+import { NextResponse } from "next/server";
 import { getSession } from "@/lib/auth-guard";
 import { gated } from "@/lib/write-gate";
-import { createPendingKey } from "@/lib/backup/auto-service";
-import { refusal } from "../../http";
+import { SCHEDULE_KEYS_RETIRED } from "@/lib/backup/auto";
 
-// Card #315: make a new key for automatic backups. The key file is sent once, here, and never
-// kept on the server; the key waits until the admin checks it (../verify).
-async function handlePOST(req: Request) {
+// Card #315 made a schedule's own key here. Card #796 S2: schedule keys are retired (a schedule's automatic files
+// are locked with the server's key and its company's). A page opened before that is told so, after the same
+// permission check as before; nothing is made.
+async function handlePOST(_req: Request) { // eslint-disable-line @typescript-eslint/no-unused-vars
   const { error } = await getSession("data:backup");
   if (error) return error;
-  const body = (await req.json().catch(() => null)) as { passphrase?: unknown } | null;
-  const passphrase = typeof body?.passphrase === "string" ? body.passphrase : "";
-  try {
-    const { keyFile, fileName } = await createPendingKey(passphrase);
-    return new Response(new Uint8Array(keyFile), {
-      status: 200,
-      headers: {
-        "content-type": "application/octet-stream",
-        "content-disposition": `attachment; filename="${fileName}"`,
-        "cache-control": "no-store",
-      },
-    });
-  } catch (e) {
-    return refusal(e);
-  }
+  return NextResponse.json({ error: SCHEDULE_KEYS_RETIRED }, { status: 410 });
 }
 
 export const POST = gated(handlePOST);

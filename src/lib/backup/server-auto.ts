@@ -77,7 +77,8 @@ export function serverJobDeps(): JobDeps {
     recordAttempt: (at) => setServerStatus({ lastAutoAttemptAt: at }),
     // Card #753 E1: the server file (sign-ins and every company), no longer the logins file alone.
     buildPayload: async () => { held = []; const file = await buildServerBackup(); held = scheduleMarks(file); return file; },
-    encode: (payload, key) => encodeServerBackup(() => encodeAutoBackup(payload, key)),
+    // The server's file is locked to the server's own key alone (card #796: it holds every sign-in).
+    encode: (payload, keys) => encodeServerBackup(() => { if (keys.length !== 1) throw new Error("internal: the server's file has one key"); return encodeAutoBackup(payload, keys[0]); }),
     write: async (name, bytes) => { await writeAtomic(dir(), name, bytes); },
     recordSuccess: async (at) => {
       await setServerStatus({ lastAutoSuccessAt: at, lastAutoError: null, lastBackupAt: at });

@@ -3,6 +3,11 @@
 
 import { resolveZone, zonedSlot } from "../time-zone";
 
+/** Card #796 S2: what a schedule's automatic backup records while there is no server key to lock its files with. */
+export const WAITING_FOR_SERVER_KEY = "Automatic backups are waiting for the server's key. A server administrator makes it in Admin › Server";
+/** Card #796 S2: the refusal the old schedule key routes give (a page opened before S2 may still call them). */
+export const SCHEDULE_KEYS_RETIRED = "A schedule no longer has a key of its own: its automatic backups are locked with the server's key (and the company's, once it has one). Reload the page.";
+
 export type AutoSettings = {
   autoEnabled: boolean;
   autoTime: string; // "HH:MM", wall clock in the Settings time zone (card #320)
@@ -14,6 +19,8 @@ export type AutoSettings = {
   keyId: string | null;
   keyCreatedAt: Date | null;
   verifiedAt: Date | null;
+  /** Card #796: when a person last switched it (null = never). Counts as the start for the 2-day note when there is no key of its own. */
+  autoChosenAt?: Date | null;
 };
 export type AutoStatus = { lastAutoSuccessAt: Date | null; lastAutoAttemptAt: Date | null; lastAutoError: string | null };
 
@@ -27,9 +34,12 @@ export const RETRY_MS = 60 * 60_000;
 /** No success for this long shows the amber note. */
 export const STALE_MS = 48 * 60 * 60_000;
 
-/** Due: switched on with a key, no success since the last scheduled time, and no failed try in the last hour. */
-export function autoDue(now: Date, s: AutoSettings, st: AutoStatus, zone: string = "UTC"): boolean {
-  if (!s.autoEnabled || !s.publicKey || !s.keyId) return false;
+/** Due: switched on with a key, no success since the last scheduled time, and no failed try in the last hour.
+ *  Card #796 S2: ownKey false (a schedule's job, locked to the server's key) needs no key of its own: the job
+ *  itself records when there is no server key to lock with. */
+export function autoDue(now: Date, s: AutoSettings, st: AutoStatus, zone: string = "UTC", opts: { ownKey?: boolean } = {}): boolean {
+  if (!s.autoEnabled) return false;
+  if ((opts.ownKey ?? true) && (!s.publicKey || !s.keyId)) return false;
   const slot = zonedSlot(now, s.autoTime, resolveZone(zone)).getTime();
   if (st.lastAutoSuccessAt && st.lastAutoSuccessAt.getTime() >= slot) return false;
   if (st.lastAutoAttemptAt && st.lastAutoAttemptAt.getTime() >= slot && now.getTime() - st.lastAutoAttemptAt.getTime() < RETRY_MS) return false;
@@ -39,8 +49,9 @@ export function autoDue(now: Date, s: AutoSettings, st: AutoStatus, zone: string
 /** The amber note's sentence, or null when all is well (or automatic backups are off). */
 export function autoHealth(now: Date, s: AutoSettings, st: AutoStatus): string | null {
   if (!s.autoEnabled) return null;
+  if (st.lastAutoError === WAITING_FOR_SERVER_KEY) return WAITING_FOR_SERVER_KEY; // card #796 S2: not a failure
   if (st.lastAutoError) return `The last automatic backup failed: ${st.lastAutoError}`;
-  const ref = st.lastAutoSuccessAt ?? s.verifiedAt;
+  const ref = st.lastAutoSuccessAt ?? s.verifiedAt ?? s.autoChosenAt ?? null;
   if (!ref || now.getTime() - ref.getTime() > STALE_MS) return "No automatic backup has succeeded for 2 days";
   return null;
 }

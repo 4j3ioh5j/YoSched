@@ -1,4 +1,4 @@
-import { autoDue, autoFileName, planPrune, type AutoSettings, type AutoStatus } from "./auto";
+import { WAITING_FOR_SERVER_KEY, autoDue, autoFileName, planPrune, type AutoSettings, type AutoStatus } from "./auto";
 import { BackupFileError, type PublicKeyInfo } from "./format";
 import { GateBusyError, GateDrainTimeoutError } from "../write-gate";
 
@@ -11,15 +11,20 @@ import { GateBusyError, GateDrainTimeoutError } from "../write-gate";
 //   write the file whole → record the success → prune old automatic files.
 // Any failure before the write leaves no file and prunes nothing.
 
-/** zone: the Settings time zone (card #320), read with the settings; the backup time is a wall clock in it. */
-export type AutoState = { settings: AutoSettings; status: AutoStatus; zone: string };
+/** zone: the Settings time zone (card #320), read with the settings; the backup time is a wall clock in it.
+ *  keys (card #796 S2): a schedule's job is handed the keys its file is locked to (the server's, then its
+ *  company's), read with the settings under the gate; none means there is no server key yet. Left out, the job
+ *  locks with the settings' own key (the server's job). */
+export type AutoState = { settings: AutoSettings; status: AutoStatus; zone: string; keys?: PublicKeyInfo[] };
+const isDue = (at: Date, s: AutoState) => autoDue(at, s.settings, s.status, s.zone, { ownKey: s.keys === undefined });
 export type JobDeps = {
   now(): Date;
   exclusive<T>(fn: () => Promise<T>): Promise<T>;
   readState(): Promise<AutoState>;
   recordAttempt(at: Date): Promise<void>;
   buildPayload(): Promise<unknown>;
-  encode(payload: unknown, key: PublicKeyInfo): Promise<Buffer>;
+  /** Card #796 S2: every key the file is locked to (one or more). */
+  encode(payload: unknown, keys: PublicKeyInfo[]): Promise<Buffer>;
   write(name: string, bytes: Buffer): Promise<void>;
   recordSuccess(at: Date): Promise<void>;
   recordFailure(at: Date, error: string): Promise<void>;
@@ -47,12 +52,15 @@ function reason(e: unknown): string {
 export async function runAutoBackup(deps: JobDeps): Promise<RunResult> {
   return deps.exclusive(async () => {
     const at = deps.now();
-    const { settings, status, zone } = await deps.readState();
-    if (!autoDue(at, settings, status, zone)) return "not-due";
+    const state = await deps.readState();
+    const { settings } = state;
+    if (!isDue(at, state)) return "not-due";
     await deps.recordAttempt(at);
     try {
-      const key: PublicKeyInfo = { publicKey: settings.publicKey!, keyId: settings.keyId!, keyCreatedAt: (settings.keyCreatedAt ?? at).toISOString() };
-      const bytes = await deps.encode(await deps.buildPayload(), key);
+      const keys: PublicKeyInfo[] = state.keys
+        ?? [{ publicKey: settings.publicKey!, keyId: settings.keyId!, keyCreatedAt: (settings.keyCreatedAt ?? at).toISOString() }];
+      if (!keys.length) throw new BackupFileError(WAITING_FOR_SERVER_KEY); // nothing built, nothing written
+      const bytes = await deps.encode(await deps.buildPayload(), keys);
       await deps.cleanPartials();
       await deps.write(autoFileName(at), bytes);
       await deps.recordSuccess(at);
@@ -93,8 +101,8 @@ export async function autoTick(deps: JobDeps, scheduleKey = "default"): Promise<
   if (st.running.has(scheduleKey)) return "busy";
   const run = (async (): Promise<RunResult> => {
     try {
-      const { settings, status, zone } = await deps.readState();
-      if (!autoDue(deps.now(), settings, status, zone)) return "not-due";
+      const state = await deps.readState(); // read first, then the clock (as before S2)
+      if (!isDue(deps.now(), state)) return "not-due";
       return await runAutoBackup(deps);
     } catch (e) {
       if (e instanceof GateBusyError || e instanceof GateDrainTimeoutError) {

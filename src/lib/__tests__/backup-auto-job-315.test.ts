@@ -32,7 +32,7 @@ function setup(over: Partial<JobDeps> = {}) {
     },
     recordAttempt: async (at) => { w.events.push("attempt"); w.status.lastAutoAttemptAt = at; },
     buildPayload: async () => { w.events.push("build"); return { format: 1, tables: {} }; },
-    encode: async (_p, key) => { w.events.push(`encode:${key.keyId}`); encoded.push(key); return Buffer.from("file"); },
+    encode: async (_p, [key]) => { w.events.push(`encode:${key.keyId}`); encoded.push(key); return Buffer.from("file"); },
     write: async (name) => { w.events.push(`write:${name}`); w.files.push(name); },
     recordSuccess: async (at) => { w.events.push("success"); w.status.lastAutoSuccessAt = at; w.status.lastAutoError = null; },
     recordFailure: async (at, err) => { w.events.push(`failure:${err}`); w.status.lastAutoError = err; },

@@ -24,6 +24,8 @@ export type AutoView = {
   keepDaily: number; keepWeekly: number; keepMonthly: number; keepSafety: number;
   key: { keyId: string; createdAt: string | null; verifiedAt: string | null } | null;
   pendingKey: { keyId: string; createdAt: string | null } | null;
+  /** Card #796 S2: a schedule's view only: the keys its automatic files are locked to (it has no key controls). */
+  lockedTo?: LockedTo;
   lastSuccessAt: string | null;
   lastAttemptAt: string | null;
   lastError: string | null;
@@ -33,6 +35,18 @@ export type AutoView = {
   keyFilesInFolder: string[];
   folderError: string | null;
 };
+
+type LockedKey = { keyId: string; createdAt: string };
+export type LockedTo = { server: LockedKey | null; company: LockedKey | null };
+
+/** Card #796 S2: which keys lock a schedule's automatic backups, in one sentence. */
+export function lockSentence(l: LockedTo, zone: string): string {
+  if (!l.server) return "No automatic backup can be made until a server administrator makes the server's key in Admin › Server.";
+  const server = `the server's key (made ${day(l.server.createdAt, zone)})`;
+  return l.company
+    ? `Locked with ${server} and the company's key (made ${day(l.company.createdAt, zone)}). Either key file opens them.`
+    : `Locked with ${server}. Its key file opens them.`;
+}
 
 // Card #753: timeZone is the server's own zone (Admin › Server); a schedule's comes from its Settings.
 type Form = { autoTime: string; timeZone: string; keepDaily: string; keepWeekly: string; keepMonthly: string; keepSafety: string };
@@ -205,7 +219,7 @@ export function AutoBackupSection({ onError, api = "/api/backup/auto", serverZon
   if (!view || !form) return <p className="text-sm text-slate-500">Loading…</p>;
   const dirty = JSON.stringify(form) !== JSON.stringify(formOf(view));
   const kpassOk = kpass.length >= MIN_PASS && kpass === kpass2;
-  const canEnable = !!view.key?.verifiedAt;
+  const canEnable = !!view.lockedTo || !!view.key?.verifiedAt;
   const field = (k: keyof Form, label: string, w = "w-16") => (
     <label className="flex items-center gap-2">
       <input className={`${INPUT} ${w}`} inputMode="numeric" value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} disabled={busy !== null} />
@@ -236,7 +250,12 @@ export function AutoBackupSection({ onError, api = "/api/backup/auto", serverZon
           {view.enabled ? `, every day at ${view.autoTime} ${zoneLabel(new Date(), view.zone)}.` : "."}</p>
         <p>Last automatic backup: {stamp(view.lastSuccessAt, view.zone)}{view.lastError && view.lastAttemptAt ? `; last try ${stamp(view.lastAttemptAt, view.zone)} failed` : ""}.</p>
         <p>Folder on the server: <span className="font-mono text-xs text-slate-200">{view.folder}</span> ({view.autoFiles} automatic {view.autoFiles === 1 ? "backup" : "backups"} kept).</p>
-        <p>Key: {view.key ? `made ${day(view.key.createdAt, view.zone)} (${view.key.keyId})` : "none yet"}.</p>
+        {view.lockedTo
+          ? <>
+              <p data-locked-to>{lockSentence(view.lockedTo, view.zone)}</p>
+              {view.key && <p className="text-xs text-slate-500">Older automatic backups, made before the server&apos;s key locked them, open with this schedule&apos;s old key file (made {day(view.key.createdAt, view.zone)}). Keep it until those have been removed.</p>}
+            </>
+          : <p>Key: {view.key ? `made ${day(view.key.createdAt, view.zone)} (${view.key.keyId})` : "none yet"}.</p>}
         <div className="flex gap-2 pt-1">
           {view.enabled
             ? <button type="button" className={BTN_QUIET} disabled={busy !== null} onClick={() => put({ enabled: false }, "toggle")}>Switch off</button>
@@ -244,6 +263,7 @@ export function AutoBackupSection({ onError, api = "/api/backup/auto", serverZon
         </div>
       </div>
 
+      {!view.lockedTo && (
       <div className="space-y-2">
         <h5 className="font-medium text-slate-200">{view.key ? "Make a new key" : "Make the key"}</h5>
         <p className="text-xs text-slate-500">
@@ -260,8 +280,9 @@ export function AutoBackupSection({ onError, api = "/api/backup/auto", serverZon
         {kpass2 && kpass !== kpass2 && <p className="text-xs text-amber-400">The two passphrases differ.</p>}
         {kpass && kpass.length < MIN_PASS && <p className="text-xs text-slate-500">At least {MIN_PASS} characters.</p>}
       </div>
+      )}
 
-      {view.pendingKey && (
+      {!view.lockedTo && view.pendingKey && (
         <div className="space-y-2 rounded border border-slate-700 p-3">
           <h5 className="font-medium text-slate-200">Check the new key ({view.pendingKey.keyId})</h5>
           <p className="text-xs text-slate-500">

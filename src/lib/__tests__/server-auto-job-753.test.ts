@@ -50,7 +50,7 @@ describe("the server's automatic backup job", () => {
     const d = serverJobDeps();
     await d.exclusive(async () => { st.held = gateFor(DIRECTORY_GATE).holding(); });
     expect(st.held).toBe("shared");
-    const bytes = await d.encode(await d.buildPayload(), { keyId: "k" } as never);
+    const bytes = await d.encode(await d.buildPayload(), [{ keyId: "k" }] as never);
     expect(bytes.toString()).toBe("server-backup"); // card #753 E1: the server file, not the logins file
     await d.write("auto-x.yosched-backup", bytes);
     await d.list();

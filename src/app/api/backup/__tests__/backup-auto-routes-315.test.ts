@@ -73,23 +73,13 @@ describe("automatic backup routes (card #315)", () => {
     expect((await res.json()).error).toMatch(/Make a key/);
   });
 
-  it("a new key is downloaded as its key file, never cached", async () => {
-    const res = await makeKey(json("POST", { passphrase: "correct horse battery" }));
-    expect(res.status).toBe(200);
-    expect(res.headers.get("content-disposition")).toContain("YoSched key 2026-11-17 abcdef0123456789.yosched-key");
-    expect(res.headers.get("cache-control")).toBe("no-store");
-    h.makeKey.mockRejectedValueOnce(new BackupFileError("The passphrase must be at least 12 characters"));
-    expect((await makeKey(json("POST", { passphrase: "x" }))).status).toBe(422);
-  });
-
-  it("checking a key: needs both parts, refuses an oversized file before reading it", async () => {
-    expect((await verify(keyForm(20, ""))).status).toBe(400);
-    expect((await verify(keyForm(17 * 1024))).status).toBe(413);
+  it("card #796 S2: schedule keys are retired; making or checking one is refused (410) after the permission check", async () => {
+    for (const res of [await makeKey(json("POST", { passphrase: "correct horse battery" })), await verify(keyForm())]) {
+      expect(res.status).toBe(410);
+      expect((await res.json()).error).toMatch(/locked with the server's key/);
+    }
+    expect(h.makeKey).not.toHaveBeenCalled();
     expect(h.verify).not.toHaveBeenCalled();
-    expect((await verify(keyForm())).status).toBe(200);
-    expect(h.verify).toHaveBeenCalledWith(expect.any(Buffer), "correct horse battery");
-    h.verify.mockRejectedValueOnce(new BackupFileError("Wrong passphrase, or the key file is damaged"));
-    expect((await verify(keyForm())).status).toBe(422);
   });
 
   it("restore and check pass an attached key file along", async () => {
