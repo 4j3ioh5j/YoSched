@@ -26,6 +26,14 @@ const formOf = (v: CompanyAutoView): CompanyAutoForm => ({
 });
 const sameForm = (a: CompanyAutoForm, b: CompanyAutoForm) => (Object.keys(a) as (keyof CompanyAutoForm)[]).every((k) => a[k] === b[k]);
 
+/** Review #5322: the form after a new view is read. An unsaved change stays while the saved settings it was made from
+ *  are unchanged (a reread after the company's key changed, or after switching on or off, even with a new version);
+ *  settings saved elsewhere replace it, as the draft was made from the old ones. */
+export function formAfterRead(form: CompanyAutoForm | null, prev: CompanyAutoView | null, next: CompanyAutoView): CompanyAutoForm {
+  if (!form || !prev) return formOf(next);
+  return sameForm(formOf(prev), formOf(next)) ? form : formOf(next);
+}
+
 /** What Save sends: the time and zone (null = the server's), the keep counts, and the version the page showed. */
 export function companyAutoBody(f: CompanyAutoForm, versionAtLoad: string | null) {
   return {
@@ -95,7 +103,14 @@ export function CompanyAutoSection({ companyId, refresh = 0, initial }: { compan
     const a = await viewAnswer(res);
     return "view" in a ? { view: a.view, files: list } : { error: a.error };
   }
-  const shown = (v: CompanyAutoView) => { setView(v); setForm(formOf(v)); };
+  const viewNow = useRef<CompanyAutoView | null>(initial?.view ?? null); // the view the form was last fitted to
+  /** keep: an unsaved change may stay (formAfterRead); false only for Save's own answer, which holds what was saved. */
+  const shown = (v: CompanyAutoView, keep = true) => {
+    const prev = viewNow.current;
+    viewNow.current = v;
+    setView(v);
+    setForm((f) => (keep ? formAfterRead(f, prev, v) : formAfterRead(null, null, v)));
+  };
   const show = (mine: number) => (r: Awaited<ReturnType<typeof read>>) => {
     if (!alive.current || mine !== seq.current) return;
     if ("view" in r) { shown(r.view); setFiles(r.files); } else setError(r.error);
@@ -110,7 +125,7 @@ export function CompanyAutoSection({ companyId, refresh = 0, initial }: { compan
   }, [companyId, refresh]);
 
   /** A change's answer is the new view (or a refusal); a 409 means the page was out of date, so it is read again. */
-  async function put(body: unknown, kind: "toggle" | "save", done: string) {
+  async function put(body: unknown, kind: "toggle" | "save", done: string, keep = true) {
     setBusy(kind); setError(null); setNote(null);
     try {
       const res = await fetch(api, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
@@ -118,7 +133,7 @@ export function CompanyAutoSection({ companyId, refresh = 0, initial }: { compan
       if (!alive.current) return;
       if ("error" in a) { setError(a.error); if (a.status === 409) await reload(); return; }
       seq.current++;
-      shown(a.view);
+      shown(a.view, keep);
       setNote(done);
     } finally { if (alive.current) setBusy(null); }
   }
@@ -173,7 +188,7 @@ export function CompanyAutoSection({ companyId, refresh = 0, initial }: { compan
             </div>
             <p className="text-xs text-slate-500">The newest file is always kept.</p>
             <button type="button" className={BTN} disabled={busy !== null || sameForm(form, formOf(view))}
-              onClick={() => void put(companyAutoBody(form, view.version), "save", "Saved.")}>{busy === "save" ? "Saving…" : "Save"}</button>
+              onClick={() => void put(companyAutoBody(form, view.version), "save", "Saved.", false)}>{busy === "save" ? "Saving…" : "Save"}</button>
           </div>
 
           <div className="space-y-2" data-company-auto-files="">

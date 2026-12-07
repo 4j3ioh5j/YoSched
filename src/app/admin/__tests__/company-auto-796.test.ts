@@ -7,7 +7,7 @@ import path from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { CompanyAutoView } from "@/lib/backup/company-auto";
-import { CompanyAutoSection, companyAutoBody, companyAutoSentence, companyFileHref, fetchCompanyBackups, viewAnswer } from "../[company]/company-auto";
+import { CompanyAutoSection, companyAutoBody, companyAutoSentence, companyFileHref, fetchCompanyBackups, formAfterRead, viewAnswer } from "../[company]/company-auto";
 
 const NOW = new Date("2026-12-07T12:00:00Z");
 const server = { keyId: "5555555555555555", createdAt: "2026-11-17T01:00:00.000Z" };
@@ -125,5 +125,28 @@ describe("card #796 S4b: a broken or cut-off answer is an error, never a hang (r
     expect(await viewAnswer(res("null"))).toEqual({ error: "The server's answer couldn't be read. Reload the page." });
     expect(await viewAnswer(res(JSON.stringify({ error: "Forbidden" }), 403))).toEqual({ error: "Forbidden", status: 403 });
     expect(await viewAnswer(res("<html>", 502))).toEqual({ error: "The server answered 502", status: 502 });
+  });
+});
+
+describe("card #796 S4b: an unsaved change survives a reread (review #5322)", () => {
+  const saved = { autoTime: "", timeZone: "", keepDaily: "7", keepWeekly: "4", keepMonthly: "12" };
+  const draft = { ...saved, autoTime: "06:30" };
+  it("a reread after the key changed (same settings, even a new version) keeps the draft", () => {
+    expect(formAfterRead(draft, base, { ...base, lockedTo: { server, company } })).toEqual(draft);
+    expect(formAfterRead(draft, base, { ...base, enabled: false, version: "2026-12-07T11:00:00.000Z" })).toEqual(draft);
+  });
+  it("settings saved elsewhere replace the draft (it was made from the old ones)", () => {
+    expect(formAfterRead(draft, base, { ...base, keepDaily: 3, version: "2026-12-07T11:00:00.000Z" })).toEqual({ ...saved, keepDaily: "3" });
+    expect(formAfterRead(draft, base, { ...base, timeZone: "America/New_York", zone: "America/New_York" })).toEqual({ ...saved, timeZone: "America/New_York" });
+  });
+  it("no draft, or nothing read before: the form shows what is saved", () => {
+    expect(formAfterRead(saved, base, { ...base, keepDaily: 3 })).toEqual({ ...saved, keepDaily: "3" });
+    expect(formAfterRead(null, null, base)).toEqual(saved);
+    expect(formAfterRead(draft, null, base)).toEqual(saved);
+  });
+  it("only Save's own answer replaces the form outright; every other answer goes through formAfterRead", () => {
+    const src = readFileSync(path.join(__dirname, "../[company]/company-auto.tsx"), "utf8");
+    expect(src.match(/setForm\(formOf\(/g)).toBeNull();
+    expect(src).toMatch(/"save", "Saved\.", false\)/);
   });
 });
