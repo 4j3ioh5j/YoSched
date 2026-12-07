@@ -40,7 +40,7 @@ const footprint = async () => ({
 });
 const unreadable = () => new ReadableStream({ pull() { throw new Error("the body was read"); } });
 type Hooks = Record<string, (i?: number) => Promise<void>>;
-type Pkg = { kind: string; packageFormat: number; company: { slug: string; name: string }; logins: { id: string; email: string | null; name: string }[]; companyAdmins: string[];
+type Pkg = { kind: string; packageFormat: number; company: { slug: string; name: string }; logins: { id: string; email: string | null; name: string; signIn?: unknown }[]; companyAdmins: string[];
   schedules: { slug: string; name: string; backup: { migrations: string[]; counts: Record<string, number>; tables: Record<string, Record<string, unknown>[]> } }[] };
 
 /** A hook that stops the run until open() is called; `at` resolves when the run reaches it. */
@@ -123,15 +123,18 @@ const form = (fields: Record<string, string>, bytes?: Buffer) => {
 };
 
 describe("card #612 S5b: exporting a company package", () => {
-  it("holds every schedule (in address order), the company's administrators, and no sign-in detail or server secret (PLAN test 6)", async () => {
+  it("holds every schedule (in address order), the company's administrators, and no server secret; sign-in details only as card #753 D1 allows (PLAN test 6)", async () => {
     const p = await companyPkg();
     expect(p.kind).toBe("company-package");
     expect(p.schedules.map((s) => s.slug)).toEqual([(await q(`SELECT slug FROM yosched_dir.schedules WHERE id = $1`, [SRC])).rows[0].slug, "zz-second"]);
     expect([...p.companyAdmins].sort()).toEqual(["lca", "lmix"]);
     expect(p.logins.find((l) => l.id === "lmix")?.email).toBe("User-5@Example.com"); // never lowercased
     const text = JSON.stringify(p);
-    for (const secret of ["DIR-HASH-SECRET", "DIR-TOTP-SECRET", "ROW-HASH-SECRET", "ROW-TOTP-SECRET", "SMTP-SECRET-VALUE", "SMTP-SECRET-TWO"]) expect(text).not.toContain(secret);
-    for (const l of p.logins) expect(Object.keys(l).sort()).toEqual(["email", "id", "name"]);
+    // Card #753 D1: a Server Admin's file says how each person signs in (the login's own hash; 2FA is off
+    // here, so no key), and never the old per-schedule copies or the mail password.
+    for (const secret of ["DIR-TOTP-SECRET", "ROW-HASH-SECRET", "ROW-TOTP-SECRET", "SMTP-SECRET-VALUE", "SMTP-SECRET-TWO"]) expect(text).not.toContain(secret);
+    expect(p.logins.find((l) => l.id === "ladmin")).toEqual(expect.objectContaining({ signIn: { passwordHash: "DIR-HASH-SECRET", totp: { enabled: false, secret: null }, mustChangePassword: false } }));
+    for (const l of p.logins) expect(Object.keys(l).sort()).toEqual(["email", "id", "name", "signIn"]);
     for (const s of p.schedules) expect(s.backup.tables.email_settings).toEqual([expect.objectContaining({ password: null, enabled: false })]);
     expect((await q(`SELECT password FROM ${S2}.email_settings`)).rows[0].password).toBe("SMTP-SECRET-TWO"); // the source is untouched
   }, 60_000);
@@ -256,7 +259,7 @@ describe("card #612 S5b: checking a company package (PLAN tests 8-11)", () => {
     expect(() => validateCompanyPackage(broken((p) => { two(p).migrations.pop(); }))).toThrow(/older YoSched/);
     expect(() => validateCompanyPackage(broken((p) => { two(p).migrations.push("29990101000000_from_the_future"); }))).toThrow(/newer YoSched/);
     expect(() => validateCompanyPackage(broken((p) => { two(p).migrations.pop(); }))).toThrow(BackupConflictError);
-    expect(() => validateCompanyPackage(broken((p) => { p.packageFormat = 2; }))).toThrow(BackupConflictError);
+    expect(() => validateCompanyPackage(broken((p) => { p.packageFormat = 3; }))).toThrow(BackupConflictError); // card #753 D1: 2 is this build's
   });
 
   it.each([

@@ -108,8 +108,12 @@ export function CompaniesView({ view = "admin", isServerAdmin, companies, rebuil
 
   // Card #612 S5b: company packages.
   const [companyChecked, setCompanyChecked] = useState<{ company: { slug: string; name: string }; schedules: { slug: string; name: string }[]; logins: number; matchedHere: number;
-    companyAdmins: number; companyAdminsMatchedHere: number } | null>(null);
-  const [companyImported, setCompanyImported] = useState<{ slug: string; schedules: { slug: string; address: string }[]; notLinked: Person[]; adminsNotLinked: Person[] } | null>(null);
+    companyAdmins: number; companyAdminsMatchedHere: number; createdAt: string;
+    // Card #753 D1: where the file came from, and whether it can re-add people.
+    packageFormat: number; server: { id: string; name: string } | null; sameServer: boolean; signInDetails: boolean;
+    companyHere: { slug: string; name: string } | null; reAddable: number } | null>(null);
+  const [companyImported, setCompanyImported] = useState<{ slug: string; schedules: { slug: string; address: string }[]; notLinked: Person[]; adminsNotLinked: Person[];
+    reAdded?: { email: string; name: string }[] } | null>(null);
   const companyImportForm = useRef<HTMLFormElement>(null);
   const [rebuilt, setRebuilt] = useState<Rebuilt | null>(null);
 
@@ -248,8 +252,8 @@ export function CompaniesView({ view = "admin", isServerAdmin, companies, rebuil
           {open === "import-company" && (
             <ActionPanel title="Import a company">
               <p className="text-sm text-slate-400">
-                A company package exported on another server becomes a new company here, with all its schedules, or nothing at all if any part fails.
-                Nothing that exists is changed. While it runs, no other schedule can be made on this server.
+                Move a company in: a company package exported on another server becomes a new company here, with all its schedules, or nothing at all if any part
+                fails. People who already have a login here keep it exactly as it is. While it runs, no other schedule can be made on this server.
               </p>
               {companyImported ? (
                 <div role="status" className="space-y-2 rounded-md border border-emerald-700 p-4 text-sm text-slate-200" data-company-imported>
@@ -257,6 +261,14 @@ export function CompaniesView({ view = "admin", isServerAdmin, companies, rebuil
                   <ul className="list-disc pl-5">
                     {companyImported.schedules.map((x) => <li key={x.address}><a className="text-sky-400 hover:underline" href={`${BASE_PATH}/${x.address}`}>/{x.address}</a></li>)}
                   </ul>
+                  {(companyImported.reAdded ?? []).length > 0 && (
+                    <>
+                      <p>These people had no login here and were added from the file, with the password and two-factor sign-in they had there:</p>
+                      <ul className="list-disc pl-5" data-company-readded>
+                        {(companyImported.reAdded ?? []).map((n) => <li key={n.email}>{n.name} <span className="text-slate-500">{n.email}</span></li>)}
+                      </ul>
+                    </>
+                  )}
                   {companyImported.adminsNotLinked.length > 0 && (
                     <>
                       <p>These company administrators were not made administrators here:</p>
@@ -294,10 +306,26 @@ export function CompaniesView({ view = "admin", isServerAdmin, companies, rebuil
                       <p>{companyChecked.company.name}: {companyChecked.schedules.length} schedules, {companyChecked.logins} people ({companyChecked.matchedHere} with a login here),
                         {" "}{companyChecked.companyAdmins} company administrators ({companyChecked.companyAdminsMatchedHere} with a login here).</p>
                       <ul className="list-disc pl-5">{companyChecked.schedules.map((x) => <li key={x.slug}>{x.name} <span className="text-slate-500">/{x.slug}</span></li>)}</ul>
+                      <p className="mt-2" data-import-company-source>
+                        {companyChecked.server
+                          ? <>Exported from the server &ldquo;{companyChecked.server.name}&rdquo;{companyChecked.sameServer ? " (this server)" : ""} on {formatWhen(companyChecked.createdAt, zone)}.</>
+                          : <>Exported by an older YoSched, which doesn&apos;t record the server or how people sign in.</>}
+                      </p>
+                      {companyChecked.companyHere && (
+                        <p className="mt-1 text-amber-300" data-import-company-here>
+                          This company is still on this server, as /{companyChecked.companyHere.slug}. Importing the file makes a separate copy with a new address;
+                          it doesn&apos;t change /{companyChecked.companyHere.slug}.
+                        </p>
+                      )}
+                      {companyChecked.server && (companyChecked.signInDetails
+                        ? <p className="mt-1">The file has everyone&apos;s sign-in details (a server administrator exported it).
+                            {companyChecked.reAddable > 0 && <> {plural(companyChecked.reAddable, "person", "people")} with no login here will be added, with the password and two-factor sign-in they had there, when you give access.</>}</p>
+                        : <p className="mt-1">The file has no sign-in details (a company administrator exported it): people with no login here can&apos;t be added from it.</p>)}
                     </div>
                   )}
                   <NameAndAddress nameLabel="Company name" maxName={100} prefix={`${BASE_PATH}/`} />
-                  <CheckField name="withAccess">Give access, and the company administrator role, to the people who already have a login here (the same email exactly)</CheckField>
+                  <CheckField name="withAccess">Give access, and the company administrator role, to the people in the file: those with a login here (the same email exactly) keep it
+                    unchanged, and those without one are added from the file when it has their sign-in details</CheckField>
                   <FormButtons busy={req.busy} submit="Import company" onCancel={() => show(null)} />
                 </form>
               )}

@@ -189,7 +189,10 @@ export function CompanyView({ isServerAdmin, company, admins, schedules, canDele
         )}
         {open === "export-company" && (
           <ExportForm req={req} title="Export for another server" submit="Download company package" onCancel={close} data-export-company-form=""
-            help="One file with every schedule of the company and its company administrators. You need to be able to back up every one of its schedules. Each schedule is read in turn, not all at one moment. The file holds no passwords, two-factor secrets or mail password."
+            help={isServerAdmin
+              // Card #753 D1: only a server administrator's file carries how people sign in (decided again on the server).
+              ? "One file with every schedule of the company, its company administrators, and how each of its people signs in (password and two-factor sign-in), so on another server they sign in as they do here. You need to be able to back up every one of its schedules. Each schedule is read in turn, not all at one moment. Keep the file and its passphrase safe. It never holds the mail password."
+              : "One file with every schedule of the company and its company administrators. You need to be able to back up every one of its schedules. Each schedule is read in turn, not all at one moment. The file says who the people are, without their sign-in details (a server administrator's export carries those), and holds no mail password."}
             onExport={(f) => void req.download("/api/dir/companies/export", { companyId: company.id }, f, "YoSched company.yosched-backup")} />
         )}
         {canDelete && open === "delete-company" && (

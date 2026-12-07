@@ -3,11 +3,12 @@ import { getDirectorySession } from "@/lib/auth-guard";
 import { dirRoute } from "@/lib/write-gate";
 import { dirPrisma } from "@/lib/directory/client";
 import { checkCompanyInput, CompanySlugTakenError } from "@/lib/directory/company-admin";
-import { importCompanyPackage, NotServerAdminError } from "@/lib/directory/company-package";
+import { importCompanyPackage, ImportLoginTakenError, NotServerAdminError } from "@/lib/directory/company-package";
 import { readUpload, refusal } from "@/app/api/backup/http";
 
 // Card #612 S5b: make a NEW company from a company package another server exported: every schedule, and the
 // company administrators matched here. Server administrators only, decided before the upload is read.
+// Card #753 D1: "moving the company in": people with no login here are re-added from a Server Admin's file.
 
 async function handlePOST(req: Request) {
   const r = await getDirectorySession({ serverAdmin: true });
@@ -23,10 +24,10 @@ async function handlePOST(req: Request) {
     return NextResponse.json({
       companyId: made.companyId, slug: made.slug,
       schedules: made.schedules.map((s) => ({ slug: s.slug, address: `${made.slug}/${s.slug}` })),
-      notLinked: made.notLinked, adminsNotLinked: made.adminsNotLinked,
+      notLinked: made.notLinked, adminsNotLinked: made.adminsNotLinked, reAdded: made.reAdded,
     }, { status: 201 });
   } catch (e) {
-    if (e instanceof CompanySlugTakenError) return NextResponse.json({ error: e.message }, { status: 409 });
+    if (e instanceof CompanySlugTakenError || e instanceof ImportLoginTakenError) return NextResponse.json({ error: e.message }, { status: 409 });
     if (e instanceof NotServerAdminError) return NextResponse.json({ error: e.message }, { status: 403 });
     return refusal(e);
   }

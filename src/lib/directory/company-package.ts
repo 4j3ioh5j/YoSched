@@ -6,8 +6,18 @@
 //
 // The file is the format-1 envelope (a passphrase), with { kind: "company-package" }: every older restore
 // path refuses an object with a kind, and the schedule importer names it.
+//
+// Card #753 slice D1: package format 2 is complete and portable. It records the server it came from, the
+// company's and schedules' ids, and, ONLY when a Server Admin exported it, how each person signs in (the
+// password hash, the two-factor key readable inside the encrypted file, and whether the password must be
+// changed). Only a Server Admin may set anyone's password or two-factor sign-in in the app, so a Company
+// Admin's file carries who the people are and nothing more. Importing is "moving the company in": a person
+// with no login here is re-added from the file (never as a Server Admin) in the import's final transaction; a
+// person with a login here keeps it unchanged. Format 1 files still check and import as before.
 
 import { decodeBackup, encodeBackup, BackupFileError, BackupConflictError } from "@/lib/backup/format";
+import { encrypt, decrypt } from "@/lib/crypto";
+import { SERVER_ID_RE } from "@/lib/backup/server-part";
 import { backupFileName } from "@/lib/backup/reminder";
 import type { BackupPayload } from "@/lib/backup/tables";
 import { checkScheduleInput } from "./schedule-input";
@@ -30,16 +40,28 @@ export const COMPANY_PACKAGE_KIND = "company-package";
 /** A file-format bound (not a setting): the most schedules one company package carries. */
 export const MAX_COMPANY_SCHEDULES = 50;
 
-export type CompanyPackageSchedule = { slug: string; name: string; backup: BackupPayload };
+/** The newest package format this build writes and reads. */
+export const COMPANY_PACKAGE_FORMAT = 2;
+/** Card #753 D1: how one person signs in, in a Server Admin's file only. The two-factor key is readable
+ *  (inside the encrypted file), so a server with another key can protect it again. */
+export type SignInDetails = { passwordHash: string | null; totp: { enabled: boolean; secret: string | null }; mustChangePassword: boolean };
+export type CompanyPackageLogin = PackageLogin & { signIn?: SignInDetails };
+/** `id` from format 2 on. */
+export type CompanyPackageSchedule = { id?: string; slug: string; name: string; backup: BackupPayload };
 export type CompanyPackage = {
   kind: typeof COMPANY_PACKAGE_KIND;
-  packageFormat: 1;
+  packageFormat: 1 | 2;
   appVersion: string;
   createdAt: string;
-  company: { slug: string; name: string };
-  /** Every login a schedule's users rows name, plus every company administrator: who they are, never how
-   *  they sign in. */
-  logins: PackageLogin[];
+  /** Format 2: the server the file came from. */
+  server?: { id: string; name: string };
+  /** Format 2: true when a Server Admin exported it, and then every person has `signIn`. */
+  signInDetails?: boolean;
+  /** `id` from format 2 on. */
+  company: { id?: string; slug: string; name: string };
+  /** Every login a schedule's users rows name, plus every company administrator: who they are, and (in a
+   *  Server Admin's format-2 file) how they sign in. Never the Server Admin flag, session or lockout. */
+  logins: CompanyPackageLogin[];
   /** Ids into logins. */
   companyAdmins: string[];
   schedules: CompanyPackageSchedule[];
@@ -48,6 +70,10 @@ export type CompanyPackage = {
 /** A refusal of an export, with its HTTP status. */
 export class CompanyExportError extends Error {
   constructor(message: string, readonly status: number) { super(message); this.name = "CompanyExportError"; }
+}
+/** Card #753 D1: someone with the email of a person being re-added got a login here during the import. */
+export class ImportLoginTakenError extends Error {
+  constructor(email: string) { super(`A login for ${email} was added on this server during the import. Nothing was imported: import the file again.`); this.name = "ImportLoginTakenError"; }
 }
 /** Only a server administrator imports a company, and the final transaction checks it again. */
 export class NotServerAdminError extends Error {
@@ -65,6 +91,11 @@ const SHAPE = "The company package's contents are not in the expected shape";
 const fail = (m: string): never => { throw new BackupFileError(m); };
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const exactKeys = (o: Record<string, unknown>, keys: string[]) => Object.keys(o).length === keys.length && keys.every((k) => k in o);
+/** A company or schedule id as this server makes them (compared only; never part of a name). */
+const ID_RE = /^[a-z0-9]{1,64}$/;
+/** A two-factor key as the app makes them (base32). */
+const TOTP_SECRET_RE = /^[A-Z2-7]{16,128}=*$/;
+const UNREADABLE_TOTP = "A person's two-factor key can't be read with this server's key, so the file would lose it. Nothing was saved.";
 
 // --- Export ---
 
@@ -109,7 +140,7 @@ export async function buildCompanyPackage(o: { companyId: string; actorLoginId: 
     }
     total += Buffer.byteLength(JSON.stringify(backup));
     if (total > maxBytes) throw new CompanyExportError(TOO_LARGE, 422); // before the next snapshot is kept
-    schedules.push({ slug: s.slug, name: s.name, backup });
+    schedules.push({ id: s.id, slug: s.slug, name: s.name, backup });
   }
   await hooks.afterSnapshots?.();
 
@@ -117,8 +148,29 @@ export async function buildCompanyPackage(o: { companyId: string; actorLoginId: 
     `SELECT "loginId" FROM yosched_dir."company_admins" WHERE "companyId" = $1 ORDER BY "loginId"`, o.companyId);
   const ids = new Set<string>(admins.map((a) => a.loginId));
   for (const s of schedules) for (const u of s.backup.tables.users ?? []) if (typeof u.loginId === "string") ids.add(u.loginId);
-  const found = await dirPrisma().login.findMany({ where: { id: { in: [...ids].sort() } }, select: { id: true, email: true, name: true }, orderBy: { id: "asc" } });
+  // Card #753 D1: the people and whether the exporter is a Server Admin NOW, in ONE statement (one snapshot):
+  // a Server Admin demoted before this read gets the identity-only file.
+  type Row = { sa: boolean; id: string | null; email: string | null; name: string; passwordHash: string | null; totpSecret: string | null; totpEnabled: boolean; mustChangePassword: boolean };
+  const read = await dirPrisma().$queryRawUnsafe<Row[]>(
+    `WITH me AS (SELECT EXISTS (SELECT 1 FROM yosched_dir."logins" WHERE "id" = $2 AND "isServerAdmin") AS sa)
+     SELECT me.sa, l."id", l."email", l."name", l."passwordHash", l."totpSecret", l."totpEnabled", l."mustChangePassword"
+       FROM me LEFT JOIN yosched_dir."logins" l ON l."id" = ANY($1::text[]) ORDER BY l."id"`, [...ids].sort(), o.actorLoginId);
+  const signInDetails = read[0]?.sa === true;
+  const found = read.filter((r): r is Row & { id: string } => r.id !== null);
   const known = new Set(found.map((l) => l.id));
+  const server = (await dirPrisma().$queryRawUnsafe<{ id: string; name: string }[]>(
+    `SELECT "serverId" AS id, "serverName" AS name FROM yosched_dir."server_settings" WHERE "id" = 'default'`))[0];
+  if (!server) throw new CompanyExportError("This server has no id yet, so the company can't be packaged.", 500);
+  const loginOf = (l: Row & { id: string }): CompanyPackageLogin => {
+    if (!signInDetails) return { id: l.id, email: l.email, name: l.name };
+    // Two-factor sign-in counts only with a key (as sign-in checks it); the key travels readable.
+    let secret: string | null = null;
+    if (l.totpEnabled && l.totpSecret) {
+      try { secret = decrypt(l.totpSecret); } catch { throw new CompanyExportError(UNREADABLE_TOTP, 500); }
+    }
+    return { id: l.id, email: l.email, name: l.name,
+      signIn: { passwordHash: l.passwordHash, totp: { enabled: secret !== null, secret }, mustChangePassword: l.mustChangePassword } };
+  };
   for (const s of schedules) {
     const t = s.backup.tables;
     // A login deleted since the snapshot: its rows travel unlinked, so the package passes its own validator.
@@ -128,11 +180,13 @@ export async function buildCompanyPackage(o: { companyId: string; actorLoginId: 
   }
   const pkg: CompanyPackage = {
     kind: COMPANY_PACKAGE_KIND,
-    packageFormat: 1,
+    packageFormat: 2,
     appVersion: process.env.YOSCHED_VERSION ?? "",
     createdAt: new Date().toISOString(),
-    company: { slug: company.slug, name: company.name },
-    logins: found.map((l) => ({ id: l.id, email: l.email, name: l.name })),
+    server: { id: server.id, name: server.name },
+    signInDetails,
+    company: { id: o.companyId, slug: company.slug, name: company.name },
+    logins: found.map(loginOf),
     companyAdmins: admins.map((a) => a.loginId).filter((id) => known.has(id)),
     schedules,
   };
@@ -149,7 +203,7 @@ export async function buildCompanyPackage(o: { companyId: string; actorLoginId: 
   return pkg;
 }
 
-/** The package file (format 1, the passphrase) and its file name. */
+/** The package file (the format-1 envelope, the passphrase) and its file name. */
 export async function exportCompanyPackage(o: { companyId: string; actorLoginId: string; passphrase: string }, hooks: CompanyExportHooks = {}): Promise<{ bytes: Buffer; fileName: string }> {
   const pkg = await buildCompanyPackage(o, hooks);
   let bytes: Buffer;
@@ -174,13 +228,34 @@ export function validateCompanyPackage(raw: unknown): CompanyPackage {
   if (!("kind" in p)) fail("This is a schedule backup, not a company package. Restore it on that schedule's backup page instead.");
   if (p.kind === "schedule-package") fail("This is a schedule package, not a company package. Import it as a new schedule in a company instead.");
   if (p.kind !== COMPANY_PACKAGE_KIND) fail(SHAPE);
-  if (typeof p.packageFormat === "number" && p.packageFormat > 1) throw new BackupConflictError("This company package was made by a newer YoSched. Update this server first, then import it.");
-  if (!exactKeys(p, ["kind", "packageFormat", "appVersion", "createdAt", "company", "logins", "companyAdmins", "schedules"]) || p.packageFormat !== 1) fail(SHAPE);
+  if (typeof p.packageFormat === "number" && p.packageFormat > COMPANY_PACKAGE_FORMAT) throw new BackupConflictError("This company package was made by a newer YoSched. Update this server first, then import it.");
+  const v2 = p.packageFormat === 2;
+  if (p.packageFormat !== 1 && !v2) fail(SHAPE);
+  if (!exactKeys(p, v2 ? ["kind", "packageFormat", "appVersion", "createdAt", "server", "signInDetails", "company", "logins", "companyAdmins", "schedules"]
+    : ["kind", "packageFormat", "appVersion", "createdAt", "company", "logins", "companyAdmins", "schedules"])) fail(SHAPE);
   if (typeof p.appVersion !== "string" || typeof p.createdAt !== "string") fail(SHAPE);
   const c = p.company;
-  if (!isObj(c) || !exactKeys(c, ["slug", "name"]) || Object.values(c).some((v) => typeof v !== "string" || v.length > 200)) fail(SHAPE);
+  if (!isObj(c) || !exactKeys(c, v2 ? ["id", "slug", "name"] : ["slug", "name"]) || Object.values(c).some((x) => typeof x !== "string" || x.length > 200)) fail(SHAPE);
+  if (v2 && !ID_RE.test((c as Record<string, string>).id)) fail("The company package's company id is damaged");
+  if (v2) {
+    const sv = p.server;
+    if (!isObj(sv) || !exactKeys(sv, ["id", "name"]) || typeof sv.id !== "string" || !SERVER_ID_RE.test(sv.id) || typeof sv.name !== "string" || sv.name.length > 200) fail("The company package's server is damaged");
+    if (typeof p.signInDetails !== "boolean") fail(SHAPE);
+  }
 
-  const ids = checkPackageLogins(p.logins, COMPANY_WORDS);
+  // Format 2 with sign-in details: every person has them, each checked here, and the rest of the checks see
+  // who they are (the identity part) exactly as in format 1.
+  let people = p.logins;
+  if (v2 && p.signInDetails === true) {
+    if (!Array.isArray(people)) fail(SHAPE);
+    people = (people as unknown[]).map((l) => {
+      if (!isObj(l) || !exactKeys(l, ["id", "email", "name", "signIn"])) fail("The company package's people are damaged");
+      checkSignIn((l as Record<string, unknown>).signIn);
+      const who = l as Record<string, unknown>;
+      return { id: who.id, email: who.email, name: who.name };
+    });
+  }
+  const ids = checkPackageLogins(people, COMPANY_WORDS);
   if (!Array.isArray(p.companyAdmins)) fail(SHAPE);
   const admins = new Set<string>();
   for (const a of p.companyAdmins as unknown[]) {
@@ -193,9 +268,16 @@ export function validateCompanyPackage(raw: unknown): CompanyPackage {
   const list = p.schedules as unknown[];
   if (list.length > MAX_COMPANY_SCHEDULES) fail(`The company package has more than ${MAX_COMPANY_SCHEDULES} schedules`);
   const slugs = new Set<string>();
+  const scheduleIds = new Set<string>();
   const named = new Set<string>(admins);
   for (const s of list) {
-    if (!isObj(s) || !exactKeys(s, ["slug", "name", "backup"]) || typeof s.slug !== "string" || typeof s.name !== "string") fail("The company package's schedules are damaged");
+    if (!isObj(s) || !exactKeys(s, v2 ? ["id", "slug", "name", "backup"] : ["slug", "name", "backup"]) || typeof s.slug !== "string" || typeof s.name !== "string") fail("The company package's schedules are damaged");
+    if (v2) {
+      const id = (s as { id: unknown }).id;
+      if (typeof id !== "string" || !ID_RE.test(id)) fail("The company package's schedules are damaged");
+      if (scheduleIds.has(id as string)) fail("The company package lists one schedule twice");
+      scheduleIds.add(id as string);
+    }
     const slug = (s as { slug: string }).slug;
     const checked = checkScheduleInput({ name: "x", slug });
     if ("error" in checked || checked.slug !== slug) fail(`The company package has a schedule address that can't be used here: "${slug}"`);
@@ -210,17 +292,55 @@ export function validateCompanyPackage(raw: unknown): CompanyPackage {
   return p as unknown as CompanyPackage;
 }
 
+/** Card #753 D1: one person's sign-in details in a format-2 file. */
+function checkSignIn(raw: unknown): void {
+  const bad = "The company package's sign-in details are damaged";
+  if (!isObj(raw) || !exactKeys(raw, ["passwordHash", "totp", "mustChangePassword"])) fail(bad);
+  const s = raw as Record<string, unknown>;
+  if (s.passwordHash !== null && (typeof s.passwordHash !== "string" || !s.passwordHash || s.passwordHash.length > 200)) fail(bad);
+  if (typeof s.mustChangePassword !== "boolean") fail(bad);
+  const t = s.totp;
+  if (!isObj(t) || !exactKeys(t, ["enabled", "secret"]) || typeof t.enabled !== "boolean") fail(bad);
+  const totp = t as { enabled: boolean; secret: unknown };
+  // On: a key as the app makes them. Off: no key (sign-in would ignore one).
+  if (totp.enabled ? typeof totp.secret !== "string" || !TOTP_SECRET_RE.test(totp.secret) : totp.secret !== null) fail(bad);
+}
+
+/** Card #753 D1: what a check says about where a file came from. */
+export type CompanyPackageOrigin = {
+  packageFormat: number;
+  /** The server it came from (format 2), else null. */
+  server: { id: string; name: string } | null;
+  /** The file came from THIS server. */
+  sameServer: boolean;
+  signInDetails: boolean;
+  /** This server's file of a company that is still here (active), else null. */
+  companyHere: { slug: string; name: string } | null;
+  /** People with no login here whom an import with access would re-add from the file. */
+  reAddable: number;
+};
+
 /** What a file holds and how many of its people have a login here, changing nothing. */
-export async function checkCompanyPackage(bytes: Buffer, passphrase: string): Promise<{
+export async function checkCompanyPackage(bytes: Buffer, passphrase: string): Promise<CompanyPackageOrigin & {
   company: { slug: string; name: string }; createdAt: string; appVersion: string;
   schedules: { slug: string; name: string; counts: Record<string, number> }[];
   logins: number; matchedHere: number; companyAdmins: number; companyAdminsMatchedHere: number;
 }> {
   const pkg = validateCompanyPackage(await decodeBackup(bytes, passphrase));
   const here = new Set<string>();
-  for (const l of pkg.logins) if (l.email !== null && (await findLoginByEmail(l.email))) here.add(l.id);
+  let reAddable = 0;
+  for (const l of pkg.logins) {
+    if (l.email !== null && (await findLoginByEmail(l.email))) here.add(l.id);
+    else if (l.email !== null && l.signIn) reAddable++;
+  }
+  const thisServer = (await dirPrisma().$queryRawUnsafe<{ id: string }[]>(`SELECT "serverId" AS id FROM yosched_dir."server_settings" WHERE "id" = 'default'`))[0]?.id;
+  const sameServer = !!pkg.server && pkg.server.id === thisServer;
+  const still = sameServer && pkg.company.id
+    ? await dirPrisma().company.findUnique({ where: { id: pkg.company.id }, select: { slug: true, name: true, status: true, deletedAt: true } }) : null;
   return {
-    company: pkg.company, createdAt: pkg.createdAt, appVersion: pkg.appVersion,
+    packageFormat: pkg.packageFormat, server: pkg.server ?? null, sameServer, signInDetails: pkg.signInDetails === true,
+    companyHere: still && still.status === "active" && !still.deletedAt ? { slug: still.slug, name: still.name } : null, reAddable,
+    company: { slug: pkg.company.slug, name: pkg.company.name }, createdAt: pkg.createdAt, appVersion: pkg.appVersion,
     schedules: pkg.schedules.map((s) => ({ slug: s.slug, name: s.name, counts: s.backup.counts })),
     logins: pkg.logins.length, matchedHere: here.size,
     companyAdmins: pkg.companyAdmins.length, companyAdminsMatchedHere: pkg.companyAdmins.filter((id) => here.has(id)).length,
@@ -244,12 +364,16 @@ export type CompanyImportHooks = {
   afterActivate?: () => Promise<void>;
   /** Tests: inside the final transaction, in schedule i's flip steps. */
   inFlip?: (i: number) => Promise<void>;
+  /** Tests: right after the final COMMIT; a throw here stands for its reply lost. */
+  afterCommit?: () => Promise<void>;
 };
 
 export type CompanyImportResult = {
   companyId: string; slug: string;
   schedules: { id: string; slug: string; schemaName: string }[];
   notLinked: NotLinked[]; adminsNotLinked: NotLinked[];
+  /** Card #753 D1: people with no login here, re-added from the file. */
+  reAdded: { email: string; name: string }[];
 };
 
 /** Make a NEW company (name and slug chosen here) from a company package: every schedule, filled as a schedule
@@ -264,6 +388,27 @@ export async function importCompanyPackage(
   const pkg = validateCompanyPackage(await decodeBackup(o.bytes, o.passphrase));
 
   const { target, notLinked } = await mapPackageLogins(pkg.logins, o.withAccess, o.importer.loginId);
+  // Card #753 D1: with access, a person with no login here whom the file says how to sign in is re-added: a new
+  // login, made in the final transaction (so a failure anywhere leaves none, and a lost COMMIT reply can't
+  // remove it), linked from the start (its id is in `target`). Never a Server Admin. The two-factor key is
+  // protected with this server's key now, before anything is made.
+  type ReAdd = { id: string; email: string; name: string; passwordHash: string | null; totpSecret: string | null; totpEnabled: boolean; mustChangePassword: boolean };
+  const reAdd: ReAdd[] = [];
+  if (o.withAccess && pkg.signInDetails) {
+    for (const l of pkg.logins) {
+      if (!l.signIn || l.email === null || notLinked.get(l.id)?.reason !== "no login here") continue;
+      let totpSecret: string | null = null;
+      if (l.signIn.totp.enabled && l.signIn.totp.secret) {
+        try { totpSecret = encrypt(l.signIn.totp.secret); } catch {
+          throw new BackupConflictError("This server can't protect two-factor keys (its key is not set up), so the people in this file can't be re-added. Nothing was imported.");
+        }
+      }
+      const id = newScheduleId();
+      reAdd.push({ id, email: l.email, name: l.name, passwordHash: l.signIn.passwordHash, totpSecret, totpEnabled: totpSecret !== null, mustChangePassword: l.signIn.mustChangePassword });
+      target.set(l.id, id);
+      notLinked.delete(l.id);
+    }
+  }
   const adminsNotLinked: NotLinked[] = [];
   const adminTargets: string[] = [];
   const byId = new Map(pkg.logins.map((l) => [l.id, l]));
@@ -320,6 +465,16 @@ export async function importCompanyPackage(
       // Still a server administrator: a role change runs in dirWrite, whose first lock waits on ours.
       const still = await client.query(`SELECT 1 FROM yosched_dir."logins" WHERE "id" = $1 AND "isServerAdmin" FOR KEY SHARE`, [o.importer.loginId]);
       if (!still.rowCount) throw new NotServerAdminError();
+      // Card #753 D1: the re-added people, before the flip steps (which unlink any login that doesn't exist).
+      for (const l of reAdd) {
+        try {
+          await client.query(`INSERT INTO yosched_dir."logins" ("id", "email", "name", "passwordHash", "totpSecret", "totpEnabled", "mustChangePassword", "isServerAdmin", "updatedAt")
+            VALUES ($1, $2, $3, $4, $5, $6, $7, false, now())`, [l.id, l.email, l.name, l.passwordHash, l.totpSecret, l.totpEnabled, l.mustChangePassword]);
+        } catch (e) {
+          if ((e as { code?: string }).code === "23505") throw new ImportLoginTakenError(l.email);
+          throw e;
+        }
+      }
       // Active now, inside this transaction: the flip steps' authority check needs an active company. Other
       // connections see it only at COMMIT, and a rollback puts 'importing' back.
       await client.query(`UPDATE yosched_dir."companies" SET "status" = 'active', "updatedAt" = now() WHERE "id" = $1`, [companyId]);
@@ -341,12 +496,15 @@ export async function importCompanyPackage(
       await client.query("ROLLBACK").catch(() => {});
       throw e;
     }
+    // From here the company is made: the cleanup below removes nothing of it (its steps match only a company
+    // still importing and schedules still provisioning), and the re-added logins were made in that COMMIT.
+    await hooks.afterCommit?.();
     // An administrator whose login was deleted since the matching: reported, like a person not linked.
     for (const a of pkg.companyAdmins) {
       const to = o.withAccess ? target.get(a) : undefined;
       if (to && notAdmins.includes(to)) { const l = byId.get(a)!; adminsNotLinked.push({ email: l.email, name: l.name, reason: "no login here" }); }
     }
-    return { companyId, slug: o.slug, schedules: made, notLinked: [...notLinked.values()], adminsNotLinked };
+    return { companyId, slug: o.slug, schedules: made, notLinked: [...notLinked.values()], adminsNotLinked, reAdded: reAdd.map((l) => ({ email: l.email, name: l.name })) };
   } catch (e) {
     console.error(`[schedules] importing company "${o.slug}" failed: ${e instanceof Error ? e.message : String(e)}`);
     if (companyMade) await removeFailedImport(client, companyId, made.map((m) => m.id));
