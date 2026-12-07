@@ -7,6 +7,7 @@ import { ActionPanel, Field, FileField, inputClass } from "@/components/ui/field
 import { useDirRequest } from "../use-dir-request";
 import { FormButtons } from "../parts";
 import type { RestoreSummary } from "@/lib/directory/company-restore";
+import { SIGN_IN_RULES_SKIPPED } from "@/lib/backup/reminder";
 
 // Card #753 slice D2: "Restore this company" on the company's page, for its administrators and the Server
 // Admins. A file (a company package of this company, made on this server) or one of the company's safety
@@ -18,6 +19,17 @@ type Choice = { kind: "new"; slug: string } | { kind: "leave" };
 
 const list = (xs: string[]) => xs.join(", ");
 
+type Done = RestoreSummary & { safetyFile: string; signInRulesSkipped: boolean };
+
+/** What the panel says after a restore: the first line, then (after the summary) the rest. Card #790: the
+ *  sign-in notice when an old file's rules were left alone, in the words the schedule restore uses. */
+export function companyRestoreDoneText(name: string, r: Pick<Done, "safetyFile" | "signInRulesSkipped">): string[] {
+  const lines = [`${name} was restored.`,
+    `The company as it was just before is saved as the safety copy "${r.safetyFile}". Restoring it on this page puts that back. The people of the restored schedules sign in again.`];
+  if (r.signInRulesSkipped) lines.push(SIGN_IN_RULES_SKIPPED);
+  return lines;
+}
+
 export function RestoreCompany({ company, isServerAdmin, onCancel }: { company: { id: string; slug: string; name: string }; isServerAdmin: boolean; onCancel: () => void }) {
   const req = useDirRequest();
   const form = useRef<HTMLFormElement>(null);
@@ -25,7 +37,7 @@ export function RestoreCompany({ company, isServerAdmin, onCancel }: { company: 
   const [source, setSource] = useState<string>("file"); // "file", or the name of a saved safety copy
   const [checked, setChecked] = useState<RestoreSummary | null>(null);
   const [choices, setChoices] = useState<Record<string, Choice>>({});
-  const [done, setDone] = useState<(RestoreSummary & { safetyFile: string }) | null>(null);
+  const [done, setDone] = useState<Done | null>(null);
   const sourceKey = useRef(0); // bumped on every change of the chosen file or copy
   const path = (p: string) => `${p}?companyId=${encodeURIComponent(company.id)}`;
 
@@ -68,19 +80,17 @@ export function RestoreCompany({ company, isServerAdmin, onCancel }: { company: 
     const key = sourceKey.current;
     const r = await req.upload(path("/api/dir/companies/backup-restore"), f);
     if (!r || key !== sourceKey.current) return;
-    setDone(r as unknown as RestoreSummary & { safetyFile: string });
+    setDone(r as unknown as Done);
   }
 
   if (done) {
+    const [first, ...rest] = companyRestoreDoneText(company.name, done);
     return (
       <ActionPanel title="Restore this company" data-restore-company-done="">
         <div role="status" className="space-y-2 rounded-md border border-emerald-700 p-4 text-sm text-slate-200">
-          <p>{company.name} was restored.</p>
+          <p>{first}</p>
           <Summary s={done} />
-          <p className="text-slate-400">
-            The company as it was just before is saved as the safety copy &quot;{done.safetyFile}&quot;. Restoring it on this page puts that back.
-            The people of the restored schedules sign in again.
-          </p>
+          {rest.map((l, i) => <p key={i} className="text-slate-400">{l}</p>)}
           <Button variant="primary" onClick={() => window.location.reload()}>Done</Button>
         </div>
       </ActionPanel>

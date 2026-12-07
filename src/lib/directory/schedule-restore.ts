@@ -93,7 +93,8 @@ export async function restoreScheduleAsAdmin(o: ScheduleRestoreInput, hooks: Sch
   let from: ScheduleRestoreResult["from"] = "schedule";
   if (kind === "company-package") {
     const { validateCompanyPackage } = await import("./company-package");
-    const pkg = validateCompanyPackage(decoded);
+    // Card #790: any file the whole-company restore takes (an older build's too), not only this build's exact migrations.
+    const pkg = validateCompanyPackage(decoded, { migrations: "notNewer" });
     if (pkg.packageFormat < 2 || !pkg.company.id || !pkg.server) throw new ScheduleRestoreError(OLD_COMPANY_FILE, 409);
     const me = await dirPrisma().serverSettings.findUnique({ where: { id: "default" }, select: { serverId: true } });
     if (!me || pkg.server.id !== me.serverId) throw new ScheduleRestoreError(OTHER_SERVER, 409);

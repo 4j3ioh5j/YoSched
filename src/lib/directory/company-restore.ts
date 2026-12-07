@@ -570,7 +570,9 @@ export async function checkCompanyRestore(o: Common & { bytes: Buffer }): Promis
   }
 }
 
-export type RestoreResult = RestoreSummary & { safetyFile: string; scheduleSafetyFiles: number };
+/** signInRulesSkipped (card #790): a replaced schedule's data carried an old file's sign-in rules and this
+ *  restore left them alone (only a Server Admin's applies them), as the schedule restore reports it. */
+export type RestoreResult = RestoreSummary & { safetyFile: string; scheduleSafetyFiles: number; signInRulesSkipped: boolean };
 
 /** Restore the company from a file (its company package, or one of its safety copies). */
 export async function restoreCompanyBackup(o: Common & { bytes: Buffer; keepName?: string }, hooks: CompanyRestoreHooks = {}): Promise<RestoreResult> {
@@ -731,6 +733,7 @@ async function run(c: Client, plan: RestorePlan, o: Common, safetyFile: string, 
   //    puts everything back.
   const restored: string[] = [];
   let scheduleSafetyFiles = 0;
+  let signInRulesSkipped = false; // card #790; a schedule made again needs this build's exact migrations, so never an old file's rules
   const steps = [...plan.replace.map((r) => ({ slug: r.slug, r, m: null as Remake | null })), ...plan.remake.map((m) => ({ slug: m.slug, r: null as Replace | null, m }))]
     .sort((a, b) => a.slug.localeCompare(b.slug));
   for (const [i, s] of steps.entries()) {
@@ -743,6 +746,7 @@ async function run(c: Client, plan: RestorePlan, o: Common, safetyFile: string, 
         const out = await runInSchedule({ id: s.r.id, schemaName: s.r.schemaName }, () =>
           restoreBackup(Buffer.alloc(0), o.passphrase, "replace", null, s.r!.payload, may?.isServerAdmin ? { serverSettings: true } : {}));
         if (out.safetyFile) scheduleSafetyFiles++;
+        if (out.signInRulesSkipped) signInRulesSkipped = true;
       } else {
         await remakeSchedule(c, plan, s.m!, o.actor);
       }
@@ -790,7 +794,7 @@ async function run(c: Client, plan: RestorePlan, o: Common, safetyFile: string, 
       forgetScheduleList();
     }
   }
-  return { ...summary, safetyFile, scheduleSafetyFiles };
+  return { ...summary, safetyFile, scheduleSafetyFiles, signInRulesSkipped };
 }
 
 /** An erased schedule made again: a new id at the chosen address, filled from the file, then made ready. */

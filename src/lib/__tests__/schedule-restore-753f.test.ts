@@ -407,3 +407,49 @@ describe("card #753 F: the safety copy comes first, and the rights read in the f
     expect(all.every((l) => l.startsWith("src/lib/backup/server-restore.ts:") || /^src\/lib\/backup\/service\.ts:\d+:\s*\/\//.test(l))).toBe(true);
   });
 });
+
+// Card #790 (slice F follow-ups): one schedule restores from an OLDER company file (any file this build can read,
+// as the whole-company restore takes it), and the whole-company restore says when an old file's sign-in rules were
+// left alone, as the schedule restore does. (A schedule made again from the file needs this build's exact
+// migrations, so an old file's rules never reach that path.)
+describe("card #790: schedule restore follow-ups", () => {
+  const rules = async () => (await q(`SELECT "requireTotp", "deviceTrustDays" FROM yosched_dir.server_settings WHERE id = 'default'`)).rows[0] as { requireTotp: boolean; deviceTrustDays: number };
+  const lax = () => q(`UPDATE yosched_dir.server_settings SET "requireTotp" = false, "deviceTrustDays" = 30 WHERE id = 'default'`);
+  const oldRules = (p: Record<string, unknown>) => {
+    p.migrations = (p.migrations as string[]).filter((m) => m !== SERVER_SETTINGS_MIGRATION);
+    const prefs = (p.tables as Record<string, Record<string, unknown>[]>).scheduling_preferences;
+    prefs[0] = { ...prefs[0], requireTotp: true, deviceTrustDays: 3 };
+  };
+
+  it("a company file made by an older build (one schedule migration behind): a Company Admin restores one schedule from it; a newer one is still refused", async () => {
+    const newest = SCHEDULE_MIGRATIONS[SCHEDULE_MIGRATIONS.length - 1].name;
+    const want = await hashSchema(C.A.schemaName);
+    const older = await companyFile((p) => { for (const s of p.schedules as { backup: { migrations: string[] } }[]) s.backup.migrations = s.backup.migrations.filter((m) => m !== newest); });
+    const newer = await companyFile((p) => { for (const s of p.schedules as { backup: { migrations: string[] } }[]) s.backup.migrations.push("29991231000000_not_in_this_build"); });
+    await addGroup(C.A, "made after the older company file");
+    const before = await hashSchema(C.A.schemaName);
+    const e = await restoreAs("lca", { bytes: newer }).catch((x) => x);
+    expect(e.name).toBe("BackupConflictError");
+    expect(await hashSchema(C.A.schemaName)).toEqual(before);
+    const r = await restoreAs("lca", { bytes: older });
+    expect(r.from).toBe("company");
+    expect(r.safetyFile).toMatch(/^pre-restore-/);
+    expect(await hashSchema(C.A.schemaName)).toEqual(want);
+  }, T);
+
+  it("the whole-company restore says when an old file's sign-in rules were left alone: a Company Admin's yes, a Server Admin's no (they apply)", async () => {
+    const { restoreCompanyBackup } = await import("@/lib/directory/company-restore");
+    const bytes = await companyFile((p) => { for (const s of p.schedules as { backup: Record<string, unknown> }[]) oldRules(s.backup); });
+    const current = await companyFile();
+    await lax();
+    const byCa = await restoreCompanyBackup({ companyId: C.id, actor: await actor("lca"), passphrase: PASS, bytes });
+    expect(byCa.signInRulesSkipped).toBe(true);
+    expect(await rules()).toEqual({ requireTotp: false, deviceTrustDays: 30 });
+    const bySa = await restoreCompanyBackup({ companyId: C.id, actor: await actor("ladmin"), passphrase: PASS, bytes });
+    expect(bySa.signInRulesSkipped).toBe(false);
+    expect(await rules()).toEqual({ requireTotp: true, deviceTrustDays: 3 });
+    await lax();
+    const plain = await restoreCompanyBackup({ companyId: C.id, actor: await actor("lca"), passphrase: PASS, bytes: current });
+    expect(plain.signInRulesSkipped).toBe(false);
+  }, T);
+});
