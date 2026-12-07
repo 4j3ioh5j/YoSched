@@ -32,6 +32,8 @@ export type TestPg = {
   /** Run SQL with search_path set to one schema. */
   inSchema(schema: string, sql: string, params?: unknown[]): Promise<import("pg").QueryResult>;
   stop(): Promise<void>;
+  /** Card #785: the server's data folder (yosched-pg-<owner pid>-XXXXXX), removed by stop(). */
+  dataDir: string;
 };
 
 /** Card #753: build an older database: only the directory migrations named before `dirBefore`, and only the
@@ -40,9 +42,15 @@ export type HarnessBounds = { dirBefore?: string; scheduleBefore?: string };
 
 /** `schemas`: schedule schemas to build; `migrated`: those that get the build's migration row. */
 export async function startTestPg(schemas: string[], migrated: string[] = schemas, beforeSchedules?: (admin: Client, schema: string) => Promise<void>, bounds: HarnessBounds = {}): Promise<TestPg> {
-  const dataDir = mkdtempSync(path.join(tmpdir(), "yosched-pg-"));
+  // Card #785: the folder names the process that owns it, so the sweep at the start of a vitest run can tell a dead
+  // run's leftovers from a live run's. A throwaway database skips disk syncing, so a busy disk cannot stall the tests.
+  const dataDir = mkdtempSync(path.join(tmpdir(), `yosched-pg-${process.pid}-`));
   const port = await freePort();
-  const pg = new EmbeddedPostgres({ databaseDir: dataDir, port, user: "t612", password: "t612", persistent: false, onLog: () => {}, onError: () => {} });
+  const pg = new EmbeddedPostgres({
+    databaseDir: dataDir, port, user: "t612", password: "t612", persistent: false, onLog: () => {}, onError: () => {},
+    initdbFlags: ["--no-sync"],
+    postgresFlags: ["-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off"],
+  });
   await pg.initialise();
   await pg.start();
   await pg.createDatabase("ys");
@@ -76,6 +84,7 @@ export async function startTestPg(schemas: string[], migrated: string[] = schema
   return {
     admin,
     url,
+    dataDir,
     newClient: () => pg.getPgClient("ys"),
     async inSchema(schema, sql, params = []) {
       await admin.query(`SET search_path = ${schema}`);

@@ -10,7 +10,10 @@ DEPLOY_DIR="YoSched"
 SERVICE_NAME="yosched-app"
 
 echo "==> Running test gate..."
-pnpm test:fast || { echo "ABORT: test:fast failed — fix before deploying"; exit 1; }
+# Card #785: the tests have a time limit of their own (YOSCHED_TEST_TIMEOUT seconds, default 30 min). timeout runs
+# inside the capped run's scope and signals its whole process group, so a stalled run is stopped (killed 30 s later if
+# it ignores the signal) and the deploy aborts before anything is pushed.
+devbox-run-capped -- timeout --kill-after=30 ${YOSCHED_TEST_TIMEOUT:-1800} pnpm test:fast || { echo "ABORT: test:fast failed or ran past its time limit — fix before deploying"; exit 1; }
 
 # Card #235: every release raises the version. Compare with the last released commit
 # (origin's main, freshly fetched); a re-deploy of that same commit is allowed.
