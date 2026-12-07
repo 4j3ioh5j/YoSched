@@ -24,6 +24,18 @@ describe("the server backup panel, slice E2", () => {
     const panel = src("app/admin/server/logins-backup-panel.tsx");
     expect(panel).toMatch(/fetch\("\/api\/server\/backup\/safety"\)/);
     expect(panel).toMatch(/fetch\("\/api\/server\/backup\/safety", \{ method: "POST"/);
-    expect(panel).toMatch(/body\?\.safetyFile\) void loadCopies\(\)/);
+    expect(panel).toMatch(/body\?\.safetyFile\) void loadCopies\(msg\)/);
+  });
+
+  it("card #788: a stopped run's message stays when listing its safety copies is refused; a signed-out person is told to sign in", async () => {
+    const { copiesFailText } = await import("@/app/admin/server/logins-backup-panel");
+    const run = "The whole-server restore stopped part-way. Put the server back from its safety copy.";
+    expect(copiesFailText(401, "Your session has ended. Sign in again.", run)).toBe(`${run} Sign in again to see this server's safety copies here.`);
+    expect(copiesFailText(500, "The server answered 500", run)).toBe(run);
+    expect(copiesFailText(401, "Your session has ended. Sign in again.")).toBe("Your session has ended. Sign in again.");
+    // Both failure paths show their own message first, then list the copies with it (never the other way round).
+    const panel = src("app/admin/server/logins-backup-panel.tsx");
+    expect(panel).toMatch(/fail\(msg\);\s*if \(body\?\.safetyFile\) void loadCopies\(msg\)/);
+    expect(panel).toMatch(/const m = await errorOf\(res\); fail\(m\); void loadCopies\(m\);/);
   });
 });

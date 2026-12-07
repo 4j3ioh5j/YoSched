@@ -75,6 +75,13 @@ export function restoreOptions(f: FileSummary): RestoreOption[] {
 }
 
 /** What a part's restore did, in words. */
+/** Card #788: what to show when listing the safety copies fails. After a stopped run (runError), its message stays:
+ *  the run may have ended every session, so a refused list (401) adds how to see the copies. */
+export function copiesFailText(listStatus: number, listError: string, runError?: string): string {
+  if (runError === undefined) return listError;
+  return listStatus === 401 ? `${runError} Sign in again to see this server's safety copies here.` : runError;
+}
+
 export function serverRestoreText(out: Record<string, unknown>): string {
   if (out.part === "server") {
     const r = out as unknown as { safetyFile: string; replaced: string[]; made: string[]; movedToDeleted: { companies: string[]; schedules: string[] }; leftOut: { name: string; reason: string }[] };
@@ -196,8 +203,10 @@ export function LoginsBackupPanel({ onError }: { onError: (e: string | undefined
       const res = await fetch("/api/server/backup/restore", { method: "POST", body: form(extra) });
       if (!res.ok) {
         const body = (await res.json().catch(() => null)) as { error?: string; safetyFile?: string } | null;
-        if (body?.safetyFile) void loadCopies(); // a whole-server run stopped: its safety copy is listed below
-        return fail(body?.error ?? `The server answered ${res.status}`);
+        const msg = body?.error ?? `The server answered ${res.status}`;
+        fail(msg);
+        if (body?.safetyFile) void loadCopies(msg); // a whole-server run stopped: its safety copy is listed below
+        return;
       }
       const out = (await res.json()) as Record<string, unknown>;
       setNote({ at: "restore", text: serverRestoreText(out) });
@@ -206,9 +215,9 @@ export function LoginsBackupPanel({ onError }: { onError: (e: string | undefined
     } finally { setBusy(null); }
   }
 
-  async function loadCopies() {
+  async function loadCopies(runError?: string) {
     const res = await fetch("/api/server/backup/safety");
-    if (!res.ok) return fail(await errorOf(res));
+    if (!res.ok) return fail(copiesFailText(res.status, await errorOf(res), runError));
     setCopies(((await res.json()) as { copies: { name: string; bytes: number; madeAt: string }[] }).copies);
   }
 
@@ -219,7 +228,7 @@ export function LoginsBackupPanel({ onError }: { onError: (e: string | undefined
       const fd = new FormData();
       fd.set("safetyName", back.name); fd.set("passphrase", back.pass); fd.set("confirm", back.confirm);
       const res = await fetch("/api/server/backup/safety", { method: "POST", body: fd });
-      if (!res.ok) { void loadCopies(); return fail(await errorOf(res)); }
+      if (!res.ok) { const m = await errorOf(res); fail(m); void loadCopies(m); return; }
       setNote({ at: "restore", text: serverRestoreText((await res.json()) as Record<string, unknown>) });
       setBack(null);
       setTimeout(() => { window.location.href = `${BASE_PATH}/login`; }, 4000);
@@ -315,7 +324,7 @@ export function LoginsBackupPanel({ onError }: { onError: (e: string | undefined
       <div className="border-t border-slate-700 pt-4 space-y-2" data-server-safety>
         <h4 className="font-medium text-slate-200">Safety copies of the whole server</h4>
         <p className="text-xs text-slate-500">Restoring the whole server first saves the server as it was, here on the server, locked with the passphrase of the file you restored. Putting one back undoes that restore (it saves the server as it is first, too). What was made after the copy moves to Deleted.</p>
-        <button type="button" className={BTN} disabled={busy !== null} onClick={loadCopies}>{copies ? "Refresh" : "Show safety copies"}</button>
+        <button type="button" className={BTN} disabled={busy !== null} onClick={() => void loadCopies()}>{copies ? "Refresh" : "Show safety copies"}</button>
         {copies && copies.length === 0 && <p className="text-xs text-slate-500">None yet.</p>}
         {copies && copies.map((c) => (
           <div key={c.name} className="flex flex-wrap items-center gap-2 text-xs">

@@ -203,7 +203,7 @@ export async function restoreServerPart(o: ServerRestoreInput, hooks: RunHooks =
   if (o.part === "server" || o.part === "fill" || o.part === "move") {
     if (f.kind !== "server") throw new ServerRestoreError(LOGINS_ONLY, 400);
     if (o.part === "server") return { part: "server", ...(await wholeServer(f.file, o.passphrase, o.actor, source, hooks)) };
-    if (o.part === "fill") return { part: "fill", ...(await fillEvery(f.file, o.passphrase, hooks)) };
+    if (o.part === "fill") return { part: "fill", ...(await fillEvery(f.file, o.passphrase, o.actor, hooks)) };
     return { part: "move", ...(await moveIn(f.file, o)) };
   }
   if (o.part === "signins") {
@@ -247,6 +247,8 @@ export async function restoreServerPart(o: ServerRestoreInput, hooks: RunHooks =
 export type RunHooks = {
   /** Tests: before each schedule's data is restored (the whole run, fill and the one-step first run). */
   beforeSchedule?: (scheduleId: string) => Promise<void>;
+  /** Tests (card #788): Fill, after its first check of the caller, before it waits for the restore fence. */
+  beforeFence?: () => Promise<void>;
   /** Tests: the safety copy's size bound. */
   maxBytes?: number;
 };
@@ -291,11 +293,13 @@ const LEFT = {
 /** Every saved schedule of the file whose same-id schedule here is ready (deleted or not): its data from the file,
  *  in id order, under the restore fence taken again (re-entrant: it takes the gates of schedules made since the
  *  outer fence started, ids ascending, and holds them to the end). mode "fill": only those with no staff and no
- *  shifts. Each schedule commits on its own. */
-export async function restoreSavedSchedules(file: ServerBackup, passphrase: string, mode: "replace" | "fill", safety: boolean, hooks: RunHooks):
-  Promise<{ done: string[]; skipped: (Skipped & { kind: "schedule" })[] }> {
+ *  shifts. Each schedule commits on its own. recheck (card #788): runs first under the fence, before anything is
+ *  read or written: Fill's caller, checked again once no restore, delete or sign-in change can run beside it. */
+export async function restoreSavedSchedules(file: ServerBackup, passphrase: string, mode: "replace" | "fill", safety: boolean, hooks: RunHooks,
+  recheck?: () => Promise<void>): Promise<{ done: string[]; skipped: (Skipped & { kind: "schedule" })[] }> {
   const { restoreBackup, HasDataError } = await import("./service");
   return withRestoreFence(async () => {
+    await recheck?.();
     const done: string[] = [];
     const skipped: (Skipped & { kind: "schedule" })[] = [];
     const saved = file.companies.flatMap((c) => c.schedules.map((s) => ({ ...s, companyId: c.company.id! }))).sort((a, b) => (a.id! < b.id! ? -1 : 1));
@@ -465,10 +469,12 @@ async function pruneServerSafety(made: string, source: string | undefined): Prom
   }
 }
 
-async function fillEvery(file: ServerBackup, passphrase: string, hooks: RunHooks): Promise<{ filled: string[]; skipped: Skipped[] }> {
+async function fillEvery(file: ServerBackup, passphrase: string, actor: ActorClaims, hooks: RunHooks): Promise<{ filled: string[]; skipped: Skipped[] }> {
   const me = await thisServer();
   if (file.server.id !== me.id) throw new ServerRestoreError(OTHER_SERVER, 409);
-  const r = await restoreSavedSchedules(file, passphrase, "fill", true, hooks);
+  await hooks.beforeFence?.();
+  // Card #788: the caller may have been signed out or demoted while Fill waited for the fence; checked again inside it.
+  const r = await restoreSavedSchedules(file, passphrase, "fill", true, hooks, () => requireServerAdmin(actor));
   return { filled: r.done, skipped: r.skipped.map(({ kind: _k, ...x }) => x) };
 }
 

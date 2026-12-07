@@ -457,4 +457,38 @@ describe("card #753 E2: the whole server from one file", () => {
     for (const s of saved) expect(await hashSchema(s.schemaName)).toEqual(H0[s.id]);
     await (await sb()).buildServerBackup();
   }, T);
+
+  it("card #788: Fill whose caller is signed out while it waits for the restore fence writes nothing (the caller is checked again inside the fence)", async () => {
+    const { restoreServerPart } = await sr();
+    const svc = await import("@/lib/backup/service");
+    const { encodeBackup } = await import("@/lib/backup/format");
+    const { withRestoreFence } = await import("@/lib/write-gate");
+    const { SessionEndedError } = await import("@/lib/directory/dir-write");
+    const bytes = await enc(F);
+    await fresh();
+    await svc.restoreFirstRun(await encodeBackup(F.directory, PASS, { N: 1024 }), PASS, null);
+    await restoreServerPart({ part: "schedule", scheduleId: W.FIRST.id, bytes, passphrase: PASS, keyFile: null, actor: await actor() });
+    const { readRebuildFile, rebuildFromLoginsBackup } = await import("@/lib/directory/rebuild");
+    await rebuildFromLoginsBackup(await actor(), await readRebuildFile(bytes, PASS, null));
+    const empty = await hashSchema(W.A.schemaName);
+    expect(empty).not.toEqual(H0[W.A.id]);
+    let signedOut: Promise<void> | undefined;
+    const a = await actor();
+    // After Fill's first check, before its fence: another restore-fenced writer queued ahead of it signs the
+    // caller out. Fill takes the fence only after that commits.
+    const e = await restoreServerPart({ part: "fill", bytes, passphrase: PASS, keyFile: null, actor: a }, {
+      beforeFence: async () => {
+        signedOut = withRestoreFence(async () => { await q(`UPDATE yosched_dir.logins SET "sessionVersion" = "sessionVersion" + 1 WHERE id = 'ladmin'`); });
+      },
+    }).catch((x) => x);
+    await signedOut;
+    expect(signedOut).toBeDefined();
+    expect(e).toBeInstanceOf(SessionEndedError);
+    expect(await hashSchema(W.A.schemaName)).toEqual(empty);
+    // A fresh session fills as before.
+    const r = await restoreServerPart({ part: "fill", bytes, passphrase: PASS, keyFile: null, actor: await actor() });
+    if (r.part !== "fill") throw new Error("not a fill result");
+    expect(r.filled).toContain(W.A.id);
+    expect(await hashSchema(W.A.schemaName)).toEqual(H0[W.A.id]);
+  }, T);
 });
