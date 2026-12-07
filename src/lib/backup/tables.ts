@@ -48,6 +48,9 @@ export function topoOrder(catalog: Catalog): string[] {
 export const SCHEDULE_PACKAGE_REFUSAL = "This is a schedule package, not a backup. Import it as a new schedule on its company's page (Companies, then the company).";
 /** Card #612 S5b: a company package is never restored either; it becomes a new company. */
 export const COMPANY_PACKAGE_REFUSAL = "This is a company package, not a backup. Import it as a new company on the Server maintenance page under Admin.";
+/** Card #753 E1: the server backup file (sign-ins and every company in one file, src/lib/backup/server-backup.ts). */
+export const SERVER_BACKUP_KIND = "server-backup";
+export const SERVER_BACKUP_REFUSAL = "This is a server backup: restore it on Admin › Server (sign-ins, one company or one schedule from it).";
 const fail = (m: string): never => { throw new BackupFileError(m); };
 const tupleKey = (row: Record<string, unknown>, cols: string[]) => {
   const vals = cols.map((c) => row[c]);
@@ -63,6 +66,7 @@ export function validatePayload(raw: unknown, catalog: Catalog, appliedMigration
     fail(kind === "directory" ? "This is a logins backup, not a schedule backup. Restore it as the logins backup."
       : kind === "schedule-package" ? SCHEDULE_PACKAGE_REFUSAL // card #612 S5a
       : kind === "company-package" ? COMPANY_PACKAGE_REFUSAL // card #612 S5b
+      : kind === SERVER_BACKUP_KIND ? SERVER_BACKUP_REFUSAL // card #753 E1
       : "The backup file's contents are not in the expected shape");
   }
   if (!p || typeof p !== "object" || (p.format !== 1 && p.format !== 2) || typeof p.tables !== "object" || !p.tables || !Array.isArray(p.migrations) || typeof p.counts !== "object" || !p.counts) {

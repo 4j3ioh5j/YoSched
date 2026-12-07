@@ -38,11 +38,11 @@ export default function FirstRunRestorePage() {
         setError(res.status === 404 ? "This YoSched already has accounts. Sign in and use Settings › Backup and Restore." : body?.error ?? `The server answered ${res.status}`);
         return;
       }
-      const body = (await res.json().catch(() => null)) as { kind?: string; counts?: Record<string, number>; done?: boolean } | null;
+      const body = (await res.json().catch(() => null)) as { kind?: string; counts?: Record<string, number>; done?: boolean; serverFile?: boolean } | null;
       if (body?.kind === "directory") {
         // Card #753 slice C: with no empty schedule to fill, the logins file finishes setup (the server says done).
         const finished = body?.done === true;
-        const text = firstRunLoginsText(body.counts, finished);
+        const text = firstRunLoginsText(body.counts, finished, body?.serverFile === true); // card #753 E1
         if (finished) { setDoneText(text); return; }
         setLogins(text);
         setFile(null); setKeyFile(null); setPass("");

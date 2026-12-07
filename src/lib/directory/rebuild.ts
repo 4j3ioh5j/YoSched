@@ -72,14 +72,18 @@ export const REBUILD_TX1_LOCKS: { label: string; sql: string }[] = [
   { label: "ROW EXCLUSIVE company_addresses", sql: `LOCK TABLE yosched_dir."company_addresses" IN ROW EXCLUSIVE MODE` },
 ];
 
-/** An uploaded logins backup, decoded with its passphrase (and key file) and checked against this
- *  server's directory migrations. A schedule backup or a package is refused with its own sentence;
+/** An uploaded logins backup (or a server file: its directory part), decoded with its passphrase (and key
+ *  file) and checked against this server's directory migrations. A schedule backup or a package is refused with its own sentence;
  *  rebuildFromLoginsBackup refuses a format older than 5. */
 export async function readRebuildFile(bytes: Buffer, passphrase: string, keyFile: Buffer | null): Promise<DirectoryPayload> {
   const { decodeBackup } = await import("@/lib/backup/format");
   const { validateDirectoryPayload, dirMigrations } = await import("@/lib/backup/directory");
   const { dirPrisma } = await import("./client");
-  const decoded = await decodeBackup(bytes, passphrase, { keyFile }); // CPU work, before any lock
+  let decoded = await decodeBackup(bytes, passphrase, { keyFile }); // CPU work, before any lock
+  // Card #753 E1: a server file rebuilds from its directory part (the logins backup inside it).
+  if (decoded && typeof decoded === "object" && (decoded as { kind?: unknown }).kind === "server-backup") {
+    decoded = await (await import("@/lib/backup/service")).serverFileDirectoryPart(decoded);
+  }
   const db: Db = {
     query: <T>(sql: string, ...params: unknown[]) => dirPrisma().$queryRawUnsafe<T[]>(sql, ...params),
     exec: (sql: string, ...params: unknown[]) => dirPrisma().$executeRawUnsafe(sql, ...params),

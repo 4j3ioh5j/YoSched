@@ -29,7 +29,7 @@ describe("the logins backup in the UI", () => {
   });
   it("card #753 C2: a logins file that finished setup (the answer says done) shows Sign in, not the schedule step", () => {
     const page = src("app/setup/restore/page.tsx");
-    expect(page).toMatch(/firstRunLoginsText\(body\.counts, finished\)/);
+    expect(page).toMatch(/firstRunLoginsText\(body\.counts, finished[,)]/); // card #753 E1 adds the server-file flag
     expect(page).toMatch(/const finished = body\?\.done === true/);
     expect(page).toMatch(/if \(finished\) \{ setDoneText\(/);
     expect(page).toMatch(/\{doneText\} <Link href="\/login"/);
@@ -43,6 +43,7 @@ describe("card #686: the logins restore text points to the rebuild", () => {
     expect(ui).not.toMatch(/recreated yet/);
     // Card #753: the restore is on the Server maintenance page itself now.
     expect(ui).toContain("companies or schedules this server doesn't have skipped (rebuild them further down this page, under Server maintenance)");
-    expect(ui).toContain("rebuild them further down this page, under Server maintenance.</p>");
+    // Card #753 E1: the panel restores parts of a server file; its intro sends missing ones to Rebuild first.
+    expect(ui).toContain("are made with Rebuild, further down this page under Server maintenance; then restore each one here.</p>");
   });
 });

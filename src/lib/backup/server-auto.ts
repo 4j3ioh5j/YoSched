@@ -7,12 +7,14 @@ import { autoTick, type AutoState, type JobDeps, type RunResult } from "./auto-j
 import { AutoConflictError, keyFileName, type AutoView } from "./auto-service";
 import { BackupFileError, MIN_PASSPHRASE, createBackupKey, decodeBackup, encodeAutoBackup, readBackupHeader } from "./format";
 import { cleanPartials, findKeyFiles, listBackupFolder, removeFiles, writeAtomic } from "./files";
-import { directoryBackupDir, directoryPayload } from "./service";
+import { directoryBackupDir } from "./service";
+import { buildServerBackup, encodeServerBackup } from "./server-backup";
 import { ensureServerBackupRows } from "./server-rows";
 import { isValidZone, resolveZone } from "../time-zone";
 
 // Card #753 slice A: the server's own automatic backup (every login, the sign-in rules, the companies'
-// and schedules' names and addresses: the logins backup), with its own settings, key, time zone and
+// and schedules' names and addresses: the logins backup; since slice E1 the server file, which also holds every
+// company's data, src/lib/backup/server-backup.ts), with its own settings, key, time zone and
 // retention in the directory (yosched_dir.server_backup_settings / server_backup_status), tied to no
 // company or schedule. Its files go in the logins folder. Until card #753 the first schedule's job wrote
 // them with the first schedule's settings; the first time this build reads the server's settings it
@@ -70,8 +72,9 @@ export function serverJobDeps(): JobDeps {
     exclusive: (fn) => gateFor(DIRECTORY_GATE).shared(fn),
     readState: async () => { const { settings, status, zone } = await readServerAutoState(); return { settings, status, zone }; },
     recordAttempt: (at) => setServerStatus({ lastAutoAttemptAt: at }),
-    buildPayload: () => directoryPayload(),
-    encode: (payload, key) => encodeAutoBackup(payload, key),
+    // Card #753 E1: the server file (sign-ins and every company), no longer the logins file alone.
+    buildPayload: () => buildServerBackup(),
+    encode: (payload, key) => encodeServerBackup(() => encodeAutoBackup(payload, key)),
     write: async (name, bytes) => { await writeAtomic(dir(), name, bytes); },
     recordSuccess: (at) => setServerStatus({ lastAutoSuccessAt: at, lastAutoError: null, lastBackupAt: at }),
     recordFailure: (_at, error) => setServerStatus({ lastAutoError: error.slice(0, 500) }),

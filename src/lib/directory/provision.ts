@@ -190,12 +190,22 @@ export const scheduleRowsSql = (schema: string) => {
   return `SELECT ((SELECT count(*) FROM ${s}."users") + (SELECT count(*) FROM ${s}."staff") + (SELECT count(*) FROM ${s}."assignments"))::int AS n`;
 };
 
+/** Card #753 E1 (review r1): first-run setup was finished by a server backup at step 1, whatever the first
+ *  schedule holds (empty, or erased in that file). Only step 1 writes it (set for a server file, cleared for a
+ *  logins file), and only while the server has no login; so once anyone can sign in it never changes, and a
+ *  read without a lock is current. */
+export const SETUP_DONE_SQL = `SELECT "setupDoneAt" IS NOT NULL AS done FROM yosched_dir."server_settings" WHERE "id" = 'default'`;
+export async function setupDone(client: Pick<Client, "query">): Promise<boolean> {
+  return (await client.query<{ done: boolean }>(SETUP_DONE_SQL)).rows[0]?.done === true;
+}
+
 /** AFTER the first-run lock and the schedules table lock: refuse while the server's one ready schedule is
  *  empty (first-run setup is open: its restore would close it), wherever that schedule's data lives. Its
  *  tables are counted without a lock of their own first: the only writer that fills an empty schedule
  *  during setup is the "initial" restore, which holds the first-run lock to its commit; any other write
  *  only closes setup, and a flip that misses it is refused and may be retried. */
 export async function assertFirstRunClosed(client: Pick<Client, "query">): Promise<void> {
+  if (await setupDone(client)) return; // card #753 E1: a server backup finished setup at step 1
   const ready = (await client.query<{ id: string; schemaName: string }>(FIRST_RUN_READY_SQL)).rows;
   if (ready.length !== 1) return;
   const n = (await client.query<{ n: number }>(scheduleRowsSql(ready[0].schemaName))).rows[0].n;

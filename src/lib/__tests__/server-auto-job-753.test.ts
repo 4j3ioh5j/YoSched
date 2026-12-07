@@ -23,6 +23,7 @@ vi.mock("../backup/files", () => ({
   cleanPartials: async (dir: string) => { st.listed.push(`clean ${dir}`); },
   listBackupFolder: async (dir: string) => { st.listed.push(dir); return []; }, findKeyFiles: async () => [],
 }));
+vi.mock("../backup/server-backup", () => ({ buildServerBackup: async () => ({ kind: "server-backup" }), encodeServerBackup: (f: () => Promise<Buffer>) => f() }));
 vi.mock("../backup/format", async (orig) => ({ ...(await orig<object>()), encodeAutoBackup: async (p: { kind?: string }) => Buffer.from(p.kind ?? "schedule") }));
 vi.mock("../backup/auto-job", async (orig) => {
   const real = await orig<typeof import("../backup/auto-job")>();
@@ -50,7 +51,7 @@ describe("the server's automatic backup job", () => {
     await d.exclusive(async () => { st.held = gateFor(DIRECTORY_GATE).holding(); });
     expect(st.held).toBe("shared");
     const bytes = await d.encode(await d.buildPayload(), { keyId: "k" } as never);
-    expect(bytes.toString()).toBe("directory");
+    expect(bytes.toString()).toBe("server-backup"); // card #753 E1: the server file, not the logins file
     await d.write("auto-x.yosched-backup", bytes);
     await d.list();
     await d.remove(["auto-old.yosched-backup"]);

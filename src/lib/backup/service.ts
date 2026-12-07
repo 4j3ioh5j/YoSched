@@ -10,7 +10,7 @@ import { backupRoot } from "./root";
 import { planSafetyPrune } from "./auto";
 import { cleanPartials, listBackupFolder, removeFiles, writeAtomic } from "./files";
 import { freshReadySchedules } from "@/lib/directory/schedules";
-import { validatePayload, type BackupPayload } from "./tables";
+import { SERVER_BACKUP_KIND, validatePayload, type BackupPayload } from "./tables";
 import { rotateEpoch } from "@/lib/auth-epoch";
 import { linkedLogins, reconcileLogins } from "./logins-restore";
 import { appliedMigrations, buildPayload, readCatalog, replaceAll, type Db, type SecretCodec } from "./engine";
@@ -171,6 +171,11 @@ export function directoryBackupDir(): string {
 
 /** Every login, read in one directory transaction (src/lib/backup/directory.ts). */
 export async function directoryPayload() {
+  return (await directorySnapshot(async () => null)).payload;
+}
+
+/** Card #753 E1: the logins backup and `extra`, read in the SAME directory transaction (one snapshot). */
+export async function directorySnapshot<T>(extra: (db: Db) => Promise<T>) {
   const { dirPrisma } = await import("@/lib/directory/client");
   const { buildDirectoryPayload, dirMigrations } = await import("./directory");
   const { retryOnceIfDropped } = await import("@/lib/directory/db-errors");
@@ -183,8 +188,24 @@ export async function directoryPayload() {
       query: <T>(sql: string, ...params: unknown[]) => tx.$queryRawUnsafe<T[]>(sql, ...params),
       exec: (sql: string, ...params: unknown[]) => tx.$executeRawUnsafe(sql, ...params),
     };
-    return buildDirectoryPayload(db, await dirMigrations(db), secrets, meta());
+    const payload = await buildDirectoryPayload(db, await dirMigrations(db), secrets, meta());
+    return { payload, extra: await extra(db) };
   }, { isolationLevel: "RepeatableRead", timeout: 30_000, maxWait: 15_000 }));
+}
+
+/** Card #753 E1: a server file at first-run step 2 (logins are here already). */
+export const SERVER_FILE_AT_STEP_2 = "This is a server backup. Its sign-ins are restored already: sign in, then restore its schedules on Admin › Server (Restore one schedule; the first schedule first, then rebuild the rest).";
+
+/** Card #753 E1: a decoded server file, checked whole against this server's directory, and its directory part. */
+export async function serverFileDirectoryPart(decoded: unknown): Promise<unknown> {
+  const { dirPrisma } = await import("@/lib/directory/client");
+  const { dirMigrations } = await import("./directory");
+  const { validateServerBackup } = await import("./server-backup");
+  const db: Db = {
+    query: <T>(sql: string, ...params: unknown[]) => dirPrisma().$queryRawUnsafe<T[]>(sql, ...params),
+    exec: (sql: string, ...params: unknown[]) => dirPrisma().$executeRawUnsafe(sql, ...params),
+  };
+  return validateServerBackup(decoded, await dirMigrations(db)).directory;
 }
 
 /** Card #753 slice C: a schedule backup during first-run setup, when no schedule is empty and alone. */
@@ -197,7 +218,7 @@ export class FirstRunNoScheduleError extends BackupConflictError {
 export type FirstRunTarget = { id: string; schemaName: string } | null;
 
 /** First-run setup (card #753 slice C, re-keyed): step 1, the logins backup, is open while the directory
- *  has no login (with any number of schedules, none included); step 2, a schedule backup, while exactly
+ *  has no login (with any number of schedules, none included); step 2, a schedule backup, while setup was not finished by a server file at step 1 and exactly
  *  one schedule is ready and empty. Runs fn with the step-2 target (in that schedule) or null; returns null
  *  when setup is closed (the route answers 404). The restores re-check under their locks (restoreBackup
  *  "initial": the first-run lock and an empty schedule; restoreDirectoryFirstRun: no login). */
@@ -206,7 +227,11 @@ export async function inFirstRun<T>(fn: (target: FirstRunTarget) => Promise<T>):
   const { listSchedules } = await import("@/lib/directory/schedules");
   const { dirPrisma } = await import("@/lib/directory/client");
   const ready = (await listSchedules({ fresh: true })).filter((r) => r.status === "ready" && !r.deleted);
-  const [{ n: logins }] = await dirPrisma().$queryRawUnsafe<{ n: number }[]>(`SELECT count(*)::int AS n FROM yosched_dir."logins"`);
+  const [{ n: logins, done }] = await dirPrisma().$queryRawUnsafe<{ n: number; done: boolean | null }[]>(
+    `SELECT (SELECT count(*)::int FROM yosched_dir."logins") AS n, (SELECT "setupDoneAt" IS NOT NULL FROM yosched_dir."server_settings" WHERE "id" = 'default') AS done`);
+  // Card #753 E1 (review r1): a server file finished setup at step 1 (written in the same transaction as its
+  // logins): no schedule step follows.
+  if (logins > 0 && done === true) return null;
   let target: FirstRunTarget = null;
   if (ready.length === 1) {
     const one = ready[0];
@@ -225,8 +250,17 @@ export async function inFirstRun<T>(fn: (target: FirstRunTarget) => Promise<T>):
  *  One decode; the file's own kind says which it is. The logins file is taken only by an empty
  *  directory (restoreDirectoryFirstRun refuses otherwise); a schedule file only with a target (the
  *  caller runs this inside it; restoreBackup "initial" rechecks it is empty under the first-run lock). */
-export async function restoreFirstRun(bytes: Buffer, passphrase: string, keyFile: Buffer | null, target: FirstRunTarget = null, decodedIn?: unknown): Promise<{ kind: "directory" | "schedule"; counts: Record<string, number> }> {
-  const decoded = decodedIn ?? await decodeBackup(bytes, passphrase, { keyFile });
+export async function restoreFirstRun(bytes: Buffer, passphrase: string, keyFile: Buffer | null, target: FirstRunTarget = null, decodedIn?: unknown): Promise<{ kind: "directory" | "schedule"; counts: Record<string, number>; serverFile?: boolean }> {
+  let decoded = decodedIn ?? await decodeBackup(bytes, passphrase, { keyFile });
+  const serverFile = !!decoded && typeof decoded === "object" && (decoded as { kind?: unknown }).kind === SERVER_BACKUP_KIND;
+  // Card #753 E1: a server file opens step 1 with its directory part (the logins backup inside it). At step 2
+  // (logins here already) it is refused: its schedules restore on Admin › Server after sign-in.
+  if (decoded && typeof decoded === "object" && (decoded as { kind?: unknown }).kind === SERVER_BACKUP_KIND) {
+    const { dirPrisma } = await import("@/lib/directory/client");
+    const [{ n }] = await dirPrisma().$queryRawUnsafe<{ n: number }[]>(`SELECT count(*)::int AS n FROM yosched_dir."logins"`);
+    if (n > 0) throw new BackupConflictError(SERVER_FILE_AT_STEP_2);
+    decoded = await serverFileDirectoryPart(decoded);
+  }
   if (!decoded || typeof decoded !== "object" || (decoded as { kind?: unknown }).kind !== "directory") {
     if (!target) throw new FirstRunNoScheduleError();
     const { counts } = await runInScheduleId(target.id, () => restoreBackup(bytes, passphrase, "initial", keyFile, decoded));
@@ -243,11 +277,17 @@ export async function restoreFirstRun(bytes: Buffer, passphrase: string, keyFile
           exec: (sql: string, ...params: unknown[]) => tx.$executeRawUnsafe(sql, ...params),
         };
         const payload = validateDirectoryPayload(decoded, await dirMigrations(db));
-        return restoreDirectoryFirstRun(db, payload, secrets);
+        const restored = await restoreDirectoryFirstRun(db, payload, secrets);
+        // Card #753 E1 (review r1): a server file finishes setup here, whatever its first schedule holds (it
+        // may be empty, or erased in the file): every schedule's data is in the file, restored after sign-in.
+        // A logins file leaves the schedule step open (cleared: only this step writes it, with no login yet).
+        const marked = await db.exec(`UPDATE yosched_dir."server_settings" SET "setupDoneAt" = ${serverFile ? "now()" : "NULL"}, "updatedAt" = now() WHERE "id" = 'default'`);
+        if (marked !== 1) throw new Error("Restore check failed for server_settings: no settings row");
+        return restored;
       }, { timeout: 60_000, maxWait: 15_000 });
     } finally { forgetScheduleList(); } // card #683: before the fence opens
   });
-  return { kind: "directory", counts };
+  return { kind: "directory", counts, ...(serverFile ? { serverFile: true } : {}) };
 }
 
 /** Card #612 S2c: a signed-in server administrator replaces every login, and the links of the
@@ -255,8 +295,10 @@ export async function restoreFirstRun(bytes: Buffer, passphrase: string, keyFile
  *  inside the restore fence (S3a: the directory gate and every ready schedule's gate), since it
  *  rewrites links in each one's users table and sign-in itself runs under the directory gate. The current state is saved first, as
  *  pre-restore-<time> in the logins folder; restoring that file undoes this. */
-export async function restoreDirectory(bytes: Buffer, passphrase: string, keyFile: Buffer | null, actor: import("@/lib/directory/dir-write").ActorClaims) {
-  const decoded = await decodeBackup(bytes, passphrase, { keyFile }); // CPU work, outside the gates
+export async function restoreDirectory(bytes: Buffer, passphrase: string, keyFile: Buffer | null, actor: import("@/lib/directory/dir-write").ActorClaims, decodedIn?: unknown) {
+  let decoded = decodedIn ?? await decodeBackup(bytes, passphrase, { keyFile }); // CPU work, outside the gates
+  // Card #753 E1: a server file restores its sign-ins part here (the old route included: old tabs).
+  if (decoded && typeof decoded === "object" && (decoded as { kind?: unknown }).kind === SERVER_BACKUP_KIND) decoded = await serverFileDirectoryPart(decoded);
   if (!decoded || typeof decoded !== "object" || (decoded as { kind?: unknown }).kind !== "directory") {
     throw new BackupFileError("This is a schedule backup, not a logins backup. Restore it under the schedule's own backup.");
   }

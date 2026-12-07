@@ -24,7 +24,7 @@ vi.mock("@/lib/backup/service", async () => {
     MAX_UPLOAD_BYTES: 1000, NotEmptyError: class extends Error {}, BackupFileError: fmt.BackupFileError,
     backupDir: () => "/tmp/none", createBackup: h.create, restoreBackup: h.restore,
     // Card #612 S2a r1: first-run takes a logins file or a schedule file (kind from the file).
-    restoreFirstRun: async (b: Buffer, p: string, k: Buffer | null) => (h.kind === "directory" ? { kind: "directory", counts: { logins: 2 } } : { kind: "schedule", counts: (await h.restore(b, p, "initial", k)).counts }),
+    restoreFirstRun: async (b: Buffer, p: string, k: Buffer | null) => (h.kind === "directory" || h.kind === "server" ? { kind: "directory", counts: { logins: 2 }, ...(h.kind === "server" ? { serverFile: true } : {}) } : { kind: "schedule", counts: (await h.restore(b, p, "initial", k)).counts }),
     backupRoot: () => "/tmp/none",
     checkBackup: vi.fn(), lastBackupAt: async () => null,
     // Card #612 S3a: the first schedule is open for first-run setup while it is empty (here: no users).
@@ -131,6 +131,16 @@ describe("backup routes (card #314)", () => {
       expect(r.status).toBe(200);
       expect(await r.json()).toMatchObject({ ok: true, kind: "directory" });
       expect(h.removeCode).not.toHaveBeenCalled();
+    } finally { h.kind = undefined; }
+  });
+
+  it("card #753 E1 (review r1): a server file at step 1 finishes setup even with an empty first schedule: done, and the setup code is removed", async () => {
+    h.users = 0; h.codeOk = true; h.kind = "server"; h.removeCode.mockClear();
+    try {
+      const r = await initialPost(upload({}, 10, { "x-setup-code": "right" }));
+      expect(r.status).toBe(200);
+      expect(await r.json()).toMatchObject({ ok: true, kind: "directory", done: true, serverFile: true });
+      expect(h.removeCode).toHaveBeenCalledTimes(1);
     } finally { h.kind = undefined; }
   });
 

@@ -461,7 +461,9 @@ async function makePlan(c: Client, o: { companyId: string; decoded: unknown; res
     plan = await planFromSafety(c, f, o.companyId, o.restorer, o.choices);
   } else {
     if (raw && typeof raw === "object" && raw.kind === COMPANY_PACKAGE_KIND && (raw as { packageFormat?: unknown }).packageFormat === 1) throw new CompanyRestoreError(OLD_FORMAT, 409);
-    const pkg = validateCompanyPackage(raw);
+    // Card #753 E1: a restore IN PLACE takes data made by this build or an older one (as a schedule's own backup
+    // restores); each schedule's data is checked against its own tables below (checkAgainst) before any write.
+    const pkg = validateCompanyPackage(raw, { migrations: "notNewer", maxSchedules: Number.POSITIVE_INFINITY });
     if (pkg.packageFormat !== 2) throw new CompanyRestoreError(OLD_FORMAT, 409);
     if (pkg.company.id !== o.companyId || !pkg.server || pkg.server.id !== server) throw new CompanyRestoreError(WRONG_COMPANY, 409);
     plan = await planFromPackage(c, pkg, o.companyId, o.restorer, o.choices);
@@ -549,13 +551,17 @@ export type CompanyRestoreHooks = {
   afterLocks?: () => Promise<void>;
 };
 
-type Common = { companyId: string; actor: ActorClaims; passphrase: string; choices?: Record<string, ErasedChoice> };
+/** decoded (card #753 E1): the file already opened and checked by the caller (a server file's company section);
+ *  then `bytes` is not read. requireServerAdmin: only a Server Admin may run it (the server file's restore),
+ *  checked before and again inside the directory transaction. */
+type Common = { companyId: string; actor: ActorClaims; passphrase: string; choices?: Record<string, ErasedChoice>; decoded?: unknown; requireServerAdmin?: boolean };
 
 /** What restoring this file would do, changing nothing. */
 export async function checkCompanyRestore(o: Common & { bytes: Buffer }): Promise<RestoreSummary> {
-  const decoded = await decodeBackup(o.bytes, o.passphrase);
+  const decoded = o.decoded !== undefined ? o.decoded : await decodeBackup(o.bytes, o.passphrase);
   const may = await mayRestoreCompany(o.actor.loginId, o.companyId);
   if (!may) throw new NotCompanyAdminError();
+  if (o.requireServerAdmin && !may.isServerAdmin) throw new NotServerAdminError();
   const c = await provisioningClient();
   try {
     return summaryOf(await makePlan(c, { companyId: o.companyId, decoded, restorer: { loginId: o.actor.loginId, ...may }, choices: o.choices ?? {} }));
@@ -568,8 +574,10 @@ export type RestoreResult = RestoreSummary & { safetyFile: string; scheduleSafet
 
 /** Restore the company from a file (its company package, or one of its safety copies). */
 export async function restoreCompanyBackup(o: Common & { bytes: Buffer; keepName?: string }, hooks: CompanyRestoreHooks = {}): Promise<RestoreResult> {
-  const decoded = await decodeBackup(o.bytes, o.passphrase); // CPU work, outside the gates
-  if (!(await mayRestoreCompany(o.actor.loginId, o.companyId))) throw new NotCompanyAdminError();
+  const decoded = o.decoded !== undefined ? o.decoded : await decodeBackup(o.bytes, o.passphrase); // CPU work, outside the gates
+  const first = await mayRestoreCompany(o.actor.loginId, o.companyId);
+  if (!first) throw new NotCompanyAdminError();
+  if (o.requireServerAdmin && !first.isServerAdmin) throw new NotServerAdminError();
   let made: string | null = null;
   try {
     return await withRestoreFence(async () => {
@@ -652,7 +660,7 @@ async function run(c: Client, plan: RestorePlan, o: Common, safetyFile: string, 
     await c.query(COMPANY_RESTORE_SQL.lockCompanies);
     const co = (await q<{ name: string; status: string; deletedAt: Date | null }>(c, COMPANY_RESTORE_SQL.companyForUpdate, [plan.companyId]))[0];
     const rows = await q<ScheduleNow>(c, COMPANY_RESTORE_SQL.schedulesForUpdate, [plan.companyId]);
-    const me = await recheckActor(c, o.actor, false);
+    const me = await recheckActor(c, o.actor, o.requireServerAdmin === true);
     if (!co || co.status !== "active") throw new CompanyRestoreError(NO_COMPANY, 400);
     if (co.deletedAt) throw new CompanyDeletedError();
     const may = await c.query(COMPANY_RESTORE_SQL.mayManage, [o.actor.loginId, plan.companyId]);

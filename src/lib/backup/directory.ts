@@ -7,7 +7,7 @@
 
 import type { Db, SecretCodec } from "./engine";
 import { BackupFileError } from "./format";
-import { COMPANY_PACKAGE_REFUSAL, SCHEDULE_PACKAGE_REFUSAL } from "./tables";
+import { COMPANY_PACKAGE_REFUSAL, SCHEDULE_PACKAGE_REFUSAL, SERVER_BACKUP_KIND, SERVER_BACKUP_REFUSAL } from "./tables";
 import { SCHEMA_NAME_RE } from "../directory/db-url";
 import { readServerPart, restoreServerPart, validateServerPart, type ServerPart } from "./server-part";
 import { lockAddresses, lockDirectoryMeta, readDirectoryMeta, restoreDirectoryMeta, validateDirectoryMeta, type DirectoryMeta, type MetaRestoreResult } from "./directory-meta";
@@ -118,6 +118,10 @@ export function validateDirectoryPayload(raw: unknown, applied: string[]): Direc
   if (!p || typeof p !== "object") fail("The backup file's contents are not in the expected shape");
   if ((p as { kind?: unknown }).kind === "schedule-package") fail(SCHEDULE_PACKAGE_REFUSAL); // card #612 S5a
   if ((p as { kind?: unknown }).kind === "company-package") fail(COMPANY_PACKAGE_REFUSAL); // card #612 S5b
+  // Card #753 E1: a server file is opened by its own validator (its directory part is a logins backup); a
+  // company's safety copy belongs to that company's page.
+  if ((p as { kind?: unknown }).kind === SERVER_BACKUP_KIND) fail(SERVER_BACKUP_REFUSAL);
+  if ((p as { kind?: unknown }).kind === "company-safety") fail("This is a company's safety copy, not a logins backup. Restore it with Restore this company on that company's page.");
   if (p.kind !== "directory") fail("This is a schedule backup, not a logins backup. Restore it as a schedule backup.");
   if ((p.format !== 2 && p.format !== 3 && p.format !== 4 && p.format !== 5 && p.format !== 6 && p.format !== 7 && p.format !== 8) || !Array.isArray(p.migrations) || !p.tables || !Array.isArray(p.tables.logins) || !p.counts) fail("The backup file's contents are not in the expected shape");
   const known = new Set(applied);

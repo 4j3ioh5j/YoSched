@@ -155,6 +155,9 @@ model ServerSettings {
   /// server's own backup takes the file's id back.
   serverId        String   @default(dbgenerated("substr(replace((gen_random_uuid())::text, '-'::text, ''::text), 1, 24)"))
   serverName      String   @default("YoSched server")
+  /// Card #753 E1: set when first-run setup was finished by a server backup (step 1); the first-run gate
+  /// is closed while it is set. Written only by first-run step 1.
+  setupDoneAt     DateTime?
   updatedAt       DateTime @default(now()) @updatedAt
 
   @@map("server_settings")

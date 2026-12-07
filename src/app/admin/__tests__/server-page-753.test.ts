@@ -41,7 +41,7 @@ describe("Admin › Server holds the server's own settings", () => {
   it("the server's panels read and write the server's own routes", () => {
     expect(src("app/admin/server/server-settings.tsx")).toMatch(/"\/api\/server\/name"/);
     expect(src("app/admin/server/logins-backup-panel.tsx")).toMatch(/"\/api\/backup\/directory"/);
-    expect(src("app/admin/server/logins-backup-panel.tsx")).toMatch(/"\/api\/backup\/directory\/restore"/);
+    expect(src("app/admin/server/logins-backup-panel.tsx")).toMatch(/"\/api\/server\/backup\/restore"/); // card #753 E1: one part of a server file
     expect(src("app/admin/server/server-settings.tsx")).toMatch(/api="\/api\/server\/backup\/auto"/);
     // Review W2: the save sends back the version of the settings the page shows (a stale page gets a 409).
     expect(src("app/settings/auto-backup-section.tsx")).toMatch(/versionAtLoad: view\.version/);

@@ -11,7 +11,7 @@ import type { Client } from "pg";
 import { encrypt, decrypt } from "@/lib/crypto";
 import { appliedMigrations, readCatalog, replaceAll, type Db, type SecretCodec } from "@/lib/backup/engine";
 import { BackupConflictError, BackupFileError, decodeBackup, encodeBackup } from "@/lib/backup/format";
-import { EXCLUDED_TABLES, validatePayload, type BackupPayload } from "@/lib/backup/tables";
+import { EXCLUDED_TABLES, SERVER_BACKUP_KIND, SERVER_BACKUP_REFUSAL, validatePayload, type BackupPayload } from "@/lib/backup/tables";
 import { backupFileName } from "@/lib/backup/reminder";
 import { dirPrisma } from "./client";
 import { findLoginByEmail } from "./logins";
@@ -103,6 +103,7 @@ export function validatePackage(raw: unknown): SchedulePackage {
   if (p.kind === "directory") fail("This is a logins backup, not a schedule package.");
   if (!("kind" in p)) fail("This is a schedule backup, not a schedule package. Restore it on that schedule's backup page instead.");
   if (p.kind === "company-package") fail("This is a company package, not a schedule package. Import it as a new company on the Server maintenance page under Admin."); // card #612 S5b
+  if (p.kind === SERVER_BACKUP_KIND) fail(SERVER_BACKUP_REFUSAL); // card #753 E1
   if (p.kind !== PACKAGE_KIND) fail(SHAPE);
   if (typeof p.packageFormat === "number" && p.packageFormat > 1) throw new BackupConflictError("This schedule package was made by a newer YoSched. Update this server first, then import it.");
   if (!exactKeys(p, ["kind", "packageFormat", "appVersion", "createdAt", "source", "logins", "backup"]) || p.packageFormat !== 1) fail(SHAPE);
@@ -149,10 +150,16 @@ export function checkPackageLogins(raw: unknown, w: PackageWords): Set<string> {
   return ids;
 }
 
+/** Card #753 E1: which schedule migrations a package's data may have. "exact": this build's (an import makes a
+ *  new schedule, whose data migrations would not run on older rows). "notNewer": none this build lacks, older
+ *  accepted (a restore IN PLACE, as a schedule's own backup restores; each payload is then checked against the
+ *  target's own tables). */
+export type MigrationRule = "exact" | "notNewer";
+
 /** One schedule's data in a package, checked as validatePayload will check it during the import (card #672),
- *  plus: exactly this build's migrations, no sign-in details, and every linked login listed in `ids`.
+ *  plus: this build's migrations (by `rule`), no sign-in details, and every linked login listed in `ids`.
  *  Returns the login ids its users rows name. */
-export function checkPackageBackup(b: unknown, ids: Set<string>, w: PackageWords): Set<string> {
+export function checkPackageBackup(b: unknown, ids: Set<string>, w: PackageWords, rule: MigrationRule = "exact"): Set<string> {
   const shape = `${w.owner} contents are not in the expected shape`;
   if (!isObj(b) || b.format !== 2 || !isObj(b.tables) || !Array.isArray(b.migrations) || b.migrations.some((m) => typeof m !== "string")) fail(shape);
   const backup = b as unknown as BackupPayload;
@@ -170,7 +177,7 @@ export function checkPackageBackup(b: unknown, ids: Set<string>, w: PackageWords
   if (backup.migrations.some((m) => !known.has(m))) {
     throw new BackupConflictError(`This ${w.kind} was made by a newer YoSched. Update this server first, then import it.`);
   }
-  if (backup.migrations.length !== want.length || backup.migrations.some((m, i) => m !== want[i])) {
+  if (rule === "exact" && (backup.migrations.length !== want.length || backup.migrations.some((m, i) => m !== want[i]))) {
     throw new BackupConflictError(`This ${w.kind} was made by an older YoSched. Update the other server first, then export ${w.again} again.`);
   }
   const users = backup.tables.users;

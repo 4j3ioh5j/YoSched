@@ -31,8 +31,9 @@ import {
 } from "./provision";
 import { listSchedules } from "./schedules";
 import { COMPANY_DELETED } from "./deleted-errors";
+import { SERVER_BACKUP_KIND, SERVER_BACKUP_REFUSAL } from "@/lib/backup/tables";
 import {
-  checkPackageBackup, checkPackageLogins, fillFromPackage, mapPackageLogins, recordGrants,
+  checkPackageBackup, checkPackageLogins, type MigrationRule, fillFromPackage, mapPackageLogins, recordGrants,
   type NotLinked, type PackageLogin, type PackageWords,
 } from "./schedule-package";
 
@@ -146,50 +147,23 @@ export async function buildCompanyPackage(o: { companyId: string; actorLoginId: 
 
   const admins = await dirPrisma().$queryRawUnsafe<{ loginId: string }[]>(
     `SELECT "loginId" FROM yosched_dir."company_admins" WHERE "companyId" = $1 ORDER BY "loginId"`, o.companyId);
-  const ids = new Set<string>(admins.map((a) => a.loginId));
-  for (const s of schedules) for (const u of s.backup.tables.users ?? []) if (typeof u.loginId === "string") ids.add(u.loginId);
+  const ids = packageLoginIds(admins.map((a) => a.loginId), schedules);
   // Card #753 D1: the people and whether the exporter is a Server Admin NOW, in ONE statement (one snapshot):
   // a Server Admin demoted before this read gets the identity-only file.
-  type Row = { sa: boolean; id: string | null; email: string | null; name: string; passwordHash: string | null; totpSecret: string | null; totpEnabled: boolean; mustChangePassword: boolean };
-  const read = await dirPrisma().$queryRawUnsafe<Row[]>(
+  type Row = PackageLoginRow & { sa: boolean };
+  const read = await dirPrisma().$queryRawUnsafe<(Omit<Row, "id"> & { id: string | null })[]>(
     `WITH me AS (SELECT EXISTS (SELECT 1 FROM yosched_dir."logins" WHERE "id" = $2 AND "isServerAdmin") AS sa)
      SELECT me.sa, l."id", l."email", l."name", l."passwordHash", l."totpSecret", l."totpEnabled", l."mustChangePassword"
        FROM me LEFT JOIN yosched_dir."logins" l ON l."id" = ANY($1::text[]) ORDER BY l."id"`, [...ids].sort(), o.actorLoginId);
   const signInDetails = read[0]?.sa === true;
-  const found = read.filter((r): r is Row & { id: string } => r.id !== null);
-  const known = new Set(found.map((l) => l.id));
+  const found = read.filter((r): r is Row => r.id !== null);
   const server = (await dirPrisma().$queryRawUnsafe<{ id: string; name: string }[]>(
     `SELECT "serverId" AS id, "serverName" AS name FROM yosched_dir."server_settings" WHERE "id" = 'default'`))[0];
   if (!server) throw new CompanyExportError("This server has no id yet, so the company can't be packaged.", 500);
-  const loginOf = (l: Row & { id: string }): CompanyPackageLogin => {
-    if (!signInDetails) return { id: l.id, email: l.email, name: l.name };
-    // Two-factor sign-in counts only with a key (as sign-in checks it); the key travels readable.
-    let secret: string | null = null;
-    if (l.totpEnabled && l.totpSecret) {
-      try { secret = decrypt(l.totpSecret); } catch { throw new CompanyExportError(UNREADABLE_TOTP, 500); }
-    }
-    return { id: l.id, email: l.email, name: l.name,
-      signIn: { passwordHash: l.passwordHash, totp: { enabled: secret !== null, secret }, mustChangePassword: l.mustChangePassword } };
-  };
-  for (const s of schedules) {
-    const t = s.backup.tables;
-    // A login deleted since the snapshot: its rows travel unlinked, so the package passes its own validator.
-    t.users = (t.users ?? []).map((u) => (typeof u.loginId === "string" && !known.has(u.loginId) ? { ...u, loginId: null } : u));
-    // The SMTP password is a secret of this server: it never travels; the mail settings arrive switched off.
-    if (t.email_settings) t.email_settings = t.email_settings.map((r) => (r.password ? { ...r, password: null, enabled: false } : { ...r, password: null }));
-  }
-  const pkg: CompanyPackage = {
-    kind: COMPANY_PACKAGE_KIND,
-    packageFormat: 2,
-    appVersion: process.env.YOSCHED_VERSION ?? "",
-    createdAt: new Date().toISOString(),
-    server: { id: server.id, name: server.name },
-    signInDetails,
-    company: { id: o.companyId, slug: company.slug, name: company.name },
-    logins: found.map(loginOf),
-    companyAdmins: admins.map((a) => a.loginId).filter((id) => known.has(id)),
-    schedules,
-  };
+  const pkg = assembleCompanyPackage({
+    server, company: { id: o.companyId, slug: company.slug, name: company.name }, schedules, admins: admins.map((a) => a.loginId), logins: found,
+    signInDetails, keepMailPassword: false, revealTotp: decrypt, appVersion: process.env.YOSCHED_VERSION ?? "", createdAt: new Date().toISOString(),
+  });
   await hooks.beforeValidate?.(pkg);
   // Never write a file this build's own import would refuse (an old directory may hold a schedule address
   // that is reserved today, for example).
@@ -201,6 +175,68 @@ export async function buildCompanyPackage(o: { companyId: string; actorLoginId: 
     throw new CompanyExportError(`The company could not be packaged: ${reason}`, 500);
   }
   return pkg;
+}
+
+/** Card #753 E1: one person's directory row as a package reads it (the two-factor key as stored here, or
+ *  already readable in the server file's directory part: see revealTotp). */
+export type PackageLoginRow = { id: string; email: string | null; name: string; passwordHash: string | null; totpSecret: string | null; totpEnabled: boolean; mustChangePassword: boolean };
+
+/** Every login a package names: its company administrators and every login its schedules' users rows link. */
+export function packageLoginIds(admins: string[], schedules: CompanyPackageSchedule[]): Set<string> {
+  const ids = new Set<string>(admins);
+  for (const s of schedules) for (const u of s.backup.tables.users ?? []) if (typeof u.loginId === "string") ids.add(u.loginId);
+  return ids;
+}
+
+/** Card #753 E1: the package of a company from its parts, the ONE function the export and the server file's
+ *  company sections share: who is in it, the links to people no longer here cleared, how each person signs in
+ *  (with sign-in details) and the SMTP password (cleared, mail off, unless keepMailPassword: the server file is a
+ *  same-server recovery file and keeps it as stored). `logins` holds at least every login the package names
+ *  that exists (sorted by id); `schedules` are changed in place, as the export always did. */
+export function assembleCompanyPackage(o: {
+  server: { id: string; name: string };
+  company: { id: string; slug: string; name: string };
+  schedules: CompanyPackageSchedule[];
+  admins: string[];
+  logins: PackageLoginRow[];
+  signInDetails: boolean;
+  keepMailPassword: boolean;
+  revealTotp: (stored: string) => string;
+  appVersion: string;
+  createdAt: string;
+}): CompanyPackage {
+  const ids = packageLoginIds(o.admins, o.schedules);
+  const found = o.logins.filter((l) => ids.has(l.id));
+  const known = new Set(found.map((l) => l.id));
+  const loginOf = (l: PackageLoginRow): CompanyPackageLogin => {
+    if (!o.signInDetails) return { id: l.id, email: l.email, name: l.name };
+    // Two-factor sign-in counts only with a key (as sign-in checks it); the key travels readable.
+    let secret: string | null = null;
+    if (l.totpEnabled && l.totpSecret) {
+      try { secret = o.revealTotp(l.totpSecret); } catch { throw new CompanyExportError(UNREADABLE_TOTP, 500); }
+    }
+    return { id: l.id, email: l.email, name: l.name,
+      signIn: { passwordHash: l.passwordHash, totp: { enabled: secret !== null, secret }, mustChangePassword: l.mustChangePassword } };
+  };
+  for (const s of o.schedules) {
+    const t = s.backup.tables;
+    // A login deleted since the snapshot: its rows travel unlinked, so the package passes its own validator.
+    t.users = (t.users ?? []).map((u) => (typeof u.loginId === "string" && !known.has(u.loginId) ? { ...u, loginId: null } : u));
+    // The SMTP password is a secret of this server: an export never carries it; the mail settings arrive switched off.
+    if (t.email_settings && !o.keepMailPassword) t.email_settings = t.email_settings.map((r) => (r.password ? { ...r, password: null, enabled: false } : { ...r, password: null }));
+  }
+  return {
+    kind: COMPANY_PACKAGE_KIND,
+    packageFormat: 2,
+    appVersion: o.appVersion,
+    createdAt: o.createdAt,
+    server: { id: o.server.id, name: o.server.name },
+    signInDetails: o.signInDetails,
+    company: { id: o.company.id, slug: o.company.slug, name: o.company.name },
+    logins: found.map(loginOf),
+    companyAdmins: o.admins.filter((id) => known.has(id)),
+    schedules: o.schedules,
+  };
 }
 
 /** The package file (the format-1 envelope, the passphrase) and its file name. */
@@ -221,10 +257,13 @@ export async function exportCompanyPackage(o: { companyId: string; actorLoginId:
 /** Check a decoded file is a company package this build can import, BEFORE anything is made. Damage →
  *  BackupFileError (422); another build → BackupConflictError (409). Each schedule's data gets exactly the
  *  schedule package's checks (checkPackageBackup). */
-export function validateCompanyPackage(raw: unknown): CompanyPackage {
+/** opts (card #753 E1): `migrations` "notNewer" for a restore in place (an import needs this build's exactly);
+ *  `maxSchedules` a higher bound for a server file's section (the import's bound is MAX_COMPANY_SCHEDULES). */
+export function validateCompanyPackage(raw: unknown, opts: { migrations?: MigrationRule; maxSchedules?: number } = {}): CompanyPackage {
   if (!isObj(raw)) fail(SHAPE);
   const p = raw as Record<string, unknown>;
   if (p.kind === "directory") fail("This is a logins backup, not a company package.");
+  if (p.kind === SERVER_BACKUP_KIND) fail(SERVER_BACKUP_REFUSAL); // card #753 E1
   if (!("kind" in p)) fail("This is a schedule backup, not a company package. Restore it on that schedule's backup page instead.");
   if (p.kind === "schedule-package") fail("This is a schedule package, not a company package. Import it as a new schedule in a company instead.");
   // Card #753 D2: a company's safety copy is restored only on that company's page.
@@ -268,7 +307,7 @@ export function validateCompanyPackage(raw: unknown): CompanyPackage {
 
   if (!Array.isArray(p.schedules)) fail(SHAPE);
   const list = p.schedules as unknown[];
-  if (list.length > MAX_COMPANY_SCHEDULES) fail(`The company package has more than ${MAX_COMPANY_SCHEDULES} schedules`);
+  if (list.length > (opts.maxSchedules ?? MAX_COMPANY_SCHEDULES)) fail(`The company package has more than ${MAX_COMPANY_SCHEDULES} schedules`);
   const slugs = new Set<string>();
   const scheduleIds = new Set<string>();
   const named = new Set<string>(admins);
@@ -287,7 +326,7 @@ export function validateCompanyPackage(raw: unknown): CompanyPackage {
     slugs.add(slug);
     const name = (s as { name: string }).name;
     if (!name.trim() || name.length > 100) fail(`The company package's schedule "${slug}" has no usable name`);
-    for (const id of checkPackageBackup((s as { backup: unknown }).backup, ids, scheduleWords(slug))) named.add(id);
+    for (const id of checkPackageBackup((s as { backup: unknown }).backup, ids, scheduleWords(slug), opts.migrations ?? "exact")) named.add(id);
   }
   // Referenced ⇔ listed: the package lists nobody that no schedule or administrator role names.
   if ([...ids].some((id) => !named.has(id))) fail("The company package lists a person no schedule or administrator in it names");

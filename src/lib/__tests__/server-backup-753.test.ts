@@ -156,7 +156,11 @@ describe("the server's own settings and backup", () => {
     expect(autos).toHaveLength(1); // keep 1 daily, 0 weekly, 0 monthly: only the file just made
     expect(old).not.toContain(autos[0]);
     expect(readdirSync(root).filter((n) => n.startsWith("YoSched auto "))).toEqual(before); // never the first schedule's folder
-    const p = (await decodeBackup(readFileSync(path.join(logins(), autos[0])), PASS, { keyFile })) as DirectoryPayload;
+    // Card #753 E1: the automatic file is the server file; its directory part is the logins backup as before.
+    const file = (await decodeBackup(readFileSync(path.join(logins(), autos[0])), PASS, { keyFile })) as { kind: string; directory: DirectoryPayload; companies: unknown[] };
+    expect(file.kind).toBe("server-backup");
+    expect(file.companies.length).toBeGreaterThan(0);
+    const p = file.directory;
     expect(p.kind).toBe("directory");
     expect(p.format).toBe(8);
     const me = await ident();
