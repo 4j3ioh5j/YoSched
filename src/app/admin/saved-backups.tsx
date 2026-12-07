@@ -30,8 +30,13 @@ const isFile = (f: unknown): f is SavedBackupFile => !!f && typeof (f as SavedBa
   && typeof (f as SavedBackupFile).bytes === "number" && typeof (f as SavedBackupFile).modifiedAt === "string";
 
 export async function fetchSavedBackups(scheduleId: string, fetchFn: (url: string, init?: RequestInit) => Promise<Response>): Promise<SavedBackupsLoad> {
+  return fetchBackupList(`${BASE_PATH}/api/dir/schedules/backups?scheduleId=${encodeURIComponent(scheduleId)}`, fetchFn);
+}
+
+/** Card #796 S4b: one read of a folder's file list ({ files }), never a throw; only a well-formed answer counts. */
+export async function fetchBackupList(url: string, fetchFn: (url: string, init?: RequestInit) => Promise<Response>): Promise<SavedBackupsLoad> {
   try {
-    const res = await fetchFn(`${BASE_PATH}/api/dir/schedules/backups?scheduleId=${encodeURIComponent(scheduleId)}`, { method: "GET", cache: "no-store" });
+    const res = await fetchFn(url, { method: "GET", cache: "no-store" });
     const json = await res.json().catch(() => ({})) as Record<string, unknown>;
     if (!res.ok) return { ok: false, error: typeof json.error === "string" ? json.error : TRY_AGAIN };
     return Array.isArray(json.files) && json.files.every(isFile) ? { ok: true, files: json.files } : { ok: false, error: TRY_AGAIN };
