@@ -90,6 +90,17 @@ describe("adding and removing server administrators (card #802)", () => {
     expect(await statusOf(removeServerAdmin(await actor(), "lnobody"))).toBe(404);
   }, T);
 
+  it("refuses (409) when the email moved to another login between the lookup and the lock (review #5372)", async () => {
+    const { addServerAdminByEmail } = await import("@/lib/directory/logins");
+    const before = await admins();
+    const r = addServerAdminByEmail(await actor(), "user-3@example.com", {
+      afterLookup: async () => { await q(`UPDATE yosched_dir.logins SET email = 'user-4@example.com' WHERE id = 'lother'`); },
+    });
+    expect(await statusOf(r)).toBe(409);
+    expect(await admins()).toEqual(before);
+    await q(`UPDATE yosched_dir.logins SET email = 'user-3@example.com' WHERE id = 'lother'`);
+  }, T);
+
   it("never removes the last server administrator, not even oneself", async () => {
     const { removeServerAdmin, addServerAdminByEmail } = await import("@/lib/directory/logins");
     expect(await statusOf(removeServerAdmin(await actor(), "ladmin"))).toBe("guard");

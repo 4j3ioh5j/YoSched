@@ -199,16 +199,22 @@ export const MAX_ADMIN_EMAIL = 320;
 
 /** Card #802: make the person who signs in with this email a server administrator. The email is looked up
  *  exactly as sign-in looks it up (findLoginByEmail), so Add finds who sign-in would. Rechecked under the
- *  login's row lock: still there, not already one. */
-export async function addServerAdminByEmail(actor: ActorClaims, email: string): Promise<{ id: string; name: string; email: string | null }> {
+ *  login's row lock: still there, still signing in with that email (review #5372: an email changed or moved
+ *  meanwhile is refused as changed, never granted to whoever holds the login now), not already one. */
+export async function addServerAdminByEmail(actor: ActorClaims, email: string,
+  hooks: { /** Tests: after the lookup, before the directory write. */ afterLookup?: () => Promise<void> } = {}): Promise<{ id: string; name: string; email: string | null }> {
   if (typeof email !== "string" || email.length === 0 || email.length > MAX_ADMIN_EMAIL) {
     throw new ServerAdminChangeError("Give the email the person signs in with.", 400);
   }
   const found = await findLoginByEmail(email);
   if (!found) throw new ServerAdminChangeError("Nobody signs in on this server with that email. Add them to a schedule first.", 404);
+  await hooks.afterLookup?.();
   return dirWrite({ actor, requireServerAdmin: true, logins: [found.id] }, async (tx, ctx) => {
     const now = ctx.logins.get(found.id);
     if (!now) throw new ServerAdminChangeError(CHANGED, 404);
+    // Read under the row lock dirWrite holds: the email can't change until this commits.
+    const still = await tx.login.findUnique({ where: { id: found.id }, select: { email: true } });
+    if (still?.email !== found.email) throw new ServerAdminChangeError(CHANGED, 409);
     if (now.isServerAdmin) throw new ServerAdminChangeError(`${found.name} is already a server administrator.`, 409);
     const l = await tx.login.update({ where: { id: found.id }, data: { isServerAdmin: true }, select: { id: true, name: true, email: true } });
     return l;
