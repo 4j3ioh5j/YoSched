@@ -16,7 +16,8 @@ export default function FirstRunRestorePage() {
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState(false);
+  // What the page says once setup is finished (then it offers Sign in); null while a step is still to come.
+  const [doneText, setDoneText] = useState<string | null>(null);
   // Card #612 S2a r1: the logins backup comes first; then the schedule's backup, same setup code.
   // Card #690: what the logins restore did (its counts, in words), shown until the schedule's backup.
   const [logins, setLogins] = useState<string | null>(null);
@@ -37,13 +38,17 @@ export default function FirstRunRestorePage() {
         setError(res.status === 404 ? "This YoSched already has accounts. Sign in and use Settings › Backup and Restore." : body?.error ?? `The server answered ${res.status}`);
         return;
       }
-      const body = (await res.json().catch(() => null)) as { kind?: string; counts?: Record<string, number> } | null;
+      const body = (await res.json().catch(() => null)) as { kind?: string; counts?: Record<string, number>; done?: boolean } | null;
       if (body?.kind === "directory") {
-        setLogins(firstRunLoginsText(body.counts));
+        // Card #753 slice C: with no empty schedule to fill, the logins file finishes setup (the server says done).
+        const finished = body?.done === true;
+        const text = firstRunLoginsText(body.counts, finished);
+        if (finished) { setDoneText(text); return; }
+        setLogins(text);
         setFile(null); setKeyFile(null); setPass("");
         return;
       }
-      setDone(true);
+      setDoneText("Restored.");
     } catch {
       setError("Could not reach the server");
     } finally {
@@ -55,8 +60,8 @@ export default function FirstRunRestorePage() {
     <div className="min-h-dvh flex items-center justify-center bg-slate-950 text-slate-200">
       <div className="w-full max-w-md mx-4 space-y-4">
         <h1 className="text-2xl font-bold">Restore YoSched from a backup</h1>
-        {done ? (
-          <p className="text-emerald-400">Restored. <Link href="/login" className="underline">Sign in</Link> with an account from the backup.</p>
+        {doneText !== null ? (
+          <p className="text-emerald-400">{doneText} <Link href="/login" className="underline">Sign in</Link> with an account from the backup.</p>
         ) : (
           <form onSubmit={submit} className="space-y-3 text-sm">
             {logins === null ? (

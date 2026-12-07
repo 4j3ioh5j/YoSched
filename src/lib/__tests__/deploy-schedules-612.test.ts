@@ -59,7 +59,7 @@ describe("card #612 S3a: deploy.sh order", () => {
     const migrate = sh.indexOf("npx prisma migrate deploy\n");
     const others = at("pnpm run deploy:schedules migrate-others");
     const check2 = sh.indexOf("pnpm run deploy:schedules check", check1 + 1);
-    const restart = at("sudo -n systemctl restart yosched-app");
+    const restart = at("sudo -n systemd-run --unit=yosched-move-first"); // card #753 C2: the restart is the move job
     expect(dirMigrate).toBeLessThan(check1);
     expect(check1).toBeLessThan(build);
     expect(build).toBeLessThan(migrate);
@@ -107,7 +107,7 @@ describe("card #612 S3b: the deploy's pass over the other schedules", () => {
 describe("card #612 S3b: deploy.sh runs the pass again after the restart, and fails without it", () => {
   it("has a second migrate-others after the restart that aborts the deploy when it fails", () => {
     const sh = readFileSync(path.join(ROOT, "deploy.sh"), "utf8");
-    const restart = sh.search(/systemctl[^\n]*restart/);
+    const restart = sh.search(/systemd-run --unit=yosched-move-first/); // card #753 C2: the restart is the move job
     expect(restart).toBeGreaterThan(0);
     const after = sh.slice(restart);
     expect(after).toMatch(/pnpm run deploy:schedules migrate-others \|\| \{[^}]*deploy incomplete[^}]*exit 1; \}/);

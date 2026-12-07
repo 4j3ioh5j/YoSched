@@ -24,8 +24,15 @@ describe("the logins backup in the UI", () => {
     const page = src("app/setup/restore/page.tsx");
     expect(page).toMatch(/body\?\.kind === "directory"/);
     // Card #690: the page shows firstRunLoginsText(counts), which ends with this prompt.
-    expect(page).toMatch(/firstRunLoginsText\(body\.counts\)/);
+    expect(page).toMatch(/firstRunLoginsText\(body\.counts[,)]/);
     expect(src("lib/backup/first-run-text.ts")).toMatch(/Now choose the schedule's backup file/);
+  });
+  it("card #753 C2: a logins file that finished setup (the answer says done) shows Sign in, not the schedule step", () => {
+    const page = src("app/setup/restore/page.tsx");
+    expect(page).toMatch(/firstRunLoginsText\(body\.counts, finished\)/);
+    expect(page).toMatch(/const finished = body\?\.done === true/);
+    expect(page).toMatch(/if \(finished\) \{ setDoneText\(/);
+    expect(page).toMatch(/\{doneText\} <Link href="\/login"/);
   });
 });
 

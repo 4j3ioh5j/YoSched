@@ -25,8 +25,8 @@ const q = (sql: string, p: unknown[] = []) => pg.admin.query(sql, p);
 const schemaName = async () => (await q(`SELECT "schemaName" FROM yosched_dir.schedules WHERE id = $1`, [MAIN])).rows[0].schemaName as string;
 const AUTO = ["YoSched auto 2026-12-01 0101 UTC.yosched-backup", "YoSched auto 2026-12-02 0101 UTC.yosched-backup", "pre-restore-2026-12-03.yosched-backup", "YoSched auto 2026-12-04 0101 UTC.yosched-backup.partial"];
 
-function moveFirst(env: Record<string, string> = {}): { code: number | null; out: string } {
-  const r = spawnSync("npx", ["tsx", "prisma/deploy-schedules.ts", "move-first"], {
+function moveFirst(env: Record<string, string> = {}, cmd = "move-first"): { code: number | null; out: string } {
+  const r = spawnSync("npx", ["tsx", "prisma/deploy-schedules.ts", cmd], {
     cwd: ROOT, encoding: "utf8", timeout: 300_000,
     env: { PATH: process.env.PATH ?? "", HOME: home, DATABASE_URL: pg.url, YOSCHED_BACKUP_DIR: backups, ...env } as unknown as NodeJS.ProcessEnv,
   });
@@ -223,6 +223,95 @@ describe("card #753 C1.7: moving the first schedule out of public", () => {
     const r = moveFirst();
     expect(r.code, r.out).toBe(0);
     expect(readdirSync(path.join(backups, "schedules", MAIN)).sort()).toEqual([...AUTO].sort());
+  }, 600_000);
+
+  // Card #753 C2 (review warning on C1): a COMMIT whose answer never comes may still have committed. The move reads
+  // the row again on a NEW connection, after the transaction ended, and goes on from what it finds.
+  /** The move's connection, but its COMMIT fails: "lost" commits for real and then fails (the answer lost with the
+   *  connection); "refused" rolls back and fails. */
+  function failingCommit(c: Client, mode: "lost" | "refused"): Client {
+    return new Proxy(c, {
+      get(t, prop) {
+        if (prop === "query") {
+          return async (sql: unknown, ...rest: unknown[]) => {
+            if (sql === "COMMIT") {
+              await t.query(mode === "lost" ? "COMMIT" : "ROLLBACK");
+              throw new Error("Connection terminated unexpectedly");
+            }
+            return (t.query as (...a: unknown[]) => unknown)(sql, ...rest);
+          };
+        }
+        const v = Reflect.get(t, prop, t);
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+    });
+  }
+  async function moveWith(mode: "lost" | "refused", reread?: () => Promise<string | null>) {
+    const { moveFirstSchedule } = await import("@/lib/deploy/move-first-schedule");
+    const migrations = loadMigrationsFromDisk(path.join(ROOT, "prisma/migrations"));
+    const c = await client();
+    try { return await moveFirstSchedule(failingCommit(c, mode), { migrations, backupRoot: backups, reread }); } finally { await c.end(); }
+  }
+
+  it("a COMMIT that fails and didn't commit: not moved (10), the files stay", async () => {
+    const { rereadFirstStorage, moveExitCode } = await import("@/lib/deploy/move-first-schedule");
+    await unmove();
+    const err = await moveWith("refused", () => rereadFirstStorage(client)).catch((e) => e);
+    expect(err?.name).toBe("MoveNotDoneError");
+    expect(await moveExitCode(err)).toBe(10);
+    expect(await schemaName()).toBe("public");
+    expect(existsSync(path.join(backups, AUTO[0]))).toBe(true);
+    // What deploy.sh reads after a move that ended with another code.
+    const w = moveFirst({}, "first-storage");
+    expect(w.code, w.out).toBe(0);
+    expect(w.out).toMatch(/^first-storage=public$/m);
+  }, 600_000);
+
+  it("a COMMIT whose answer is lost and a row that can't be read again: unknown (12), never 'not moved'", async () => {
+    const { moveExitCode } = await import("@/lib/deploy/move-first-schedule");
+    await unmove();
+    const err = await moveWith("lost", async () => { throw new Error("no connection"); }).catch((e) => e);
+    expect(err?.name).toBe("MoveOutcomeUnknownError");
+    expect(await moveExitCode(err)).toBe(12);
+    expect(await schemaName()).toBe(MOVED); // it did commit
+    // The tool's mapping for an error the move didn't classify: the row read again decides.
+    expect(await moveExitCode(new Error("x"), async () => MOVED)).toBe(11);
+    expect(await moveExitCode(new Error("x"), async () => "public")).toBe(10);
+    expect(await moveExitCode(new Error("x"), async () => { throw new Error("down"); })).toBe(12);
+    expect(await moveExitCode(new Error("x"))).toBe(12);
+  }, 600_000);
+
+  it("the row read again waits for a transaction that holds it, and reads what it committed", async () => {
+    const { rereadFirstStorage } = await import("@/lib/deploy/move-first-schedule");
+    await unmove();
+    const holder = await client();
+    try {
+      await holder.query("BEGIN");
+      await holder.query(`UPDATE yosched_dir.schedules SET "schemaName" = $2 WHERE id = $1`, [MAIN, MOVED]);
+      let settled = false;
+      const read = rereadFirstStorage(client).finally(() => { settled = true; });
+      await new Promise((r) => setTimeout(r, 1500));
+      expect(settled).toBe(false); // still waiting for the commit
+      await holder.query("COMMIT");
+      expect(await read).toBe(MOVED);
+    } finally { await holder.query("ROLLBACK").catch(() => {}); await holder.end(); }
+  }, 120_000);
+
+  it("a COMMIT whose answer is lost but that committed: moved, and the files move (exit 0 path)", async () => {
+    const { rereadFirstStorage } = await import("@/lib/deploy/move-first-schedule");
+    await unmove();
+    const r = await moveWith("lost", () => rereadFirstStorage(client));
+    expect(r).toMatchObject({ moved: true, filesLeft: [] });
+    expect(r.filesMoved).toBe(AUTO.length);
+    expect(await schemaName()).toBe(MOVED);
+    expect(readdirSync(path.join(backups, "schedules", MAIN)).sort()).toEqual([...AUTO].sort());
+    const w = moveFirst({}, "first-storage");
+    expect(w.code, w.out).toBe(0);
+    expect(w.out).toMatch(/^first-storage=moved$/m);
+    // A database it can't reach: no line, a failing exit (deploy.sh then says it couldn't be read).
+    const x = moveFirst({ DATABASE_URL: "postgresql://user-1@127.0.0.1:1/none" }, "first-storage");
+    expect(x.code).not.toBe(0);
+    expect(x.out).not.toMatch(/first-storage=/);
   }, 600_000);
 
   it("after the move the first schedule is ordinary: deleted, restored from Deleted, erased with its company; the logins backup validates at each step; zero companies passes the deploy check", async () => {

@@ -2,7 +2,8 @@
 
 const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
 
-export function firstRunLoginsText(counts: Record<string, number> | undefined): string {
+/** `finished`: the logins backup ended setup (the server had no empty schedule to fill), so no schedule step follows. */
+export function firstRunLoginsText(counts: Record<string, number> | undefined, finished = false): string {
   const c = counts ?? {};
   const parts = [`${n(c.logins)} logins restored`];
   if (n(c.renamed)) parts.push(`${c.renamed} company or schedule names and addresses brought back`);
@@ -13,5 +14,6 @@ export function firstRunLoginsText(counts: Record<string, number> | undefined): 
   if (n(c.reserved)) parts.push(`${c.reserved === 1 ? "1 erased company's or schedule's addresses stay" : `${c.reserved} erased companies' or schedules' addresses stay`} reserved`);
   if (n(c.erasedEntities)) parts.push(`${c.erasedEntities} ${c.erasedEntities === 1 ? "company or schedule was" : "companies or schedules were"} erased on this server and left as ${c.erasedEntities === 1 ? "it is" : "they are"}`);
   if (n(c.erasedInFileKeptHere)) parts.push(`${c.erasedInFileKeptHere} erased in the backup but still here ${c.erasedInFileKeptHere === 1 ? "was" : "were"} kept`);
+  if (finished) return `${parts.join("; ")}. Setup is finished.`;
   return `${parts.join("; ")}. Now choose the schedule's backup file. The setup code stays the same.`;
 }

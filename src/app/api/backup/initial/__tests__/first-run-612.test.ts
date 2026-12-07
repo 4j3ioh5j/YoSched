@@ -119,11 +119,11 @@ describe("card #612 S3a: first-run setup is a directory route that fills the fir
     const code = readFileSync(path.join(dir, "setup-code"), "utf8").trim();
     const r1 = await post(code, upload(files.logins), "192.0.2.11");
     expect(r1.status, await r1.clone().text()).toBe(200);
-    expect(await r1.json()).toMatchObject({ kind: "directory" });
+    expect(await r1.json()).toMatchObject({ kind: "directory", done: false });
     expect((await get()).status).toBe(200);
     const r2 = await post(code, upload(files.schedule), "192.0.2.11");
     expect(r2.status, await r2.clone().text()).toBe(200);
-    expect(await r2.json()).toMatchObject({ kind: "schedule" });
+    expect(await r2.json()).toMatchObject({ kind: "schedule", done: true });
     expect((await get()).status).toBe(404);
     expect(existsSync(path.join(dir, "setup-code"))).toBe(false);
     expect((await q(`SELECT "loginId" FROM public.users WHERE id = 'u1'`)).rows[0]?.loginId).toBe("la");
@@ -153,6 +153,24 @@ describe("card #612 S3a: first-run setup is a directory route that fills the fir
     expect(r.status, await r.clone().text()).toBe(200);
     expect((await q(`SELECT "requireTotp", "deviceTrustDays" FROM yosched_dir.server_settings`)).rows[0]).toEqual({ requireTotp: true, deviceTrustDays: 5 });
     expect((await q(`SELECT "requireTotp", "deviceTrustDays" FROM public.scheduling_preferences`)).rows[0]).toEqual({ requireTotp: true, deviceTrustDays: 5 });
+  });
+
+  it("card #753 C2: with no empty schedule to fill, the logins file finishes setup: the answer says done, the code is gone", async () => {
+    const files = await backupsOfASetUpServer();
+    await q(`UPDATE yosched_dir.schedules SET status = 'archived' WHERE id = 'smain0000000000000000000'`);
+    m.sched.forgetScheduleList();
+    try {
+      expect((await get()).status).toBe(200);
+      const code = readFileSync(path.join(dir, "setup-code"), "utf8").trim();
+      const r = await post(code, upload(files.logins), "192.0.2.14");
+      expect(r.status, await r.clone().text()).toBe(200);
+      expect(await r.json()).toMatchObject({ ok: true, kind: "directory", done: true, counts: { logins: 1 } });
+      expect(existsSync(path.join(dir, "setup-code"))).toBe(false);
+      expect((await get()).status).toBe(404);
+    } finally {
+      await q(`UPDATE yosched_dir.schedules SET status = 'ready' WHERE id = 'smain0000000000000000000'`);
+      m.sched.forgetScheduleList();
+    }
   });
 
   it("the logins phase restores through the route (no address); the code stays for the schedule phase", async () => {

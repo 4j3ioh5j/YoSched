@@ -61,13 +61,6 @@ echo "--- link static assets into standalone"
 ln -sf ../../static .next/standalone/.next/static
 ln -sf ../../public .next/standalone/public
 
-# Idempotent permission backfills — keep stored group permission arrays in sync with
-# the catalog (a new permission isn't granted to existing/locked groups otherwise).
-# Each skips groups that already have the permission, so this is safe every deploy.
-# Runs BEFORE the migration so nothing sits between the migration and the restart.
-echo "--- backfill group permissions"
-pnpm backfill:manual-permission
-
 # Run migrations LAST, immediately before restart. For a destructive
 # (column-drop) migration the still-running old process queries the old schema;
 # applying the drop only after the (slow) build — right before the (fast)
@@ -89,14 +82,49 @@ pnpm run deploy:schedules check
 echo "--- service host"
 bash scripts/ensure-service-host.sh "$HOME/YoSched/.env" || { echo "==> ABORT: could not set the service host"; exit 1; }
 
-echo "--- restart service"
-sudo -n systemctl restart yosched-app
-sleep 3
-if ! ss -ltn | grep -q '127.0.0.1:3000 '; then
+# >>> move and restart
+# Card #753 slice C2: the restart is ONE supervised systemd job: it stops the app, moves the first schedule's
+# data out of schema public into its own area (once; a later deploy finds it moved and only finishes its backup
+# files), and starts the app again. The job belongs to systemd, not to this ssh session: a lost connection or a
+# canceled deploy ends only the waiting client, the job runs on, and the script's own trap starts the app; if
+# the job is killed outright, its ExecStopPost does. (The manual's permission backfill is gone: every schedule
+# but public gets the grant from migrate-others, and after the move no schedule is in public.) Its stdin is
+# /dev/null: --pipe would hand it this shell's stdin, which is the rest of this script (ssh bash -s).
+echo "--- stop the app, move the first schedule (once), start the app"
+MOVE_RC=0
+sudo -n systemd-run --unit=yosched-move-first --collect --wait --pipe --quiet \
+  --working-directory="$HOME/YoSched" \
+  -p ExecStopPost="/usr/bin/systemctl start yosched-app" \
+  /bin/bash "$HOME/YoSched/scripts/move-first-schedule.sh" "$HOME/YoSched" "$(id -un)" \
+  "$(dirname "$(command -v pnpm)"):$(dirname "$(command -v node)"):/usr/bin:/bin" < /dev/null || MOVE_RC=$?
+# The job's code (the move's): 0 moved or already moved; 10 not moved, nothing changed; 11 moved, backup files
+# left in the old folder; anything else (12: the commit's answer was lost; a killed job): the row says which.
+MOVE_MSG=""
+case "$MOVE_RC" in
+  0) ;;
+  10) MOVE_MSG="deploy incomplete: the first schedule was not moved; nothing changed; run the deploy again" ;;
+  11) MOVE_MSG="deploy incomplete: the first schedule moved; some of its backup files are still in the old folder; run the deploy again to finish" ;;
+  *)
+    STORAGE=$(pnpm run --silent deploy:schedules first-storage 2>/dev/null | sed -n 's/^first-storage=//p' | tail -1) || STORAGE=""
+    case "$STORAGE" in
+      moved) MOVE_MSG="deploy incomplete: the move ended with code $MOVE_RC after the first schedule moved; run the deploy again to finish its backup files" ;;
+      public) MOVE_MSG="deploy incomplete: the move ended with code $MOVE_RC before the first schedule moved; nothing changed; run the deploy again" ;;
+      *) MOVE_MSG="deploy incomplete: the move ended with code $MOVE_RC and the first schedule's storage couldn't be read; check where it is before running the deploy again" ;;
+    esac ;;
+esac
+[ -z "$MOVE_MSG" ] || echo "==> WARNING: $MOVE_MSG"
+# Whatever the job's code: the app must be listening again (it was started by the job; up to 60 s).
+LISTENING=no
+for _ in $(seq 1 60); do
+  if ss -ltn | grep -q '127.0.0.1:3000 '; then LISTENING=yes; break; fi
+  sleep 1
+done
+if [ "$LISTENING" != yes ]; then
   echo "==> ABORT: the app is not listening on 127.0.0.1:3000 (the tunnel's target)"
-  ss -ltn | grep ':3000 ' || true
+  ss -ltn | grep ':3000 ' || true # only shows what does listen there
   exit 1
 fi
+# <<< move and restart
 
 # Card #612 S3b: the old build may have made a schedule from its own (older) migrations after the pass
 # above. The old process is gone now; this pass waits for any schedule still being made (the
@@ -117,6 +145,7 @@ if [ "$ROOT_STATUS" != "404" ]; then
 fi
 STATUS=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:3000/yosched/login)
 if [ "$STATUS" = "200" ]; then
+  if [ -n "$MOVE_MSG" ]; then echo "==> ABORT: $MOVE_MSG (the app runs: /yosched/login returns 200)"; exit 1; fi
   echo "==> Deploy successful (bare /login 404s, /yosched/login returns 200)"
 else
   echo "==> WARNING: /yosched/login returned $STATUS"

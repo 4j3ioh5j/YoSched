@@ -7,6 +7,11 @@ import { firstRunLoginsText } from "@/lib/backup/first-run-text";
 // names-and-addresses merge did, above all the companies and schedules it left out.
 
 describe("card #690: the first-run setup page reports what the logins restore skipped", () => {
+  it("card #753 C2: setup finished by the logins file (no schedule to fill): no prompt for a schedule's file", () => {
+    expect(firstRunLoginsText({ logins: 3 }, true)).toBe("3 logins restored. Setup is finished.");
+    expect(firstRunLoginsText({ logins: 1, renamed: 2 }, true)).not.toMatch(/schedule's backup file|setup code/);
+  });
+
   it("logins only", () => {
     expect(firstRunLoginsText({ logins: 3 })).toBe("3 logins restored. Now choose the schedule's backup file. The setup code stays the same.");
   });

@@ -38,15 +38,16 @@ async function handlePOST(req: Request) {
       // Card #612 S2a r1: the logins backup comes first; the setup code stays valid for the
       // schedule's backup, which follows it (it holds no sign-in details of its own).
       const { kind, counts } = await restoreFirstRun(up.bytes, up.passphrase, up.keyFile, target);
+      // `done`: setup is finished (the page offers Sign in), or a schedule's backup comes next.
       if (kind === "directory") {
         // Card #753 slice C: with no empty schedule to fill, setup ends here (it is closed now a login exists).
         if (!target) await removeSetupCode(backupRoot());
         console.log(`[backup] first-run logins restore committed: ${counts.logins} logins`);
-        return NextResponse.json({ ok: true, kind, counts });
+        return NextResponse.json({ ok: true, kind, counts, done: !target });
       }
       await removeSetupCode(backupRoot());
       console.log(`[backup] first-run restore committed: ${Object.values(counts).reduce((a, b) => a + b, 0)} rows`);
-      return NextResponse.json({ ok: true, kind, counts });
+      return NextResponse.json({ ok: true, kind, counts, done: true });
     } catch (e) {
       return refusal(e);
     }

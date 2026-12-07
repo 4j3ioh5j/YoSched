@@ -6,7 +6,7 @@
 // Pure over a pg Client (the deploy tool and the tests give it one) and the migrations to build the new area from; it imports
 // nothing the build generates (deploy.sh runs it before `pnpm build`).
 
-import { mkdir, open, readdir, rename } from "node:fs/promises";
+import { link, lstat, mkdir, open, readdir, rename, unlink } from "node:fs/promises";
 import path from "node:path";
 import type { Client } from "pg";
 import { appliedMigrations, buildPayload, readCatalog, replaceAll, type Db } from "../backup/engine";
@@ -18,12 +18,46 @@ import { applyScheduleMigrations, type ScheduleMigration } from "../directory/sc
 
 export const MOVED_SCHEMA = assertSchemaName(`s_${FIRST_SCHEDULE_ID}`);
 
-/** Exit codes of `deploy-schedules.ts move-first` (deploy.sh reads them). */
-export const MOVE_EXIT = { done: 0, notMoved: 10, filesLeft: 11 } as const;
+/** Exit codes of `deploy-schedules.ts move-first` (deploy.sh reads them). 12: the tool couldn't tell whether the
+ *  move committed (its connection was lost at the commit and the row couldn't be read again); deploy.sh reads
+ *  the row itself, as for any other code. */
+export const MOVE_EXIT = { done: 0, notMoved: 10, filesLeft: 11, unknown: 12 } as const;
 
 /** The move failed before its commit point: nothing changed, the first schedule is still in public. */
 export class MoveNotDoneError extends Error {
   constructor(m: string) { super(m); this.name = "MoveNotDoneError"; }
+}
+/** The commit was sent but its answer never came, and the row couldn't be read again: moved or not is unknown. */
+export class MoveOutcomeUnknownError extends Error {
+  constructor(m: string) { super(m); this.name = "MoveOutcomeUnknownError"; }
+}
+
+/** The first schedule's storage (its row's schemaName) read on a NEW connection, after any transaction that holds
+ *  the row has ended: FOR SHARE waits for it (a commit whose answer was lost may still be finishing on its own
+ *  connection) and then reads the row as that transaction left it. The connection is always closed. */
+export async function rereadFirstStorage(connect: () => Promise<Client>, lockTimeout = "90s"): Promise<string | null> {
+  const c = await connect();
+  try {
+    await c.query(`SET lock_timeout = '${lockTimeout.replace(/[^0-9a-z]/gi, "")}'`);
+    const r = await c.query<{ s: string }>(`SELECT "schemaName" AS s FROM yosched_dir."schedules" WHERE "id" = $1 FOR SHARE`, [FIRST_SCHEDULE_ID]);
+    return r.rows[0]?.s ?? null;
+  } finally { await c.end().catch(() => {}); }
+}
+
+/** The first schedule's storage, as the word deploy.sh reads (`first-storage`): public, moved or other. */
+export function firstStorageWord(schemaName: string | null): "public" | "moved" | "other" {
+  return schemaName === "public" ? "public" : schemaName === MOVED_SCHEMA ? "moved" : "other";
+}
+
+/** The tool's exit code for a move that ended with `e`. An error the move didn't classify happened on either side of
+ *  the commit point: the row, read again on a new connection, says which (unknown when it can't be read). */
+export async function moveExitCode(e: unknown, reread?: () => Promise<string | null>): Promise<number> {
+  if (e instanceof MoveNotDoneError) return MOVE_EXIT.notMoved;
+  if (e instanceof MoveOutcomeUnknownError) return MOVE_EXIT.unknown;
+  const s = reread ? await reread().catch(() => undefined) : undefined;
+  if (s === MOVED_SCHEMA) return MOVE_EXIT.filesLeft;
+  if (s === "public") return MOVE_EXIT.notMoved;
+  return MOVE_EXIT.unknown;
 }
 
 /** The tables the backup engine leaves out that belong to the schedule (copied by the move itself).
@@ -84,10 +118,51 @@ export async function compareSchemas(client: Client, from = "public", to: string
   return diffs;
 }
 
+const errCode = (e: unknown) => (e as NodeJS.ErrnoException).code ?? "";
+const CANT_LINK = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "EXDEV", "EMLINK"]);
+/** The most "(moved N)" names tried for one file before it is left where it is. */
+const MAX_CONFLICT_NAMES = 100;
+
+/** `name` with " (moved n)" before its .yosched-backup extension (a partial keeps its .partial after it). Such a
+ *  name matches no pattern the backup folder's pruning removes, so a kept conflict is never pruned away. */
+export function movedName(name: string, n: number): string {
+  return name.replace(/\.yosched-backup(\.partial)?$/, (ext) => ` (moved ${n})${ext}`);
+}
+
+/** Put the file `src` into `dir` as `name`, never replacing a file there: a hard link made under the new name
+ *  (refused if the name is taken), then the old name removed. A taken name gets the next "(moved N)" name.
+ *  The same file already under the new name (a run stopped between the two steps): only the old name goes.
+ *  Where hard links can't be made (some file systems), a check for the name and then a rename: the app is
+ *  stopped during the move, so nothing else writes the folder between the two. */
+async function placeKeepingBoth(src: string, dir: string, name: string): Promise<void> {
+  const from = await lstat(src);
+  for (let i = 0; i <= MAX_CONFLICT_NAMES; i++) {
+    const to = path.join(dir, i === 0 ? name : movedName(name, i));
+    let there;
+    try { there = await lstat(to); } catch (e) { if (errCode(e) !== "ENOENT") throw e; }
+    if (there) {
+      if (there.dev === from.dev && there.ino === from.ino) { await unlink(src); return; }
+      continue;
+    }
+    try {
+      await link(src, to);
+    } catch (e) {
+      if (errCode(e) === "EEXIST") continue;
+      if (!CANT_LINK.has(errCode(e))) throw e;
+      await rename(src, to); // checked free just above
+      return;
+    }
+    await unlink(src);
+    return;
+  }
+  throw new Error(`${name}: no free name in ${dir}`);
+}
+
 /** Card #753 slice C: the first schedule's backup files (the root of the backup folder, where they lived
  *  while the schedule was in public) into its own folder schedules/<id>/, where every other schedule's are.
  *  Only YoSched's backup files and their partials move; directory/, schedules/, the setup code and any key
- *  file stay. Safe to repeat. Returns the files moved and those left (a rename that failed). */
+ *  file stay. A file of the same name already there is kept: the moved one is kept beside it under a "(moved N)"
+ *  name (placeKeepingBoth). Safe to repeat. Returns the files moved and those left (a move that failed). */
 export async function moveRootBackupFiles(root: string): Promise<{ moved: number; left: string[] }> {
   let entries;
   try { entries = await readdir(root, { withFileTypes: true }); } catch (e) {
@@ -101,7 +176,7 @@ export async function moveRootBackupFiles(root: string): Promise<{ moved: number
   const left: string[] = [];
   let moved = 0;
   for (const n of names) {
-    try { await rename(path.join(root, n), path.join(dest, n)); moved++; } catch { left.push(n); }
+    try { await placeKeepingBoth(path.join(root, n), dest, n); moved++; } catch { left.push(n); }
   }
   for (const d of [dest, path.join(root, "schedules"), root]) {
     const fh = await open(d, "r");
@@ -122,10 +197,15 @@ export async function moveRootBackupFiles(root: string): Promise<{ moved: number
  *  4. ONE transaction: the backup engine's copy (as a backup reads it and a restore writes it), plus what
  *     the engine leaves out (the excluded tables but _prisma_migrations, and users' sign-in columns); every
  *     table checked equal; then the directory row points at the new area. Any difference: rolled back.
+ *     A COMMIT that fails: the row read again on a new connection says moved, not moved, or unknown.
  *  5. After the commit: the backup files into the schedule's own folder (also when an earlier run stopped
  *     between its commit and this step).
  *  public's rows are left as they are (the pre-move copy). */
-export async function moveFirstSchedule(client: Client, o: { migrations: readonly ScheduleMigration[]; backupRoot: string; lockTimeout?: string; hooks?: MoveHooks }): Promise<MoveResult> {
+export async function moveFirstSchedule(client: Client, o: {
+  migrations: readonly ScheduleMigration[]; backupRoot: string; lockTimeout?: string; hooks?: MoveHooks;
+  /** The first schedule's storage read again on a new connection (rereadFirstStorage), for a COMMIT that failed. */
+  reread?: () => Promise<string | null>;
+}): Promise<MoveResult> {
   await lockProvisioning(client, o.lockTimeout ?? "6min");
   try {
     const row = (await client.query<{ schemaName: string; status: string }>(`SELECT "schemaName", "status" FROM yosched_dir."schedules" WHERE "id" = $1`, [FIRST_SCHEDULE_ID])).rows[0];
@@ -185,10 +265,20 @@ export async function moveFirstSchedule(client: Client, o: { migrations: readonl
       if (diffs.length) throw new MoveNotDoneError(`the copy isn't equal to the first schedule (${diffs.slice(0, 5).join("; ")}); nothing was changed`);
       const n = (await client.query(`UPDATE yosched_dir."schedules" SET "schemaName" = $2, "updatedAt" = now() WHERE "id" = $1 AND "schemaName" = 'public'`, [FIRST_SCHEDULE_ID, MOVED_SCHEMA])).rowCount;
       if (n !== 1) throw new MoveNotDoneError("the first schedule's row changed while it was being moved");
-      await client.query("COMMIT");
     } catch (e) {
       await client.query("ROLLBACK").catch(() => {});
       throw e instanceof MoveNotDoneError ? e : new MoveNotDoneError(e instanceof Error ? e.message : String(e));
+    }
+    // The commit point. A COMMIT that fails may still have committed (its answer lost with the connection): the
+    // row, read again on a new connection once the transaction ended, says which.
+    try {
+      await client.query("COMMIT");
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      const s = o.reread ? await o.reread().catch(() => undefined) : undefined;
+      if (s === "public") throw new MoveNotDoneError(`the commit failed (${why}); nothing was changed`);
+      if (s !== MOVED_SCHEMA) throw new MoveOutcomeUnknownError(`the commit's answer was lost (${why}) and the first schedule's row couldn't be read again: check where it is before running the move again`);
+      // Committed: on to the files.
     }
     await o.hooks?.afterCommit?.();
 
