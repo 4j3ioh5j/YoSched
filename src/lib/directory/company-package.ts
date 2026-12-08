@@ -376,12 +376,16 @@ export async function checkCompanyPackage(bytes: Buffer, passphrase: string): Pr
   company: { slug: string; name: string }; createdAt: string; appVersion: string;
   schedules: { slug: string; name: string; counts: Record<string, number> }[];
   logins: number; matchedHere: number; companyAdmins: number; companyAdminsMatchedHere: number;
+  /** Card #613 3b: the people whose email already signs in here (matched exactly, as sign-in matches), in the
+   *  file's order: they keep this server's password. Bounded by the package's own login cap. */
+  keptHere: { email: string; name: string }[];
 }> {
   const pkg = validateCompanyPackage(await decodeBackup(bytes, passphrase));
   const here = new Set<string>();
+  const keptHere: { email: string; name: string }[] = [];
   let reAddable = 0;
   for (const l of pkg.logins) {
-    if (l.email !== null && (await findLoginByEmail(l.email))) here.add(l.id);
+    if (l.email !== null && (await findLoginByEmail(l.email))) { here.add(l.id); keptHere.push({ email: l.email, name: l.name }); }
     else if (l.email !== null && l.signIn) reAddable++;
   }
   const thisServer = (await dirPrisma().$queryRawUnsafe<{ id: string }[]>(`SELECT "serverId" AS id FROM yosched_dir."server_settings" WHERE "id" = 'default'`))[0]?.id;
@@ -394,7 +398,7 @@ export async function checkCompanyPackage(bytes: Buffer, passphrase: string): Pr
     company: { slug: pkg.company.slug, name: pkg.company.name }, createdAt: pkg.createdAt, appVersion: pkg.appVersion,
     schedules: pkg.schedules.map((s) => ({ slug: s.slug, name: s.name, counts: s.backup.counts })),
     logins: pkg.logins.length, matchedHere: here.size,
-    companyAdmins: pkg.companyAdmins.length, companyAdminsMatchedHere: pkg.companyAdmins.filter((id) => here.has(id)).length,
+    companyAdmins: pkg.companyAdmins.length, companyAdminsMatchedHere: pkg.companyAdmins.filter((id) => here.has(id)).length, keptHere,
   };
 }
 
@@ -425,13 +429,25 @@ export type CompanyImportResult = {
   notLinked: NotLinked[]; adminsNotLinked: NotLinked[];
   /** Card #753 D1: people with no login here, re-added from the file. */
   reAdded: { email: string; name: string }[];
+  /** Card #613 3b: with access, the people whose email already signs in here (linked or not), in the file's order:
+   *  nothing of their login changed, so they keep this server's password. Without access, nobody. */
+  keptHere: { email: string; name: string }[];
+  /** Card #613 3b: how the people re-added were given their sign-ins. */
+  signIns: CompanyImportSignIns;
 };
+
+/** Card #613 3b: "carry" re-adds a person with the password and two-step sign-in the file holds (card #753 D1);
+ *  "fresh" re-adds them with no password, two-step sign-in off and "must change password" set. */
+export type CompanyImportSignIns = "carry" | "fresh";
+export const COMPANY_IMPORT_SIGN_INS: readonly CompanyImportSignIns[] = ["carry", "fresh"];
 
 /** Make a NEW company (name and slug chosen here) from a company package: every schedule, filled as a schedule
  *  import fills one, and the company administrators matched as its people are. A server administrator only.
  *  All or nothing: nothing is visible until the final transaction commits, and any failure removes it all. */
 export async function importCompanyPackage(
   o: { bytes: Buffer; passphrase: string; name: string; slug: string; withAccess: boolean; importer: { loginId: string; name: string };
+    /** Card #613 3b: how people with no login here are re-added; left out, "carry" (as before). */
+    signIns?: CompanyImportSignIns;
     /** Card #753 E2: a server file's section, already decoded (bytes unused), and its schedules that were deleted
      *  when that file was made (id -> deletedAt): they arrive in Deleted. */
     decoded?: unknown; deletedThen?: Map<string, string> },
@@ -441,7 +457,13 @@ export async function importCompanyPackage(
   if (!me?.isServerAdmin) throw new NotServerAdminError();
   const pkg = validateCompanyPackage(o.decoded ?? await decodeBackup(o.bytes, o.passphrase));
 
+  const signIns: CompanyImportSignIns = o.signIns ?? "carry";
+  if (!COMPANY_IMPORT_SIGN_INS.includes(signIns)) throw new Error(`unknown signIns ${String(signIns)}`);
   const { target, notLinked } = await mapPackageLogins(pkg.logins, o.withAccess, o.importer.loginId);
+  // Card #613 3b: from the same mapping, before anyone is re-added: everyone whose email found a login here.
+  const keptHere = o.withAccess
+    ? pkg.logins.filter((l) => l.email !== null && (target.has(l.id) || notLinked.get(l.id)?.reason === "not allowed here")).map((l) => ({ email: l.email!, name: l.name }))
+    : [];
   // Card #753 D1: with access, a person with no login here whom the file says how to sign in is re-added: a new
   // login, made in the final transaction (so a failure anywhere leaves none, and a lost COMMIT reply can't
   // remove it), linked from the start (its id is in `target`). Never a Server Admin. The two-factor key is
@@ -451,16 +473,21 @@ export async function importCompanyPackage(
   if (o.withAccess && pkg.signInDetails) {
     for (const l of pkg.logins) {
       if (!l.signIn || l.email === null || notLinked.get(l.id)?.reason !== "no login here") continue;
+      const id = newScheduleId();
+      target.set(l.id, id);
+      notLinked.delete(l.id);
+      if (signIns === "fresh") {
+        // Card #613 3b: nothing of how they signed in there; a Server Admin here gives each one a password.
+        reAdd.push({ id, email: l.email, name: l.name, passwordHash: null, totpSecret: null, totpEnabled: false, mustChangePassword: true });
+        continue;
+      }
       let totpSecret: string | null = null;
       if (l.signIn.totp.enabled && l.signIn.totp.secret) {
         try { totpSecret = encrypt(l.signIn.totp.secret); } catch {
           throw new BackupConflictError("This server can't protect two-factor keys (its key is not set up), so the people in this file can't be re-added. Nothing was imported.");
         }
       }
-      const id = newScheduleId();
       reAdd.push({ id, email: l.email, name: l.name, passwordHash: l.signIn.passwordHash, totpSecret, totpEnabled: totpSecret !== null, mustChangePassword: l.signIn.mustChangePassword });
-      target.set(l.id, id);
-      notLinked.delete(l.id);
     }
   }
   const adminsNotLinked: NotLinked[] = [];
@@ -562,7 +589,7 @@ export async function importCompanyPackage(
       const to = o.withAccess ? target.get(a) : undefined;
       if (to && notAdmins.includes(to)) { const l = byId.get(a)!; adminsNotLinked.push({ email: l.email, name: l.name, reason: "no login here" }); }
     }
-    return { companyId, slug: o.slug, schedules: made, notLinked: [...notLinked.values()], adminsNotLinked, reAdded: reAdd.map((l) => ({ email: l.email, name: l.name })) };
+    return { companyId, slug: o.slug, schedules: made, notLinked: [...notLinked.values()], adminsNotLinked, reAdded: reAdd.map((l) => ({ email: l.email, name: l.name })), keptHere, signIns };
   } catch (e) {
     console.error(`[schedules] importing company "${o.slug}" failed: ${e instanceof Error ? e.message : String(e)}`);
     if (companyMade) await removeFailedImport(client, companyId, made.map((m) => m.id));

@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { BASE_PATH } from "@/lib/base-path";
 import { Button, buttonClass } from "@/components/ui/button";
 import { ActionPanel, CheckField, Field, FileField, inputClass } from "@/components/ui/field";
+import { KeptHereList, reAddedLine, SignInsChoice, type SignIns } from "@/app/admin/company-import-signins";
 import type { DeletedItem, ErasedItem, RebuildingSchedule } from "@/lib/directory/manage-overview";
 import { createRequestGuard } from "@/lib/request-guard";
 import { eraseBody, eraseKey, eraseRoute, formatWhen, loadPreviewFor, rememberErased, takeErased, type EraseLoad } from "./deleting";
@@ -118,9 +119,13 @@ export function CompaniesView({ view = "admin", isServerAdmin, servers = [], com
     companyAdmins: number; companyAdminsMatchedHere: number; createdAt: string;
     // Card #753 D1: where the file came from, and whether it can re-add people.
     packageFormat: number; server: { id: string; name: string } | null; sameServer: boolean; signInDetails: boolean;
-    companyHere: { slug: string; name: string } | null; reAddable: number } | null>(null);
+    companyHere: { slug: string; name: string } | null; reAddable: number;
+    // Card #613 3b: the people whose email already signs in here.
+    keptHere: { email: string; name: string }[] } | null>(null);
   const [companyImported, setCompanyImported] = useState<{ slug: string; schedules: { slug: string; address: string }[]; notLinked: Person[]; adminsNotLinked: Person[];
-    reAdded?: { email: string; name: string }[] } | null>(null);
+    reAdded?: { email: string; name: string }[];
+    // Card #613 3b: who keeps this server's password, and how the re-added people got their sign-ins.
+    keptHere?: { email: string; name: string }[]; signIns?: SignIns } | null>(null);
   const companyImportForm = useRef<HTMLFormElement>(null);
   const [rebuilt, setRebuilt] = useState<Rebuilt | null>(null);
 
@@ -267,12 +272,13 @@ export function CompaniesView({ view = "admin", isServerAdmin, servers = [], com
                   </ul>
                   {(companyImported.reAdded ?? []).length > 0 && (
                     <>
-                      <p>These people had no login here and were added from the file, with the password and two-factor sign-in they had there:</p>
+                      <p>{reAddedLine(companyImported.signIns)}</p>
                       <ul className="list-disc pl-5" data-company-readded>
                         {(companyImported.reAdded ?? []).map((n) => <li key={n.email}>{n.name} <span className="text-slate-500">{n.email}</span></li>)}
                       </ul>
                     </>
                   )}
+                  <KeptHereList people={companyImported.keptHere ?? []} />
                   {companyImported.adminsNotLinked.length > 0 && (
                     <>
                       <p>These company administrators were not made administrators here:</p>
@@ -323,11 +329,13 @@ export function CompaniesView({ view = "admin", isServerAdmin, servers = [], com
                       )}
                       {companyChecked.server && (companyChecked.signInDetails
                         ? <p className="mt-1">The file has everyone&apos;s sign-in details (a server administrator exported it).
-                            {companyChecked.reAddable > 0 && <> {plural(companyChecked.reAddable, "person", "people")} with no login here will be added, with the password and two-factor sign-in they had there, when you give access.</>}</p>
+                            {companyChecked.reAddable > 0 && <> {plural(companyChecked.reAddable, "person", "people")} with no login here will be added when you give access, as you choose below.</>}</p>
                         : <p className="mt-1">The file has no sign-in details (a company administrator exported it): people with no login here can&apos;t be added from it.</p>)}
+                      <div className="mt-2"><KeptHereList people={companyChecked.keptHere} /></div>
                     </div>
                   )}
                   <NameAndAddress nameLabel="Company name" maxName={100} prefix={`${BASE_PATH}/`} />
+                  {companyChecked?.signInDetails && <SignInsChoice />}
                   <CheckField name="withAccess">Give access, and the company administrator role, to the people in the file: those with a login here (the same email exactly) keep it
                     unchanged, and those without one are added from the file when it has their sign-in details</CheckField>
                   <FormButtons busy={req.busy} submit="Import company" onCancel={() => show(null)} />
