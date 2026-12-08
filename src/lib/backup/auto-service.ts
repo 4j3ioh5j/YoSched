@@ -3,7 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { writeGate, whileMoving } from "@/lib/write-gate";
 import { DEFAULT_AUTO, SCHEDULE_ZONE_SQL, SERVER_TIME_SQL, autoHealth, inheritedAutoTime, planPrune, type AutoSettings, type AutoSettingsInput, type AutoStatus } from "./auto";
 import { autoTick, startAutoBackupLoop, type AutoState, type JobDeps } from "./auto-job";
-import { readySchedules } from "@/lib/directory/schedules";
+import { readySchedules, type ScheduleRow } from "@/lib/directory/schedules";
 import { resolveSchedule, runInSchedule } from "@/lib/schedule-context";
 import { BackupFileError, encodeMultiKeyBackup } from "./format";
 import { lockKeyList, scheduleLockKeys, type ScheduleLockKeys } from "./schedule-keys";
@@ -164,6 +164,13 @@ export function startAutoBackups(): boolean {
 /** Card #612: each ready schedule in turn, each inside its own schedule (its settings, its gate,
  *  its folder). One schedule's failure never stops the others. Card #719: a deleted schedule (or one of
  *  a deleted company) is skipped; its last backups stay in its folder. */
+
+/** The schedules whose automatic backups run: ready, not deleted, and (card #613 slice 3c) not of a company switched
+ *  to another server: nothing can change there, and its last backups stay. */
+export async function schedulesToBackUp(): Promise<ScheduleRow[]> {
+  return (await readySchedules()).filter((s) => !s.deleted && !s.moved);
+}
+
 export async function tickEverySchedule(): Promise<void> {
   // Card #753 slice A: the server's own backup first; its failure never stops the schedules'.
   try {
@@ -180,7 +187,7 @@ export async function tickEverySchedule(): Promise<void> {
     console.log(`[backup] the companies' automatic backup check failed: ${e instanceof Error ? e.message : String(e)}`);
   }
   let schedules;
-  try { schedules = (await readySchedules()).filter((s) => !s.deleted); } catch (e) {
+  try { schedules = await schedulesToBackUp(); } catch (e) {
     console.log(`[backup] the schedule list couldn't be read: ${e instanceof Error ? e.message : String(e)}`);
     return;
   }

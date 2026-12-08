@@ -13,3 +13,6 @@ export class CompanyMovingError extends Error {
   readonly status = 423;
   constructor(readonly move: MoveTarget) { super(movingSentence(move)); this.name = "CompanyMovingError"; }
 }
+
+// Card #613 slice 3c: a switched company (its pages forward to the new server; API calls answer 410).
+export { CompanyMovedError, movedSentence, type MovedTarget } from "../schedule-context";

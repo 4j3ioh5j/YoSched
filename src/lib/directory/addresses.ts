@@ -1,4 +1,5 @@
 import { dirPrisma } from "./client";
+import { movedScheduleHref } from "../other-server-href";
 
 // Card #683: where an old address leads now. Every address a company or a schedule ever had stays
 // in company_addresses / schedule_addresses (kept by triggers), owned by it for good. Only PAGES
@@ -62,4 +63,21 @@ export async function scheduleIdByAddress(companyId: string, slug: string): Prom
   const rows = await dirPrisma().$queryRawUnsafe<{ id: string }[]>(
     `SELECT "scheduleId" AS id FROM yosched_dir."schedule_addresses" WHERE "companyId" = $1 AND "slug" = $2 LIMIT 1`, companyId, slug);
   return rows[0]?.id ?? null;
+}
+
+/** Card #613 slice 3c: where a page of a switched company now is, on its new server: the address (live or retired)
+ *  names a schedule of this server whose company was switched; the target keeps the schedule's live slug here and
+ *  the rest of the path. Null when the address names no such schedule. */
+export async function movedForwardTarget(company: string, schedule: string, rest: string): Promise<string | null> {
+  if (!company || !schedule) return null;
+  const rows = await dirPrisma().$queryRawUnsafe<{ toAddress: string; toCompanySlug: string; sl: string }[]>(
+    `SELECT m."toAddress", m."toCompanySlug", s."slug" AS sl
+       FROM yosched_dir."company_addresses" ca
+       JOIN yosched_dir."schedule_addresses" sa ON sa."companyId" = ca."companyId" AND sa."slug" = $2
+       JOIN yosched_dir."schedules" s ON s."id" = sa."scheduleId" AND s."status" = 'ready' AND s."deletedAt" IS NULL
+       JOIN yosched_dir."companies" c ON c."id" = s."companyId" AND c."status" = 'active' AND c."deletedAt" IS NULL
+       JOIN yosched_dir."company_moves" m ON m."companyId" = c."id" AND m."movedAt" IS NOT NULL AND m."toCompanySlug" IS NOT NULL
+      WHERE ca."slug" = $1
+      LIMIT 1`, company, schedule);
+  return rows[0] ? movedScheduleHref(rows[0].toAddress, rows[0].toCompanySlug, rows[0].sl, rest) : null;
 }

@@ -67,9 +67,9 @@ const handle: Handler = (req, original) => {
     // Build an absolute login URL that explicitly includes the basePath, so the
     // redirect target is correct no matter how Next surfaces the incoming path.
     const loginUrl = new URL(`${BASE_PATH}/login`, req.nextUrl.origin);
-    // callbackUrl is basePath-relative and keeps the schedule prefix (S3a); the login page
-    // enters it with a full page load.
-    loginUrl.searchParams.set("callbackUrl", path);
+    // callbackUrl is basePath-relative and keeps the schedule prefix (S3a) and the query (card #613 3c);
+    // the login page enters it with a full page load.
+    loginUrl.searchParams.set("callbackUrl", path + req.nextUrl.search);
     return withCsp(NextResponse.redirect(loginUrl));
   }
 

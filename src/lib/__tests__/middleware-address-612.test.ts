@@ -97,6 +97,9 @@ describe("card #612 S3a middleware", () => {
     const loc = new URL(res.headers.get("location")!);
     expect(loc.pathname).toBe("/yosched/login");
     expect(loc.searchParams.get("callbackUrl")).toBe("/main/main/settings");
+    // Card #613 3c (review #5437 follow-up): the query comes back too.
+    const q = new URL((await run("/yosched/main/main/staff?month=2026-12")).headers.get("location")!);
+    expect(q.searchParams.get("callbackUrl")).toBe("/main/main/staff?month=2026-12");
   });
 
   it("signed out: Auth.js and the sign-in checks are reachable", async () => {

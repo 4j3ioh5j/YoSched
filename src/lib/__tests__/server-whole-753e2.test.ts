@@ -556,4 +556,23 @@ describe("card #613 3a: recovery with moves in the file", () => {
     expect(await moves()).toEqual([{ companyId: "cx", switched: false }, { companyId: "cy", switched: true }]);
     await frozenRefusals();
   }, T);
+
+  // Card #613 slice 3c: the recovery restores a SWITCHED company with live schedules too (its fill runs inside the
+  // restore fence, never through the gate's 410), and afterward that company forwards and answers 410.
+  it("card #613 3c: Whole server with a live company switched in the file fills its schedules, then the company forwards", async () => {
+    const { restoreServerPart } = await sr();
+    const f = withMoves();
+    (f.directory as { companyMoves: unknown }).companyMoves = [{ ...MOVES[1], companyId: "cx" }];
+    const r = await restoreServerPart({ part: "server", bytes: await enc(f), passphrase: PASS, keyFile: null, actor: await actor() });
+    expect(r.part).toBe("server");
+    expect(await moves()).toEqual([{ companyId: "cx", switched: true }]);
+    expect(await hashSchema(W.A.schemaName)).toEqual(H0[W.A.id]);
+    (await import("@/lib/directory/schedules")).forgetScheduleList();
+    const { movedForwardTarget } = await import("@/lib/directory/addresses");
+    expect(await movedForwardTarget("co-x", "a-sched", "/staff")).toBe("https://new.example.com/yosched/co-y/a-sched/staff");
+    const { CompanyMovedError } = await import("@/lib/directory/moving-errors");
+    const { runInScheduleId } = await import("@/lib/schedule-context");
+    const { writeGate } = await import("@/lib/write-gate");
+    await expect(runInScheduleId(W.A.id, () => writeGate.shared(async () => "ran"))).rejects.toBeInstanceOf(CompanyMovedError);
+  }, T);
 });

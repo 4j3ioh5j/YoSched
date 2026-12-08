@@ -2,7 +2,8 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import Link from "next/link";
 import { getDirectorySession } from "@/lib/auth-guard";
-import { schedulesForLogin } from "@/lib/directory/logins";
+import { goSchedules } from "@/lib/directory/company-moves";
+import { MovedNotice } from "./moved-notice";
 import { isAnyCompanyAdmin } from "@/lib/directory/company-admin";
 import { showsAdminLink } from "@/lib/directory/admin-link";
 import { goDestination, LAST_SCHEDULE_COOKIE, safeGoTarget } from "@/lib/address";
@@ -52,8 +53,19 @@ export default async function Go({ searchParams }: { searchParams: Promise<{ to?
   const cookie = (await cookies()).get(LAST_SCHEDULE_COOKIE)?.value;
   const [co, sl, extra] = (cookie ?? "").split("/");
   const last = co && sl && extra === undefined ? (await currentAddress(co, sl)) ?? cookie : cookie;
-  const d = goDestination(to, last, await schedulesForLogin(r.loginId));
+  // Card #613 3c: never a schedule of a company switched to another server (its pages here only forward there).
+  const { mine, movedTo } = await goSchedules(r.loginId);
+  const d = goDestination(to, last, mine);
   if (d.kind !== "none") redirect(d.path);
+  // A person whose only schedules moved is told where.
+  if (movedTo.length) {
+    return (
+      <>
+        <NavHeader admin={await showsAdminLink(r.loginId, r.isServerAdmin)} />
+        <MovedNotice movedTo={movedTo} />
+      </>
+    );
+  }
   // Card #612 S4: an administrator (server or company) with no schedule of their own manages access.
   if (r.isServerAdmin || (await isAnyCompanyAdmin(r.loginId))) redirect("/admin");
   return (

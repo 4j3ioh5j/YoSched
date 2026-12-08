@@ -34,7 +34,7 @@ export default async function Admin() {
       <NavHeader admin={true} />
       <main className="mx-auto mt-12 mb-20 max-w-3xl px-6" data-manage-page>
         <AutoBackupNotices notices={isServerAdmin ? notices : { ...notices, off: [] }} isServerAdmin={isServerAdmin} />
-        <CompaniesView view="admin" isServerAdmin={isServerAdmin} servers={servers} companies={companyCounts(o, new Set((await listCompanyMoves()).keys()))} rebuilding={[]}
+        <CompaniesView view="admin" isServerAdmin={isServerAdmin} servers={servers} companies={companyCounts(o, await listCompanyMoves())} rebuilding={[]}
           deleted={isServerAdmin ? o.deleted : []} />
       </main>
     </>

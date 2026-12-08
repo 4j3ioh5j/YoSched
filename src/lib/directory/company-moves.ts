@@ -1,6 +1,8 @@
 import { dirPrisma } from "./client";
 import { dirWrite, type ActorClaims } from "./dir-write";
-import { getSchedule, scheduleListStubbed } from "./schedules";
+import { forgetScheduleList, getSchedule, scheduleListStubbed, type ScheduleRow } from "./schedules";
+import { COMPANY_ONLY_RESERVED, RESERVED_SEGMENTS, SLUG_RE } from "../address";
+import { movedCompanyHref } from "../other-server-href";
 import { CompanyMovingError, type MoveTarget } from "./moving-errors";
 export { CompanyMovingError, movingSentence, type MoveTarget } from "./moving-errors";
 
@@ -136,18 +138,90 @@ export async function unfreezeCompany(actor: ActorClaims, input: { companyId: un
   });
 }
 
-export type CompanyMoveView = { companyId: string; toName: string; toAddress: string; frozenAt: Date; updatedAt: Date; switched: boolean };
+// --- The switch and its undo (slice 3c, server administrators) ---
+
+const NOT_SWITCHED = "This company isn't switched. Reload the page.";
+const ALREADY_SWITCHED = "This company was already switched to its new server. Reload the page.";
+const BAD_SLUG = "The address may use lowercase letters, digits and dashes, and starts with a letter or digit.";
+const RESERVED_SLUG = "That address is reserved. Choose another.";
+
+/** The company's address on the new server follows the company address rule (as checkCompanyInput). */
+function checkMovedSlug(v: unknown): string {
+  if (typeof v !== "string" || !SLUG_RE.test(v)) throw new MoveError(BAD_SLUG, 400);
+  if (RESERVED_SEGMENTS.has(v) || COMPANY_ONLY_RESERVED.has(v)) throw new MoveError(RESERVED_SLUG, 400);
+  return v;
+}
+
+/** Switch a frozen company to its new server: from now on every page of it here (at any address it ever had) leads
+ *  to the same page there, at toAddress + /yosched/<toCompanySlug>/<schedule>, and every API call is answered 410.
+ *  Only while frozen and not yet switched; refused when the move changed since the page loaded (its updatedAt). */
+export async function switchCompany(actor: ActorClaims, input: { companyId: unknown; toCompanySlug: unknown; updatedAt: unknown }): Promise<{ movedAt: Date; updatedAt: Date }> {
+  const { companyId, updatedAt } = input;
+  if (!idOk(companyId) || typeof updatedAt !== "string" || updatedAt.length > 40) throw new MoveError(CHOOSE, 400);
+  const toCompanySlug = checkMovedSlug(input.toCompanySlug);
+  try {
+    const out = await dirWrite({ actor, requireServerAdmin: true, logins: [], moves: "change" }, async (tx) => {
+      const co = await tx.company.findUnique({ where: { id: companyId }, select: { status: true, deletedAt: true } });
+      if (!co || co.status !== "active" || co.deletedAt) throw new MoveError(NO_COMPANY, 404);
+      const row = await tx.companyMove.findUnique({ where: { companyId }, select: { movedAt: true, updatedAt: true } });
+      if (!row) throw new MoveError(NOT_FROZEN, 404);
+      if (row.movedAt) throw new MoveError(ALREADY_SWITCHED, 409);
+      if (row.updatedAt.toISOString() !== updatedAt) throw new MoveError(STALE, 409);
+      return tx.companyMove.update({ where: { companyId }, data: { toCompanySlug, movedAt: new Date() }, select: { movedAt: true, updatedAt: true } });
+    });
+    return { movedAt: out.movedAt as Date, updatedAt: out.updatedAt };
+  } finally {
+    forgetScheduleList(); // the cached list carries each schedule's switch
+  }
+}
+
+/** Undo the switch: the company is frozen again (read-only here, its pages served here again). */
+export async function undoSwitch(actor: ActorClaims, input: { companyId: unknown; updatedAt: unknown }): Promise<{ updatedAt: Date }> {
+  const { companyId, updatedAt } = input;
+  if (!idOk(companyId) || typeof updatedAt !== "string" || updatedAt.length > 40) throw new MoveError(CHOOSE, 400);
+  try {
+    return await dirWrite({ actor, requireServerAdmin: true, logins: [], moves: "change" }, async (tx) => {
+      const row = await tx.companyMove.findUnique({ where: { companyId }, select: { movedAt: true, updatedAt: true } });
+      if (!row) throw new MoveError(NOT_FROZEN, 404);
+      if (!row.movedAt) throw new MoveError(NOT_SWITCHED, 409);
+      if (row.updatedAt.toISOString() !== updatedAt) throw new MoveError(STALE, 409);
+      return tx.companyMove.update({ where: { companyId }, data: { toCompanySlug: null, movedAt: null }, select: { updatedAt: true } });
+    });
+  } finally {
+    forgetScheduleList();
+  }
+}
+
+/** /go: the schedules this login can open here, never one of a switched company; and where each switched company
+ *  of theirs went (so a person whose only schedules moved is told where). */
+export async function goSchedules(loginId: string): Promise<{ mine: (ScheduleRow & { canBackUp: boolean })[]; movedTo: { toName: string; href: string }[] }> {
+  const { schedulesForLogin } = await import("./logins");
+  const all = await schedulesForLogin(loginId);
+  const movedTo = new Map<string, { toName: string; href: string }>();
+  for (const s of all) if (s.moved && !movedTo.has(s.companyId)) movedTo.set(s.companyId, { toName: s.moved.toName, href: movedCompanyHref(s.moved.toAddress, s.moved.toCompanySlug) });
+  return { mine: all.filter((s) => !s.moved), movedTo: [...movedTo.values()] };
+}
+
+/** The companies switched to another server, by id (the automatic backups skip them). */
+export async function switchedCompanyIds(): Promise<Set<string>> {
+  if (scheduleListStubbed()) return new Set();
+  return new Set((await dirPrisma().companyMove.findMany({ where: { movedAt: { not: null } }, select: { companyId: true } })).map((m) => m.companyId));
+}
+
+export type CompanyMoveView = { companyId: string; toName: string; toAddress: string; frozenAt: Date; updatedAt: Date; switched: boolean;
+  /** Slice 3c: set together at the switch. */ toCompanySlug: string | null; movedAt: Date | null };
 
 /** Every recorded move whose company is here, by company id (the Admin pages). */
 export async function listCompanyMoves(): Promise<Map<string, CompanyMoveView>> {
   if (scheduleListStubbed()) {
     return new Map([...(g.__yoschedMovesForTests ?? new Map()).entries()].map(([companyId, m]) =>
-      [companyId, { companyId, ...m, frozenAt: new Date(0), updatedAt: new Date(0), switched: false }]));
+      [companyId, { companyId, ...m, frozenAt: new Date(0), updatedAt: new Date(0), switched: false, toCompanySlug: null, movedAt: null }]));
   }
-  const rows = await dirPrisma().$queryRawUnsafe<(Omit<CompanyMoveView, "switched"> & { movedAt: Date | null })[]>(
-    `SELECT m."companyId", m."toName", m."toAddress", m."frozenAt", m."updatedAt", m."movedAt" FROM yosched_dir."company_moves" m
+  const rows = await dirPrisma().$queryRawUnsafe<Omit<CompanyMoveView, "switched">[]>(
+    `SELECT m."companyId", m."toName", m."toAddress", m."frozenAt", m."updatedAt", m."movedAt", m."toCompanySlug" FROM yosched_dir."company_moves" m
        JOIN yosched_dir."companies" c ON c."id" = m."companyId" ORDER BY m."companyId"`);
-  return new Map(rows.map((r) => [r.companyId, { companyId: r.companyId, toName: r.toName, toAddress: r.toAddress, frozenAt: r.frozenAt, updatedAt: r.updatedAt, switched: r.movedAt !== null }]));
+  return new Map(rows.map((r) => [r.companyId, { companyId: r.companyId, toName: r.toName, toAddress: r.toAddress, frozenAt: r.frozenAt, updatedAt: r.updatedAt,
+    switched: r.movedAt !== null, toCompanySlug: r.toCompanySlug, movedAt: r.movedAt }]));
 }
 
 /** Refuse (423) a restore of a frozen company's data, before any work: read fresh. Under the restore fence (which

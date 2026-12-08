@@ -92,7 +92,7 @@ describe("source rules: no raw forms", () => {
     expect(hits(/\bredirect\("\/"\)/)).toEqual([]);
   });
   it("signing in is a full page load into a checked path", () => {
-    const login = readFileSync(path.join(SRC, "app/login/page.tsx"), "utf8");
+    const login = readFileSync(path.join(SRC, "app/login/login-form.tsx"), "utf8");
     expect(login).toMatch(/window\.location\.assign\(`\$\{BASE_PATH\}\$\{safeAppPath\(callbackUrl\)\}`\)/);
     expect(login).not.toMatch(/router\.push/);
   });

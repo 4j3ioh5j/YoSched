@@ -28,7 +28,8 @@ export default async function Company({ params }: { params: Promise<{ company: s
   const stranded = canDelete && schedules.length ? (await strandedLogins(schedules.map((s) => s.id))).map((p) => ({ ...p, you: p.loginId === loginId })) : [];
   // Card #613 3a: the company's move, and (server administrators) the other servers it can move to.
   const m = (await listCompanyMoves()).get(company.id);
-  const move = m ? { toName: m.toName, toAddress: m.toAddress, frozenAt: m.frozenAt.toISOString(), updatedAt: m.updatedAt.toISOString(), switched: m.switched } : null;
+  const move = m ? { toName: m.toName, toAddress: m.toAddress, frozenAt: m.frozenAt.toISOString(), updatedAt: m.updatedAt.toISOString(), switched: m.switched,
+    toCompanySlug: m.toCompanySlug, movedAt: m.movedAt ? m.movedAt.toISOString() : null } : null;
   const servers = isServerAdmin ? (await listOtherServers()).map(({ id, name, address }) => ({ id, name, address })) : [];
   return (
     <>

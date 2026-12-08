@@ -13,7 +13,9 @@ describe("card #612 S3a: entering a schedule", () => {
     expect(go).toMatch(/getDirectorySession\(\)/);
     expect(go).toMatch(/safeGoTarget\(/);
     expect(go).toMatch(/LAST_SCHEDULE_COOKIE/);
-    expect(go).toMatch(/goDestination\(to, last, await schedulesForLogin\(r\.loginId\)\)/);
+    // Card #613 3c: the login's schedules minus those of a company switched to another server.
+    expect(go).toMatch(/const \{ mine, movedTo \} = await goSchedules\(r\.loginId\);/);
+    expect(go).toMatch(/goDestination\(to, last, mine\)/);
     expect(go).not.toMatch(/from "@\/lib\/prisma"/);
   });
   it("/schedules lists only the login's schedules, with plain links (a full page load)", () => {

@@ -204,6 +204,8 @@ export async function getDirectorySession(opts: SessionOptions & { serverAdmin?:
  *  (the database decides, so this also catches a session token that doesn't know yet).
  *  Any other error is returned for the page to handle as before. */
 /** Card #683: the current address of the page this request asked for under an old address, or null. */
+/** Card #613 slice 3c: a page of a company switched to another server (at its live or a retired address) forwards
+ *  there first, to the same page. */
 async function oldAddressTarget(): Promise<string | null> {
   const { headers } = await import("next/headers");
   let h: Headers;
@@ -213,8 +215,8 @@ async function oldAddressTarget(): Promise<string | null> {
   if (!named || rest === null) return null; // not a schedule page (an API call never forwards)
   const [company, schedule, extra] = named.split("/");
   if (!company || !schedule || extra !== undefined) return null;
-  const { forwardTarget } = await import("@/lib/directory/addresses");
-  return forwardTarget(company, schedule, rest);
+  const { forwardTarget, movedForwardTarget } = await import("@/lib/directory/addresses");
+  return (await movedForwardTarget(company, schedule, rest)) ?? forwardTarget(company, schedule, rest);
 }
 
 export async function getPageSession(required?: Permission | Permission[]): Promise<SessionResult> {
@@ -229,6 +231,7 @@ export async function getPageSession(required?: Permission | Permission[]): Prom
     // erased for good (slice 2b; checked first: it is a ScheduleDeletedError too) the erased notice.
     if (e instanceof ScheduleErasedError) redirect("/go?erased=1");
     if (e instanceof ScheduleDeletedError) redirect("/go?deleted=1");
+    // Card #613 3c: a switched company's page (CompanyMovedError is a NoScheduleError) forwards to its new server.
     if (!(e instanceof NoScheduleError)) throw e;
     const to = await oldAddressTarget();
     if (to) redirect(to);

@@ -215,10 +215,19 @@ export function companyTick(companyId: string): Promise<RunResult> {
 
 /** Every company in use, in turn (the scheduler calls it after the server's, before the schedules'). One company's
  *  failure never stops the others. A deleted company is skipped; its files stay in its folder. */
+/** The companies whose automatic backups run: active, not deleted, and (card #613 slice 3c) not switched to another
+ *  server: nothing can change there, and its last backups stay. */
+export async function companiesToBackUp(): Promise<string[]> {
+  const { switchedCompanyIds } = await import("@/lib/directory/company-moves");
+  const switched = await switchedCompanyIds();
+  return (await dirPrisma().company.findMany({ where: { status: "active", deletedAt: null }, select: { id: true }, orderBy: { id: "asc" } }))
+    .map((c) => c.id).filter((id) => !switched.has(id));
+}
+
 export async function tickEveryCompany(): Promise<void> {
   let ids: string[];
   try {
-    ids = (await dirPrisma().company.findMany({ where: { status: "active", deletedAt: null }, select: { id: true }, orderBy: { id: "asc" } })).map((c) => c.id);
+    ids = await companiesToBackUp();
   } catch (e) {
     console.log(`[backup] the company list couldn't be read: ${e instanceof Error ? e.message : String(e)}`);
     return;

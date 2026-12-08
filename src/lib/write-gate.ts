@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { NoScheduleError, ScheduleUnavailableError, currentScheduleRef, resolveSchedule, runInSchedule, type ScheduleRef } from "@/lib/schedule-context";
-import { freshReadySchedules, scheduleGoneNow } from "@/lib/directory/schedules";
+import { CompanyMovedError, NoScheduleError, ScheduleUnavailableError, currentScheduleRef, resolveSchedule, runInSchedule, type ScheduleRef } from "@/lib/schedule-context";
+import { freshReadySchedules, scheduleStateNow } from "@/lib/directory/schedules";
 import { ScheduleDeletedError, ScheduleErasedError, CompanyDeletedError } from "@/lib/directory/deleted-errors";
 import { SessionEndedError, NotServerAdminError } from "@/lib/directory/dir-write";
 import { CompanyMovingError, type MoveTarget } from "@/lib/directory/moving-errors";
@@ -169,9 +169,11 @@ export async function withRestoreFence<T>(fn: () => Promise<T>): Promise<T> {
  *  holds the schedule's gate exclusive, so a request that waited for it while its schedule was deleted or
  *  erased stops here (410, with the sentence that says which). */
 async function notDeleted<T>(ref: ScheduleRef, fn: () => Promise<T>): Promise<T> {
-  const gone = await scheduleGoneNow(ref.id);
+  const { gone, moved } = await scheduleStateNow(ref.id);
   if (gone === "erased") throw new ScheduleErasedError();
   if (gone) throw new ScheduleDeletedError();
+  // Card #613 3c: the company was switched to another server: nothing runs here any more (410), before any work.
+  if (moved) throw new CompanyMovedError(moved);
   const out = await runInSchedule(ref, fn);
   // Card #613 3a: a write refused because the company is moving, which the work caught and answered some other
   // way (a route's own catch-all), still answers 423: the person sees why, never a generic failure.
@@ -250,6 +252,10 @@ function busyResponse(e: unknown): Response | null {
   // Card #613 3a: the company is frozen for its move.
   if (e instanceof CompanyMovingError) {
     return new Response(JSON.stringify({ error: e.message, moving: true }), { status: 423, headers: { "content-type": "application/json" } });
+  }
+  // Card #613 3c: the company was switched to another server (before NoScheduleError, which it also is).
+  if (e instanceof CompanyMovedError) {
+    return new Response(JSON.stringify({ error: e.message, moved: true }), { status: 410, headers: { "content-type": "application/json" } });
   }
   // Card #719: a deleted schedule or company.
   if (e instanceof ScheduleDeletedError || e instanceof CompanyDeletedError) {

@@ -19,7 +19,7 @@ export default async function AllCompanies() {
         <Crumbs items={[{ label: "Admin", href: ADMIN_PATH }, { label: "Companies" }]} />
         <h1 className="text-2xl font-semibold text-slate-100">Companies</h1>
         <p className="mt-1 mb-6 text-sm text-slate-400">Click a company to see its schedules.</p>
-        <LinkList rows={companyRows(companyCounts(o, new Set((await listCompanyMoves()).keys())))} empty="No companies yet." />
+        <LinkList rows={companyRows(companyCounts(o, await listCompanyMoves()))} empty="No companies yet." />
       </main>
     </>
   );

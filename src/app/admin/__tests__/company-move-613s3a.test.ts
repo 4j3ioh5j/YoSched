@@ -18,7 +18,7 @@ vi.mock("@/lib/directory/company-moves", () => ({ moveForSchedule: async () => s
 
 const COMPANY = { id: "c1", slug: "north", name: "Example North" };
 const SERVERS = [{ id: "os1", name: "South", address: "https://south.example.com" }, { id: "os2", name: "West", address: "https://west.example.com" }];
-const FROZEN = { toName: "South", toAddress: "https://south.example.com", frozenAt: "2026-12-08T10:05:00.000Z", updatedAt: "2026-12-08T10:05:00.000Z", switched: false };
+const FROZEN = { toName: "South", toAddress: "https://south.example.com", frozenAt: "2026-12-08T10:05:00.000Z", updatedAt: "2026-12-08T10:05:00.000Z", switched: false, toCompanySlug: null, movedAt: null };
 
 beforeEach(() => { st.move = null; st.signedIn = true; });
 

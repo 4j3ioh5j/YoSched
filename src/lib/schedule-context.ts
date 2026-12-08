@@ -21,6 +21,21 @@ export class NoScheduleError extends Error {
   constructor(why = "No schedule was chosen for this request") { super(why); this.name = "NoScheduleError"; }
 }
 
+/** Card #613 slice 3c: where a switched company went (company_moves, set together at the switch). */
+export type MovedTarget = { toName: string; toAddress: string; toCompanySlug: string };
+
+export function movedSentence(m: Pick<MovedTarget, "toName" | "toAddress">): string {
+  return `This company moved to ${m.toName} (${m.toAddress}). Reload the page.`;
+}
+
+/** Card #613 slice 3c: the schedule's company was switched to another server. A PAGE forwards there (getPageSession:
+ *  it is a NoScheduleError, so a page's not-found path asks where it went first); an API call answers 410 with
+ *  movedSentence, never forwarded. */
+export class CompanyMovedError extends NoScheduleError {
+  readonly status = 410;
+  constructor(readonly move: MovedTarget) { super(movedSentence(move)); this.name = "CompanyMovedError"; }
+}
+
 /** The schedule exists but can't be served now (not ready, or its database is behind this build). */
 export class ScheduleUnavailableError extends Error {
   constructor(why: string) { super(why); this.name = "ScheduleUnavailableError"; }
@@ -101,6 +116,9 @@ export async function resolveSchedule(): Promise<ScheduleRef> {
     if (row.erased) throw new ScheduleErasedError();
     if (row.deleted) throw new ScheduleDeletedError();
     if (row.status !== "ready") throw new ScheduleUnavailableError("This schedule isn't available right now. Try again in a minute.");
+    // Card #613 3c: its company was switched to another server (the list is forgotten at each switch and its undo;
+    // the gate rereads it fresh once held).
+    if (row.moved) throw new CompanyMovedError(row.moved);
     return { id: row.id, schemaName: row.schemaName };
   }
   const fallback = testDefault();

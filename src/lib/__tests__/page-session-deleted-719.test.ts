@@ -13,7 +13,7 @@ vi.mock("@/lib/auth", () => ({ auth: async () => ({ user: { id: "l1", sv: 1, ep:
 vi.mock("@/lib/auth-epoch", () => ({ getEpoch: async () => "E1" }));
 vi.mock("@/lib/directory/server-settings", () => ({ getServerSettings: async () => ({ requireTotp: false, deviceTrustDays: 30 }) }));
 vi.mock("@/lib/directory/logins", () => ({ getLogin: async () => ({ id: "l1", sessionVersion: 1, isServerAdmin: false, mustChangePassword: false, totpEnabled: false }) }));
-vi.mock("@/lib/directory/addresses", () => ({ forwardTarget: async () => null }));
+vi.mock("@/lib/directory/addresses", () => ({ movedForwardTarget: async () => null, forwardTarget: async () => null }));
 vi.mock("@/lib/prisma", () => ({ prisma: { user: { findUnique: async () => { throw st.err; } } } }));
 
 import { getPageSession } from "@/lib/auth-guard";
