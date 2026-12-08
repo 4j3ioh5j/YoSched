@@ -98,7 +98,8 @@ export function LinkList({ rows, empty }: { rows: ListRow[]; empty: string }) {
           <a href={rowHref(r)} {...(r.external ? { target: "_blank", rel: "noopener noreferrer", "data-other-server": r.key } : {})}
             className="flex items-center justify-between gap-4 px-5 py-4 hover:bg-slate-800/70">
             <span>
-              <span className="block font-semibold text-slate-100">{r.name}</span>
+              <span className="block font-semibold text-slate-100">{r.name}{r.tag && <span data-row-tag={r.tag}
+                className="ml-2 rounded border border-amber-700 px-1.5 py-0.5 align-middle text-xs font-normal text-amber-300">{r.tag}</span>}</span>
               <span className="block text-sm text-slate-400">{r.meta}</span>
             </span>
             {r.external
@@ -115,7 +116,7 @@ export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 
 
 /** external (card #613 slice 2): another server's page, at that server's own address (an absolute href, opened in
  *  a new tab with no opener and no referrer); every other row is a path on this server. */
-export type ListRow = { key: string; href: string; name: string; meta: string; external?: boolean };
+export type ListRow = { key: string; href: string; name: string; meta: string; external?: boolean; /** Card #613 3a: e.g. "Moving". */ tag?: string };
 
 /** Where a row goes: an external row's own address, else the path under this server's BASE_PATH. */
 export const rowHref = (r: ListRow) => (r.external ? r.href : `${BASE_PATH}${r.href}`);

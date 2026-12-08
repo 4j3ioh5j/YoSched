@@ -31,6 +31,7 @@ beforeEach(() => {
   mkdirSync(path.join(home, "YoSched", "scripts"), { recursive: true });
   mkdirSync(stubs);
   writeFileSync(path.join(home, "YoSched", "scripts", "ensure-service-host.sh"), "exit 0\n");
+  writeFileSync(path.join(home, "YoSched", "scripts", "check-company-moves.sh"), "exit 0\n"); // card #613 3a: the rollback guard passes
   const stub = (name: string, body: string) => {
     const f = path.join(stubs, name);
     writeFileSync(f, `#!/bin/bash\nLOG='${log}'\nDIR='${dir}'\n${body}\n`);

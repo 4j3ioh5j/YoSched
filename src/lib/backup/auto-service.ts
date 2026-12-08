@@ -1,6 +1,6 @@
 import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
-import { writeGate } from "@/lib/write-gate";
+import { writeGate, whileMoving } from "@/lib/write-gate";
 import { DEFAULT_AUTO, SCHEDULE_ZONE_SQL, SERVER_TIME_SQL, autoHealth, inheritedAutoTime, planPrune, type AutoSettings, type AutoSettingsInput, type AutoStatus } from "./auto";
 import { autoTick, startAutoBackupLoop, type AutoState, type JobDeps } from "./auto-job";
 import { readySchedules } from "@/lib/directory/schedules";
@@ -123,7 +123,8 @@ export async function setTimeZone(zone: string, zoneAtLoad: unknown, now = new D
 }
 
 async function setStatus(data: Partial<Pick<StatusRow, "lastAutoAttemptAt" | "lastAutoSuccessAt" | "lastAutoError" | "lastBackupAt">>): Promise<void> {
-  await prisma.backupStatus.upsert({ where: { id: ID }, create: { id: ID, ...data }, update: data });
+  // Card #613 3a: automatic backups keep running while the company is moving, and record their status.
+  await whileMoving("backup marks", () => prisma.backupStatus.upsert({ where: { id: ID }, create: { id: ID, ...data }, update: data }));
 }
 
 /** The real dependencies of the job (src/lib/backup/auto-job.ts). */

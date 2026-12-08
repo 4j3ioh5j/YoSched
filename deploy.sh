@@ -37,6 +37,11 @@ cd ~/YoSched
 echo "--- git pull"
 git pull --ff-only
 
+# Card #613 slice 3a: while a company is frozen for its move, refuse a build that would not enforce it (one whose
+# tree lacks the company_moves migration). Before anything is installed, generated or migrated.
+echo "--- company moves"
+bash scripts/check-company-moves.sh "$HOME/YoSched" "$HOME/YoSched/.env" || { echo "==> ABORT: a company is frozen for a move and this build would ignore it"; exit 1; }
+
 echo "--- pnpm install"
 pnpm install --frozen-lockfile
 

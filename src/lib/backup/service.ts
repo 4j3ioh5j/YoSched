@@ -2,7 +2,7 @@ import path from "node:path";
 import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { encrypt, decrypt } from "@/lib/crypto";
-import { writeGate, withRestoreFence } from "@/lib/write-gate";
+import { writeGate, withRestoreFence, whileMoving } from "@/lib/write-gate";
 import { inResolvedSchedule, resolveSchedule, runInScheduleId, type ScheduleRef } from "@/lib/schedule-context";
 import { decodeBackup, encodeBackup, BackupConflictError, BackupFileError, MAX_FILE_BYTES } from "./format";
 import { FIRST_RUN_LOCK_SQL, SETUP_DONE_SQL } from "@/lib/directory/provision-lock";
@@ -69,7 +69,8 @@ export async function createBackup(passphrase: string): Promise<{ bytes: Buffer;
     const payload = await snapshotPayload();
     const bytes = await encodeBackup(payload, passphrase);
     const createdAt = new Date(payload.createdAt);
-    await prisma.$transaction((tx) => markBackedUp(asDb(tx), createdAt));
+    // Card #613 3a: backups keep running while the company is moving, and record their mark.
+    await whileMoving("backup marks", () => prisma.$transaction((tx) => markBackedUp(asDb(tx), createdAt)));
     return { bytes, createdAt };
   });
 }
@@ -328,7 +329,8 @@ export async function restoreFirstRun(bytes: Buffer, passphrase: string, keyFile
   }
   if (!decoded || typeof decoded !== "object" || (decoded as { kind?: unknown }).kind !== "directory") {
     if (!target) throw new FirstRunNoScheduleError();
-    const { counts } = await runInScheduleId(target.id, () => restoreBackup(bytes, passphrase, "initial", keyFile, decoded, { serverSettings: true }));
+    // Card #613 3a: a first-run recovery restores what its file holds, whatever move that file carries.
+    const { counts } = await runInScheduleId(target.id, () => whileMoving("recovery", () => restoreBackup(bytes, passphrase, "initial", keyFile, decoded, { serverSettings: true })));
     return { kind: "schedule", counts };
   }
   const { dirPrisma } = await import("@/lib/directory/client");

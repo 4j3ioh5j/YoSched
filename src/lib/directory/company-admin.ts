@@ -1,4 +1,5 @@
 import type { Client } from "pg";
+import { assertCompanyNotMoving, viaTx } from "./company-moves";
 import { dirPrisma } from "./client";
 import { dirWrite, type ActorClaims, type DirTx } from "./dir-write";
 import { COMPANY_ONLY_RESERVED, RESERVED_SEGMENTS, SLUG_RE } from "@/lib/address";
@@ -114,7 +115,8 @@ export async function addCompanyAdmin(actor: ActorClaims, companyId: string, ema
   if (!target) throw new UnknownLoginError();
   // Card #690: the company row is locked before the logins (companies: [id]), as renameCompany does. The
   // role insert's foreign-key check holds that row too; taken after the logins, it deadlocked with a rename.
-  return dirWrite({ actor, requireServerAdmin: true, logins: [target.id], companies: [companyId] }, async (tx, ctx) => {
+  return dirWrite({ actor, requireServerAdmin: true, logins: [target.id], companies: [companyId], moves: "guard" }, async (tx, ctx) => {
+    await assertCompanyNotMoving(viaTx(tx), companyId); // card #613 3a
     if (!ctx.logins.has(target.id)) throw new UnknownLoginError(); // deleted since the lookup
     const company = await tx.company.findUnique({ where: { id: companyId }, select: { status: true, deletedAt: true } });
     if (!company || company.status !== "active") throw new CompanyInputError("Choose a company.");
@@ -130,8 +132,10 @@ export async function addCompanyAdmin(actor: ActorClaims, companyId: string, ema
 
 /** A server administrator removes a company administrator. Returns whether a role was removed. */
 export async function removeCompanyAdmin(actor: ActorClaims, companyId: string, loginId: string): Promise<boolean> {
-  return dirWrite({ actor, requireServerAdmin: true, logins: [loginId] }, async (tx) =>
-    (await tx.companyAdmin.deleteMany({ where: { companyId, loginId } })).count > 0);
+  return dirWrite({ actor, requireServerAdmin: true, logins: [loginId], moves: "guard" }, async (tx) => {
+    await assertCompanyNotMoving(viaTx(tx), companyId); // card #613 3a
+    return (await tx.companyAdmin.deleteMany({ where: { companyId, loginId } })).count > 0;
+  });
 }
 
 /** Card #612 S5b: inside a company import's final transaction (on its client), make each of these logins an

@@ -3,7 +3,7 @@ import { getSession } from "@/lib/auth-guard";
 import { effectivePermissions } from "@/lib/permissions";
 import { activeEditors, PRESENCE_TTL_MS } from "@/lib/presence";
 import { NextResponse } from "next/server";
-import { gated } from "@/lib/write-gate";
+import { gated, whileMoving } from "@/lib/write-gate";
 
 // Heartbeat for the passive "other editors are active" banner. Editors-only: a
 // non-editor login is irrelevant to the banner, so getSession gates on schedule:edit
@@ -18,11 +18,12 @@ async function handlePOST() {
 
   // Refresh my heartbeat. One row per user (PK = userId); upsert keeps it to a single
   // bounded row that is overwritten, never accumulated.
-  await prisma.userActivity.upsert({
+  // Card #613 3a: presence is not the schedule's data (never backed up), so it keeps working while the company moves.
+  await whileMoving("presence", () => prisma.userActivity.upsert({
     where: { userId },
     create: { userId },
     update: { lastSeen: new Date() },
-  });
+  }));
 
   // Fetch only fresh rows (older heartbeats can't matter), joined to each login's
   // group so we can keep "is an editor" consistent with the rest of authz. The pure

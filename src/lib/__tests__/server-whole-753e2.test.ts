@@ -492,3 +492,68 @@ describe("card #753 E2: the whole server from one file", () => {
     expect(await hashSchema(W.A.schemaName)).toEqual(H0[W.A.id]);
   }, T);
 });
+
+// Card #613 slice 3a (PLAN round 3, review #5374): a recovery restores what its file holds, whatever moves the file
+// carries. The file's logins part has a FROZEN move (company X) and a SWITCHED move (company Y). Every recovery path
+// runs to the end; afterward company X refuses writes, and a schedule restore and a company restore of X are refused
+// (423) with the rows unchanged.
+describe("card #613 3a: recovery with moves in the file", () => {
+  const MOVES = [
+    { companyId: "cx", toName: "New Server", toAddress: "https://new.example.com", frozenAt: "2026-12-01T00:00:00.000Z", toCompanySlug: null, movedAt: null },
+    { companyId: "cy", toName: "New Server", toAddress: "https://new.example.com", frozenAt: "2026-12-01T00:00:00.000Z", toCompanySlug: "co-y", movedAt: "2026-12-02T00:00:00.000Z" },
+  ];
+  const withMoves = () => {
+    const f = clone(F);
+    const d = f.directory as { format: number; companyMoves?: unknown };
+    expect(d.format).toBe(11);
+    d.companyMoves = MOVES;
+    return f;
+  };
+  const moves = async () => (await q(`SELECT "companyId", "toCompanySlug" IS NOT NULL AS switched FROM yosched_dir.company_moves ORDER BY "companyId"`)).rows;
+  async function frozenRefusals() {
+    const { CompanyMovingError } = await import("@/lib/directory/moving-errors");
+    const { runInScheduleId } = await import("@/lib/schedule-context");
+    const { writeGate } = await import("@/lib/write-gate");
+    const { prisma } = await import("@/lib/prisma");
+    (await import("@/lib/directory/schedules")).forgetScheduleList();
+    const before = await hashSchema(W.A.schemaName);
+    const write = runInScheduleId(W.A.id, () => writeGate.shared(() => prisma.group.create({ data: { name: "After recovery", permissions: [], level: 0 } })));
+    await expect(write).rejects.toBeInstanceOf(CompanyMovingError);
+    const { restoreServerPart } = await sr();
+    await expect(restoreServerPart({ part: "schedule", scheduleId: W.A.id, bytes: await enc(withMoves()), passphrase: PASS, keyFile: null, actor: await actor() }))
+      .rejects.toBeInstanceOf(CompanyMovingError);
+    const { restoreCompanyBackup } = await import("@/lib/directory/company-restore");
+    await expect(restoreCompanyBackup({ companyId: "cx", actor: await actor(), passphrase: PASS, bytes: Buffer.from("not read") }))
+      .rejects.toBeInstanceOf(CompanyMovingError);
+    expect(await hashSchema(W.A.schemaName)).toEqual(before);
+  }
+
+  it("Whole server on a running server takes the file's moves and runs to the end", async () => {
+    const { restoreServerPart } = await sr();
+    const r = await restoreServerPart({ part: "server", bytes: await enc(withMoves()), passphrase: PASS, keyFile: null, actor: await actor() });
+    expect(r.part).toBe("server");
+    expect(await moves()).toEqual([{ companyId: "cx", switched: false }, { companyId: "cy", switched: true }]);
+    await frozenRefusals();
+  }, T);
+
+  it("a first-run recovery (logins part, the first schedule, the rebuild, then Fill) runs to the end and keeps both moves", async () => {
+    const { restoreServerPart } = await sr();
+    const svc = await import("@/lib/backup/service");
+    const { encodeBackup } = await import("@/lib/backup/format");
+    const f = withMoves();
+    const bytes = await enc(f);
+    await fresh();
+    await svc.restoreFirstRun(await encodeBackup(f.directory, PASS, { N: 1024 }), PASS, null);
+    // Between the phases the rows wait for their companies (no foreign key).
+    expect(await moves()).toEqual([{ companyId: "cx", switched: false }, { companyId: "cy", switched: true }]);
+    await restoreServerPart({ part: "schedule", scheduleId: W.FIRST.id, bytes, passphrase: PASS, keyFile: null, actor: await actor() });
+    const { readRebuildFile, rebuildFromLoginsBackup } = await import("@/lib/directory/rebuild");
+    await rebuildFromLoginsBackup(await actor(), await readRebuildFile(bytes, PASS, null));
+    const r = await restoreServerPart({ part: "fill", bytes, passphrase: PASS, keyFile: null, actor: await actor() });
+    if (r.part !== "fill") throw new Error("not a fill result");
+    expect(r.filled).toContain(W.A.id);
+    expect(await hashSchema(W.A.schemaName)).toEqual(H0[W.A.id]);
+    expect(await moves()).toEqual([{ companyId: "cx", switched: false }, { companyId: "cy", switched: true }]);
+    await frozenRefusals();
+  }, T);
+});

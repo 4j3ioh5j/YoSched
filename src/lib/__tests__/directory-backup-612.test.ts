@@ -31,7 +31,7 @@ describe("the logins backup", () => {
   it("holds every login with its sign-in details and server administration, the two-factor key readable", async () => {
     const d = asDb();
     const p = await buildDirectoryPayload(d, await dirMigrations(d), key, meta);
-    expect([p.format, p.kind, p.counts.logins]).toEqual([10, "directory", 2]); // card #613 slice 2: 10 adds the other servers; card #796: 9 adds the company backup part; card #753: 8 adds the server part; card #719 2b: 7 adds the tombstones; card #719: 6 adds the deleted flags; // card #612 S4: format 4 carries the server settings and the company administrators; card #683: 5 adds names and addresses
+    expect([p.format, p.kind, p.counts.logins]).toEqual([11, "directory", 2]); // card #613 slice 3a: 11 adds the company moves; card #613 slice 2: 10 adds the other servers; card #796: 9 adds the company backup part; card #753: 8 adds the server part; card #719 2b: 7 adds the tombstones; card #719: 6 adds the deleted flags; // card #612 S4: format 4 carries the server settings and the company administrators; card #683: 5 adds names and addresses
     const free = p.tables.logins.find((l) => l.id === "lfree")!;
     expect([free.passwordHash, free.totpSecret, free.isServerAdmin]).toEqual(["hash-f", "KEY", false]);
     expect(p.tables.logins.find((l) => l.id === "uadmin")!.isServerAdmin).toBe(true);

@@ -26,7 +26,7 @@ import { DELETE_SQL } from "@/lib/directory/delete";
 import { packageLoginIds, type CompanyPackage } from "@/lib/directory/company-package";
 import { checkCompanyRestore, restoreCompanyBackup, type ErasedChoice, type RestoreResult, type RestoreSummary } from "@/lib/directory/company-restore";
 import { runInSchedule } from "@/lib/schedule-context";
-import { withRestoreFence } from "@/lib/write-gate";
+import { withRestoreFence, whileMoving } from "@/lib/write-gate";
 import path from "node:path";
 import { readFile } from "node:fs/promises";
 import { encodeBackup } from "./format";
@@ -237,6 +237,9 @@ export async function restoreServerPart(o: ServerRestoreInput, hooks: RunHooks =
     if (row.status === "erased") throw new ServerRestoreError(ERASED_HERE, 409);
     if (row.status !== "ready") throw new ServerRestoreError("This schedule is being made or rebuilt here. Finish that first, then restore it.", 409);
     if (row.companyId !== sec.company.id) throw new ServerRestoreError("This schedule belongs to another company here than in the file.", 409);
+    // Card #613 3a: one schedule of a company frozen for its move is never restored (423).
+    const { refuseIfCompanyMoving } = await import("@/lib/directory/company-moves");
+    await refuseIfCompanyMoving(row.companyId);
     const r = await runInSchedule({ id: o.scheduleId, schemaName: row.schemaName }, () => restoreBackup(Buffer.alloc(0), o.passphrase, "replace", null, saved.backup, { serverSettings: true }));
     return { part: "schedule" as const, scheduleId: o.scheduleId, counts: r.counts, safetyFile: r.safetyFile, deleted: row.deletedAt !== null };
   });
@@ -311,8 +314,10 @@ export async function restoreSavedSchedules(file: ServerBackup, passphrase: stri
       if (row.companyId !== s.companyId) { skipped.push({ kind: "schedule", id: s.id!, name: s.name, reason: "it belongs to another company here than in the file" }); continue; }
       await hooks.beforeSchedule?.(s.id!);
       try {
-        await runInSchedule({ id: s.id!, schemaName: row.schemaName }, () =>
-          restoreBackup(Buffer.alloc(0), passphrase, "replace", null, s.backup, { requireNoData: mode === "fill", safety, serverSettings: true }));
+        // Card #613 3a: a whole-server replace or fill (and first run's fill of rebuilt schedules) is a recovery: it
+        // restores what the file holds, whatever move it carries.
+        await runInSchedule({ id: s.id!, schemaName: row.schemaName }, () => whileMoving("recovery", () =>
+          restoreBackup(Buffer.alloc(0), passphrase, "replace", null, s.backup, { requireNoData: mode === "fill", safety, serverSettings: true })));
         done.push(s.id!);
       } catch (e) {
         if (mode === "fill" && e instanceof HasDataError) { skipped.push({ kind: "schedule", id: s.id!, name: s.name, reason: e.message }); continue; }

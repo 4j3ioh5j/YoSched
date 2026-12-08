@@ -1,4 +1,5 @@
 import type { Client } from "pg";
+import { assertCompanyNotMoving, viaClient } from "./company-moves";
 import { dirPrisma } from "./client";
 import { assertSchemaName, SCHEMA_NAME_RE } from "./db-url";
 import { CAN_MANAGE_COMPANY_SQL, NotCompanyAdminError, canManageCompany } from "./company-admin";
@@ -152,6 +153,7 @@ export async function deleteSchedule(actor: ActorClaims, input: { scheduleId: st
       DELETE_SQL.scheduleForUpdate, [input.scheduleId])).rows[0];
     if (!row) throw new DeleteError("Choose a schedule.", 400);
     await lockCheckedTables(c);
+    await assertCompanyNotMoving(viaClient(c), row.companyId); // card #613 3a: before the login
     await recheckActor(c, actor, false);
     const may = await c.query(`${CAN_MANAGE_COMPANY_SQL} FOR KEY SHARE OF l`, [actor.loginId, row.companyId]);
     const coDeleted = (await c.query<{ d: boolean }>(`SELECT "deletedAt" IS NOT NULL AS d FROM yosched_dir."companies" WHERE "id" = $1`, [row.companyId])).rows[0]?.d;
@@ -194,6 +196,7 @@ export async function deleteCompany(actor: ActorClaims, input: { companyId: stri
       const rows = (await c.query<{ id: string; status: string; schemaName: string; deletedAt: Date | null }>(
         DELETE_SQL.companySchedulesForUpdate, [input.companyId])).rows;
       await lockCheckedTables(c);
+      await assertCompanyNotMoving(viaClient(c), input.companyId); // card #613 3a
       await recheckActor(c, actor, true);
       if (co.deletedAt) throw new CompanyDeletedError();
       if (rows.some((r) => r.schemaName === "public")) throw new DeleteError(FIRST_COMPANY_UNDELETABLE, 409);
@@ -219,6 +222,7 @@ export async function restoreSchedule(actor: ActorClaims, input: { scheduleId: s
     await c.query(DELETE_SQL.lockSchedules);
     const co = (await c.query<{ deletedAt: Date | null }>(DELETE_SQL.companyForShare, [pre.companyId])).rows[0];
     const row = (await c.query<{ companyId: string; status: string; deletedAt: Date | null }>(DELETE_SQL.scheduleForUpdate, [input.scheduleId])).rows[0];
+    await assertCompanyNotMoving(viaClient(c), pre.companyId); // card #613 3a
     await recheckActor(c, actor, true);
     if (!row || !co || row.companyId !== pre.companyId) throw new DeleteError("Choose a schedule.", 400);
     if (row.status === "erased") throw new ScheduleErasedError(); // card #719 slice 2b: before deletedAt (an older build may clear it)
@@ -237,6 +241,7 @@ export async function restoreCompany(actor: ActorClaims, input: { companyId: str
     await c.query(DELETE_SQL.lockCompanies);
     const co = (await c.query<{ status: string; deletedAt: Date | null }>(DELETE_SQL.companyForUpdate, [input.companyId])).rows[0];
     await c.query(DELETE_SQL.companySchedulesForUpdate, [input.companyId]);
+    await assertCompanyNotMoving(viaClient(c), input.companyId); // card #613 3a
     await recheckActor(c, actor, true);
     if (co?.status === "erased") throw new CompanyErasedError(); // card #719 slice 2b
     if (!co || co.status !== "active") throw new DeleteError("Choose a company.", 400);

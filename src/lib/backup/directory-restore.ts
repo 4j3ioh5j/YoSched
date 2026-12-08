@@ -17,6 +17,7 @@ import { blankCredentials } from "./logins-restore";
 import { restoreServerPart } from "./server-part";
 import { lockCompanyBackupTables, restoreCompanyBackupPart } from "./company-backup-part";
 import { restoreOtherServersPart } from "./other-servers-part";
+import { restoreCompanyMovesPart } from "./company-moves-part";
 import { ensureServerBackupRows } from "./server-rows";
 import { lockAddresses, lockDirectoryMeta, restoreDirectoryMeta, type MetaRestoreResult } from "./directory-meta";
 import { ROTATE_DIR_EPOCH_SQL, isServerAdminGuardViolation, newEpochValue } from "../directory/logins";
@@ -128,6 +129,8 @@ export async function replaceDirectory(db: Db, payload: DirectoryPayload, secret
   if (payload.format >= 9) { await lockCompanyBackupTables(db, "EXCLUSIVE"); await restoreCompanyBackupPart(db, payload); }
   // Card #613 slice 2: a format-10 file also replaces the list of other servers (its lock last).
   const { skipped: otherServersSkipped } = await restoreOtherServersPart(db, payload);
+  // Card #613 slice 3a: a format-11 file also replaces the companies frozen for a move (its lock after the list's).
+  await restoreCompanyMovesPart(db, payload);
   // Every session and trusted device on the server ends, the caller's included.
   await db.exec(ROTATE_DIR_EPOCH_SQL, newEpochValue());
 

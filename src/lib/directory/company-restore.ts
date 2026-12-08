@@ -46,6 +46,7 @@ import {
 } from "./provision";
 import { forgetScheduleList, listSchedules } from "./schedules";
 import { SCHEDULE_MIGRATIONS } from "./schedule-migrations.generated";
+import { refuseIfCompanyMoving } from "./company-moves";
 
 export const COMPANY_SAFETY_KIND = "company-safety";
 export const COMPANY_SAFETY_FORMAT = 1;
@@ -576,6 +577,8 @@ export type RestoreResult = RestoreSummary & { safetyFile: string; scheduleSafet
 
 /** Restore the company from a file (its company package, or one of its safety copies). */
 export async function restoreCompanyBackup(o: Common & { bytes: Buffer; keepName?: string }, hooks: CompanyRestoreHooks = {}): Promise<RestoreResult> {
+  // Card #613 3a: a company frozen for its move is never restored (423), before any decoding; again under the fence.
+  await refuseIfCompanyMoving(o.companyId);
   const decoded = o.decoded !== undefined ? o.decoded : await decodeBackup(o.bytes, o.passphrase, { keyFile: o.keyFile ?? null }); // CPU work, outside the gates
   const first = await mayRestoreCompany(o.actor.loginId, o.companyId);
   if (!first) throw new NotCompanyAdminError();
@@ -588,6 +591,7 @@ export async function restoreCompanyBackup(o: Common & { bytes: Buffer; keepName
         try { await lockProvisioning(c, "60s"); } catch (e) { if ((e as { code?: string }).code === "55P03") throw new CompanyRestoreError(RESTORE_BUSY, 503); throw e; }
         await c.query(`SET lock_timeout = '15s'; SET statement_timeout = '120s'`);
         await hooks.afterLocks?.();
+        await refuseIfCompanyMoving(o.companyId);
         const may = await mayRestoreCompany(o.actor.loginId, o.companyId, c);
         if (!may) await requireAuthority(c, o.actor, o.companyId);
         const plan = await makePlan(c, { companyId: o.companyId, decoded, restorer: { loginId: o.actor.loginId, isServerAdmin: may!.isServerAdmin }, choices: o.choices ?? {} });

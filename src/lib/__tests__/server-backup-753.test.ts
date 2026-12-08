@@ -168,7 +168,7 @@ describe("the server's own settings and backup", () => {
     expect(file.companies.length).toBeGreaterThan(0);
     const p = file.directory;
     expect(p.kind).toBe("directory");
-    expect(p.format).toBe(10); // card #796: with the company backup part; card #613 slice 2: 10 adds the other servers
+    expect(p.format).toBe(11); // card #796: with the company backup part; card #613 slice 2: 10 adds the other servers
     const me = await ident();
     expect(p.server).toMatchObject({ id: me.serverId, name: "Main server", backup: { keepDaily: 1, timeZone: "UTC", autoEnabled: true } });
     expect(JSON.stringify(p.server)).not.toMatch(/pending/);
@@ -187,7 +187,7 @@ describe("the server's own settings and backup", () => {
     await q(`INSERT INTO yosched_dir.company_backup_keys ("companyId", "publicKey", "keyId", "keyCreatedAt", "verifiedAt") VALUES ($1, 'PUB', '0123456789abcdef', '2026-12-01 01:00:00', '2026-12-02 01:00:00')`, [co]);
     await q(`INSERT INTO yosched_dir.company_backup_settings ("companyId", "autoEnabled", "autoChosenAt", "keepDaily") VALUES ($1, false, '2026-12-03 01:00:00', 5)`, [co]);
     const file = await svc.directoryPayload();
-    expect(file.format).toBe(10); // card #796; card #613 slice 2: 10
+    expect(file.format).toBe(11); // card #796; card #613 slice 2: 10
     expect(file.companyBackup).toEqual({
       keys: [{ companyId: co, publicKey: "PUB", keyId: "0123456789abcdef", keyCreatedAt: "2026-12-01T01:00:00.000Z", verifiedAt: "2026-12-02T01:00:00.000Z" }],
       settings: [{ companyId: co, autoEnabled: false, autoChosenAt: "2026-12-03T01:00:00.000Z", autoTime: null, timeZone: null, keepDaily: 5, keepWeekly: 4, keepMonthly: 12 }],
@@ -226,7 +226,7 @@ describe("the server's own settings and backup", () => {
     const { encodeBackup } = await import("../backup/format");
     const file = await svc.directoryPayload();
     const older = structuredClone(file) as Partial<DirectoryPayload> & { format: number };
-    delete older.server; delete older.companyBackup; delete older.otherServers; // card #796
+    delete older.server; delete older.companyBackup; delete older.otherServers; delete older.companyMoves; // card #796
     older.format = 7;
     await q(`UPDATE yosched_dir.server_settings SET "serverName" = 'Kept'`);
     await q(`UPDATE yosched_dir.server_backup_settings SET "autoTime" = '07:15'`);

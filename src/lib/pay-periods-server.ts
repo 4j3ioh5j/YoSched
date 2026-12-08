@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { advisoryXactLock } from "@/lib/advisory-lock";
-import { writeGate } from "@/lib/write-gate";
+import { writeGate, whileMoving } from "@/lib/write-gate";
 import { periodsCovering } from "./pay-periods";
 
 // Serializes pay-period regeneration across concurrent requests (delete+recreate
@@ -44,7 +44,9 @@ async function loadPayPeriods(): Promise<PayPeriodRow[]> {
     wanted.every((w, i) => dateOnly(existing[i].startDate) === w.startDate && dateOnly(existing[i].endDate) === w.endDate);
   if (matches) return existing;
 
-  return prisma.$transaction(async (tx) => {
+  // Card #613 3a: the periods are derived from the saved settings and today's year only, so they are kept current
+  // while the company is moving too.
+  return whileMoving("derived default", () => prisma.$transaction(async (tx) => {
     await advisoryXactLock(tx, PAY_PERIOD_LOCK_KEY);
     // Re-read under the lock: a racing request may have regenerated already.
     const current = await tx.payPeriod.findMany({ orderBy: { startDate: "asc" } });
@@ -68,5 +70,5 @@ async function loadPayPeriods(): Promise<PayPeriodRow[]> {
       })),
     });
     return tx.payPeriod.findMany({ orderBy: { startDate: "asc" } });
-  });
+  }));
 }

@@ -275,3 +275,18 @@ model OtherServer {
 
   @@map("other_servers")
 }
+
+/// Card #613 slice 3a: a company frozen for its move to another server. No relation (no foreign key): see the
+/// migration. toName/toAddress are a snapshot of the chosen other server; toCompanySlug and movedAt are set
+/// together at the switch (slice 3c).
+model CompanyMove {
+  companyId     String    @id
+  toName        String    @db.VarChar(100)
+  toAddress     String
+  frozenAt      DateTime  @default(now()) @db.Timestamptz(3)
+  toCompanySlug String?
+  movedAt       DateTime? @db.Timestamptz(3)
+  updatedAt     DateTime  @default(now()) @updatedAt
+
+  @@map("company_moves")
+}

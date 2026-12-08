@@ -16,7 +16,7 @@ import { validateStaffOrderCriteria } from "@/lib/staff-order";
 import { exportFileNameError, exportTemplateError } from "@/lib/export-filename";
 import { AUTO_VERSION_MODES, type AutoVersionMode } from "@/lib/auto-version";
 import { isActivationGroupDefault, isActivationNewHireDefault, ACTIVATION_GROUP_DEFAULTS, ACTIVATION_NEW_HIRE_DEFAULTS } from "@/lib/shift-activation";
-import { gated } from "@/lib/write-gate";
+import { gated, whileMoving } from "@/lib/write-gate";
 import { isPdfFontId, PDF_FONTS } from "@/lib/pdf-fonts";
 import { isArchiveLeaveRule, ARCHIVE_LEAVE_RULES, isValidArchiveDays, ARCHIVE_DAYS_MAX } from "@/lib/request-lines";
 
@@ -25,9 +25,10 @@ async function handleGET() {
   if (error) return error;
   let prefs = await prisma.schedulingPreferences.findFirst();
   if (!prefs) {
-    prefs = await prisma.schedulingPreferences.create({
+    // Card #613 3a: a row of the schema's defaults only, written while the company is moving too.
+    prefs = await whileMoving("derived default", () => prisma.schedulingPreferences.create({
       data: { id: "default" },
-    });
+    }));
   }
   return NextResponse.json(prefs);
 }

@@ -1,4 +1,5 @@
 import type { Client } from "pg";
+import { assertCompanyNotMoving, viaClient } from "./company-moves";
 import { dirPrisma } from "./client";
 import { assertSchemaName, SCHEMA_NAME_RE } from "./db-url";
 import { NotServerAdminError, SERVER_ADMINS_LOCK_SQL, SessionEndedError, type ActorClaims } from "./dir-write";
@@ -163,6 +164,7 @@ export async function eraseSchedule(actor: ActorClaims, input: { scheduleId: str
     const co = (await c.query<{ status: string; deletedAt: Date | null }>(ERASE_SQL.companyForShare, [pre2.companyId])).rows[0];
     const row = (await c.query<{ companyId: string; status: string; name: string; slug: string; schemaName: string; deletedAt: Date | null }>(
       ERASE_SQL.scheduleForUpdate, [input.scheduleId])).rows[0];
+    await assertCompanyNotMoving(viaClient(c), pre2.companyId); // card #613 3a: before the login
     await recheckActor(c, actor, true);
     if (!row || !co || row.companyId !== pre2.companyId) throw new EraseError("Choose a schedule.", 400);
     checkSchedule({ ...row, companyDeletedAt: co.deletedAt, companyStatus: co.status }, input.confirmName);
@@ -209,6 +211,7 @@ export async function eraseCompany(actor: ActorClaims, input: { companyId: strin
             await c.query(ERASE_SQL.lockSchedules);
             const co = (await c.query<CompanyFacts>(ERASE_SQL.companyForShare, [input.companyId])).rows[0];
             const row = (await c.query<{ companyId: string; status: string; schemaName: string; deletedAt: Date | null }>(ERASE_SQL.scheduleForUpdate, [s.id])).rows[0];
+            await assertCompanyNotMoving(viaClient(c), input.companyId); // card #613 3a
             await recheckActor(c, actor, true);
             if (!co) throw new EraseError("Choose a company.", 400);
             checkCompany(co, row ? [{ id: s.id, ...row }] : [], input.confirmName);
@@ -239,6 +242,7 @@ export async function eraseCompany(actor: ActorClaims, input: { companyId: strin
         await c.query(ERASE_SQL.lockCompanies);
         const co = (await c.query<CompanyFacts>(ERASE_SQL.companyForUpdate, [input.companyId])).rows[0];
         const rows = (await c.query<CompanyScheduleRow>(ERASE_SQL.companySchedulesForUpdate, [input.companyId])).rows;
+        await assertCompanyNotMoving(viaClient(c), input.companyId); // card #613 3a
         await recheckActor(c, actor, true);
         if (!co) throw new EraseError("Choose a company.", 400);
         checkCompany(co, rows, input.confirmName);

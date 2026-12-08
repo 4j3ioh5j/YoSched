@@ -8,6 +8,7 @@ import { assertSchemaName, SCHEMA_NAME_RE } from "./db-url";
 //      (DIR_TOUCHED_TABLES, in the restore's topological order), ROW EXCLUSIVE;
 //   2. FOR UPDATE on the schedule users rows of the actor/target logins, in each ready schedule
 //      (id order, rows ORDER BY id);
+//   2b. (card #613 3a) the company_moves lock, when the write guards a company or freezes one;
 //   3. the actor/target logins rows FOR UPDATE ORDER BY id;
 //   4. the epoch (read after the row locks: a fresh snapshot), and the session recheck;
 //   5. ONLY for a change that can remove a server administrator (setServerAdmin(false),
@@ -38,6 +39,11 @@ export type DirWriteOptions = {
    *  company administrator (its foreign-key check holds the company row). Its locks come before the
    *  logins: companies (ROW EXCLUSIVE), these rows FOR UPDATE, company_addresses. */
   companies?: string[];
+  /** Card #613 slice 3a: the company_moves lock, after the schedule-table and users-row locks and before the
+   *  companies and logins. "guard": a guarded writer of a company's directory rows (ROW EXCLUSIVE; they never
+   *  conflict with each other); "change": a freeze or an unfreeze (SHARE ROW EXCLUSIVE: it waits for every guarded
+   *  write in flight, and every guarded write after it waits for it). */
+  moves?: "guard" | "change";
 };
 
 export type PlanStep = { label: string; sql: string; params: unknown[] };
@@ -60,6 +66,11 @@ export function dirWritePlan(o: DirWriteOptions, schedules: PlanSchedule[]): Pla
       if (!s.tables.includes("users")) continue;
       steps.push({ label: `${s.schemaName}.users rows FOR UPDATE`, sql: `SELECT 1 FROM ${q(s.schemaName)}."users" WHERE "loginId" = ANY($1::text[]) ORDER BY "id" FOR UPDATE`, params: [ids] });
     }
+  }
+  if (o.moves) {
+    steps.push(o.moves === "guard"
+      ? { label: "ROW EXCLUSIVE company_moves", sql: `LOCK TABLE yosched_dir."company_moves" IN ROW EXCLUSIVE MODE`, params: [] }
+      : { label: "SHARE ROW EXCLUSIVE company_moves", sql: `LOCK TABLE yosched_dir."company_moves" IN SHARE ROW EXCLUSIVE MODE`, params: [] });
   }
   if (o.companies) {
     steps.push({ label: "ROW EXCLUSIVE companies", sql: `LOCK TABLE yosched_dir."companies" IN ROW EXCLUSIVE MODE`, params: [] });

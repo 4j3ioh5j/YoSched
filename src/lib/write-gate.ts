@@ -3,6 +3,8 @@ import { NoScheduleError, ScheduleUnavailableError, currentScheduleRef, resolveS
 import { freshReadySchedules, scheduleGoneNow } from "@/lib/directory/schedules";
 import { ScheduleDeletedError, ScheduleErasedError, CompanyDeletedError } from "@/lib/directory/deleted-errors";
 import { SessionEndedError, NotServerAdminError } from "@/lib/directory/dir-write";
+import { CompanyMovingError, type MoveTarget } from "@/lib/directory/moving-errors";
+import { moveForSchedule } from "@/lib/directory/company-moves";
 
 // Card #314: the write fence. YoSched runs as ONE Node process, so a readers–writer gate in
 // memory is enough to keep a backup or restore from seeing — or being followed by — half of
@@ -22,6 +24,9 @@ export class GateMissingError extends Error {
 }
 
 type Mode = "shared" | "exclusive";
+/** One holding of a gate (card #613 3a): what the schedule-data guard learned while it is held. The company's
+ *  move can't change while a schedule's gate is held (a freeze drains it), so it is read once, at the first write. */
+type Acquisition = { mode: Mode; move?: Promise<MoveTarget | null>; refused?: CompanyMovingError };
 export type GateOptions = { sharedWaitMs?: number; drainMs?: number; name?: string };
 
 // Tests only (card #612 S3a, T6): every real acquisition, "<gate>:<mode>", in order.
@@ -37,7 +42,7 @@ function logAcquire(name: string | undefined, mode: Mode): void {
 export function createWriteGate(opts: GateOptions = {}) {
   const sharedWaitMs = opts.sharedWaitMs ?? 120_000;
   const drainMs = opts.drainMs ?? 60_000;
-  const als = new AsyncLocalStorage<Mode>();
+  const als = new AsyncLocalStorage<Acquisition>();
   let active = 0; // shared holders running
   let exclusiveHeld = false;
   let pending = 0; // exclusives waiting (writer preference: new shared holders queue behind them)
@@ -66,7 +71,7 @@ export function createWriteGate(opts: GateOptions = {}) {
     active++;
     logAcquire(opts.name, "shared");
     try {
-      return await als.run("shared", fn);
+      return await als.run({ mode: "shared" }, fn);
     } finally {
       active--;
       notify();
@@ -74,7 +79,7 @@ export function createWriteGate(opts: GateOptions = {}) {
   }
 
   async function exclusive<T>(fn: () => Promise<T>): Promise<T> {
-    const held = als.getStore();
+    const held = als.getStore()?.mode;
     if (held === "exclusive") return fn();
     if (held === "shared") throw new GateMissingError("an exclusive operation requested inside a request that holds the gate");
     pending++;
@@ -95,7 +100,7 @@ export function createWriteGate(opts: GateOptions = {}) {
     pending--;
     logAcquire(opts.name, "exclusive");
     try {
-      return await als.run("exclusive", fn);
+      return await als.run({ mode: "exclusive" }, fn);
     } finally {
       exclusiveHeld = false;
       release();
@@ -121,7 +126,7 @@ export function createWriteGate(opts: GateOptions = {}) {
     };
   }
 
-  return { shared, exclusive, requireToken, gated, holding: () => als.getStore() ?? null };
+  return { shared, exclusive, requireToken, gated, holding: () => als.getStore()?.mode ?? null, acquisition: () => als.getStore() ?? null };
 }
 
 // Card #612: one gate per SCHEDULE. A backup or restore of one schedule drains and blocks only
@@ -167,7 +172,49 @@ async function notDeleted<T>(ref: ScheduleRef, fn: () => Promise<T>): Promise<T>
   const gone = await scheduleGoneNow(ref.id);
   if (gone === "erased") throw new ScheduleErasedError();
   if (gone) throw new ScheduleDeletedError();
-  return runInSchedule(ref, fn);
+  const out = await runInSchedule(ref, fn);
+  // Card #613 3a: a write refused because the company is moving, which the work caught and answered some other
+  // way (a route's own catch-all), still answers 423: the person sees why, never a generic failure.
+  const refused = gateFor(ref.id).acquisition()?.refused;
+  if (refused) throw refused;
+  return out;
+}
+
+// Card #613 slice 3a: while a schedule's company is frozen for its move, every write to the schedule's data is
+// refused (CompanyMovingError, 423), except inside a NAMED exemption. The method of a request decides nothing.
+// A test pins every whileMoving call site (src/lib/__tests__/company-moves-sites-613s3a.test.ts).
+export type MoveExemption =
+  /** The backup services' own status and marks: backups keep running while frozen. */
+  | "backup marks"
+  /** First-run and whole-server recovery (service.ts initial restore, server-restore.ts restoreSavedSchedules):
+   *  a recovery rebuilds what the file holds; it never trips over the move it carries. */
+  | "recovery"
+  /** A row derived only from data already saved (a settings row of the schema's defaults, the pay periods built
+   *  from the saved anchor), written on a page read. Never a person's edit. */
+  | "derived default"
+  /** The editors' presence heartbeat (user_activity): not the schedule's data, never backed up. */
+  | "presence";
+
+const gm = globalThis as unknown as { __yoschedMoveExempt?: AsyncLocalStorage<MoveExemption> };
+const exemptAls = gm.__yoschedMoveExempt ?? (gm.__yoschedMoveExempt = new AsyncLocalStorage<MoveExemption>());
+
+/** Run fn with schedule-data writes allowed while the company is moving, for this named reason only. */
+export function whileMoving<T>(reason: MoveExemption, fn: () => Promise<T>): Promise<T> {
+  return exemptAls.run(reason, fn);
+}
+
+/** Called by the schedule's Prisma client before each write, with the gate already required (prisma.ts). */
+export async function assertScheduleWritable(scheduleId: string): Promise<void> {
+  if (exemptAls.getStore()) return;
+  const acq = gateFor(scheduleId).acquisition();
+  if (!acq) return; // requireToken already refused it
+  // Read once per holding, while it is held: a freeze drains this gate before it commits.
+  acq.move ??= moveForSchedule(scheduleId);
+  const move = await acq.move;
+  if (!move) return;
+  const e = new CompanyMovingError(move);
+  acq.refused ??= e;
+  throw e;
 }
 
 /** The gate of the current work's schedule (src/lib/schedule-context.ts). The work then runs
@@ -199,6 +246,10 @@ function busyResponse(e: unknown): Response | null {
   }
   if (e instanceof NotServerAdminError) {
     return new Response(JSON.stringify({ error: e.message }), { status: 403, headers: { "content-type": "application/json" } });
+  }
+  // Card #613 3a: the company is frozen for its move.
+  if (e instanceof CompanyMovingError) {
+    return new Response(JSON.stringify({ error: e.message, moving: true }), { status: 423, headers: { "content-type": "application/json" } });
   }
   // Card #719: a deleted schedule or company.
   if (e instanceof ScheduleDeletedError || e instanceof CompanyDeletedError) {

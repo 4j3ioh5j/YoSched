@@ -7,6 +7,7 @@ import { decodeBackup } from "@/lib/backup/format";
 import { SERVER_BACKUP_KIND } from "@/lib/backup/tables";
 import { withRestoreFence } from "@/lib/write-gate";
 import { runInSchedule } from "@/lib/schedule-context";
+import { refuseIfCompanyMoving } from "./company-moves";
 
 // Card #753 slice F (PLAN r2, approved #5202): a Company Admin restores any one of their company's schedules, and a
 // Server Admin any schedule, on the admin schedule page: from that schedule's backup file, from their company
@@ -70,6 +71,8 @@ export type ScheduleRestoreHooks = { /** Tests: after the first check and the de
 
 export async function restoreScheduleAsAdmin(o: ScheduleRestoreInput, hooks: ScheduleRestoreHooks = {}): Promise<ScheduleRestoreResult> {
   const first = await scheduleRestoreAuthority(o.actor, o.scheduleId);
+  // Card #613 3a: a schedule of a company frozen for its move is never restored (423), before any decoding.
+  await refuseIfCompanyMoving(first.companyId);
   let bytes = o.bytes;
   if (o.savedName !== undefined) {
     if (!SAVED_NAME.test(o.savedName)) throw new ScheduleRestoreError(BAD_SAVED, 400);
@@ -110,6 +113,7 @@ export async function restoreScheduleAsAdmin(o: ScheduleRestoreInput, hooks: Sch
     // Card #788's lesson: the rights that count are the ones read here, under the fence.
     const a = await scheduleRestoreAuthority(o.actor, o.scheduleId);
     if (a.companyId !== first.companyId) throw new ScheduleRestoreError("This schedule moved to another company. Reload the page.", 409);
+    await refuseIfCompanyMoving(a.companyId); // card #613 3a: again under the fence, before any write
     const r = await runInSchedule({ id: o.scheduleId, schemaName: a.schemaName }, () =>
       restoreBackup(Buffer.alloc(0), o.passphrase, "replace", null, payload, a.level === "server" ? { serverSettings: true } : {}));
     return { from, counts: r.counts, safetyFile: r.safetyFile ? path.basename(r.safetyFile) : null, signInRulesSkipped: r.signInRulesSkipped };

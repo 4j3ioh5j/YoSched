@@ -2,6 +2,7 @@
 // (schedule-migrations.generated.ts), applied the way `prisma migrate deploy` applies them, so the deploy's
 // later `prisma migrate deploy ?schema=` runs find the history they expect.
 
+import { assertCompanyNotMoving, viaClient } from "./company-moves";
 import { randomBytes } from "node:crypto";
 import pg, { type Client } from "pg";
 import { defaultGroups } from "@/lib/default-groups";
@@ -246,6 +247,9 @@ export async function readyFlip(client: Client, id: string, schema: string, o: F
     await client.query(`LOCK TABLE yosched_dir."schedules" IN ROW EXCLUSIVE MODE`);
     const row = (await client.query<{ status: string }>(`SELECT "status" FROM yosched_dir."schedules" WHERE "id" = $1 FOR UPDATE`, [id])).rows[0];
     if (row?.status !== (o.expected ?? "provisioning")) throw new Error(`schedule ${id} is no longer being made`);
+    // Card #613 3a: no new schedule, copy or import into a frozen company (its cleanup removes it). A rebuild
+    // (expected "rebuilding", only rebuild.ts) recreates what a recovery file holds, and is never refused.
+    if (o.expected !== "rebuilding") await assertCompanyNotMoving(viaClient(client), o.companyId);
     await assertFirstRunClosed(client);
     if (o.serverAdmin) await recheckServerAdmin(client, o.serverAdmin);
     await flipStepsFor(client, id, schema, o);

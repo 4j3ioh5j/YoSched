@@ -146,7 +146,7 @@ describe("the other servers in the server's backup (format 10)", () => {
     const svc = await import("../backup/service");
     const { encodeBackup, decodeBackup } = await import("../backup/format");
     const file = await svc.directoryPayload();
-    expect(file.format).toBe(10);
+    expect(file.format).toBe(11); // card #613 3a: format 11 adds the company moves
     const rows = (await q(`SELECT id, name, address, "createdAt" FROM yosched_dir.other_servers ORDER BY id`)).rows;
     expect(file.otherServers).toEqual(rows.map((r) => ({ id: r.id, name: r.name, address: r.address, createdAt: (r.createdAt as Date).toISOString() })));
 
@@ -170,6 +170,7 @@ describe("the other servers in the server's backup (format 10)", () => {
     const { encodeBackup } = await import("../backup/format");
     const older = structuredClone(await svc.directoryPayload()) as Partial<DirectoryPayload> & { format: number };
     delete older.otherServers;
+    delete older.companyMoves; // card #613 3a: format 11 only
     older.format = 9;
     await svc.restoreDirectory(await encodeBackup(older, PASS), PASS, null, await actor());
     expect((await list()).map((s) => s.name)).toEqual(["East", "North"]);
@@ -178,7 +179,7 @@ describe("the other servers in the server's backup (format 10)", () => {
   it("the server backup carries the list in its logins part", async () => {
     const { buildServerBackup } = await import("../backup/server-backup");
     const b = await buildServerBackup();
-    expect(b.directory.format).toBe(10);
+    expect(b.directory.format).toBe(11); // card #613 3a
     expect(b.directory.otherServers!.map((s) => s.name).sort()).toEqual(["East", "North"]);
   }, T);
 

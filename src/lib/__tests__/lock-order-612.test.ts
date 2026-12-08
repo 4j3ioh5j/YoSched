@@ -29,6 +29,9 @@ import { REBUILD_TX1_LOCKS } from "@/lib/directory/rebuild";
 import { FIRST_RUN_LOCK_SQL, FIRST_RUN_READY_SQL, scheduleRowsSql } from "@/lib/directory/provision";
 import { OTHER_SERVERS_ADD_LOCK_SQL, OTHER_SERVERS_WRITE_LOCK_SQL } from "@/lib/directory/other-servers";
 import { OTHER_SERVERS_RESTORE_LOCK_SQL } from "@/lib/backup/other-servers-part";
+import { COMPANY_MOVES_GUARD_LOCK_SQL, MOVE_OF_COMPANY_SQL } from "@/lib/directory/company-moves";
+import { COMPANY_MOVES_RESTORE_LOCK_SQL } from "@/lib/backup/company-moves-part";
+import { lockAddresses, lockDirectoryMeta } from "@/lib/backup/directory-meta";
 
 type Variant = "r3" | "r4" | "r5";
 type Step = { label: string; sql: string; params?: unknown[] };
@@ -115,6 +118,8 @@ function resetSql(): string {
     `UPDATE yosched_dir."schedules" SET "status" = 'erased', "erasedAt" = now(), "deletedAt" = now(), "deletedWithCompany" = true WHERE "id" = '${ERASE_CO_DONE}'`,
     `UPDATE yosched_dir."companies" SET "status" = 'active', "erasedAt" = NULL, "deletedAt" = now() WHERE "id" IN ('${ERASE_CA}', '${ERASE_CO}')`,
     `INSERT INTO yosched_dir."company_admins" ("companyId","loginId") VALUES ('${ERASE_CO}','lD')`);
+  // Card #613 3a: no company frozen at the start of a run.
+  out.push(`DELETE FROM yosched_dir."company_moves"`);
   out.push(`SET session_replication_role = origin`);
   return out.join(";\n");
 }
@@ -122,11 +127,19 @@ function resetSql(): string {
 let pg: TestPg;
 /** r5: the locks the REAL replaceDirectory takes (lockForDirectoryReplace), recorded once. */
 let realReplaceLocks: Step[] = [];
+/** Card #613 3a: the locks the REAL first-run logins restore takes before the logins (restoreDirectoryFirstRun:
+ *  lockDirectoryMeta, then lockAddresses), recorded once. */
+let realFirstRunMetaLocks: Step[] = [];
 const topo: Record<string, string[]> = {};
 const conns: Client[] = [];
 let bPid = 0;
 
 const s = (label: string, sql: string): Step => ({ label, sql });
+/** Card #613 3a: assertCompanyNotMoving (company-moves.ts), the statements it runs: the guard lock, then the read. */
+const moveGuard = (company: string): Step[] => [
+  s("ROW EXCLUSIVE company_moves (guard)", COMPANY_MOVES_GUARD_LOCK_SQL),
+  s("company frozen?", fill(MOVE_OF_COMPANY_SQL, company)),
+];
 /** Card #670: a Users-page or group save first takes the users lock, then reads the users-administrator check.
  *  Only in r5 (today's order); r3 and r4 keep the writers as they were, so they still reproduce #4010 and #4023. */
 const usersCheck = (v: Variant, schema: string): Step[] => v !== "r5" ? [] : [
@@ -174,6 +187,7 @@ function renameScheduleActor(): Actor {
     s("ROW EXCLUSIVE yosched_dir.schedules", `LOCK TABLE yosched_dir."schedules" IN ROW EXCLUSIVE MODE`),
     s("schedule row FOR UPDATE", `SELECT "companyId", "status", "slug", "name" FROM yosched_dir."schedules" WHERE "id" = '${sb.id}' FOR UPDATE`),
     s("ROW EXCLUSIVE schedule_addresses", `LOCK TABLE yosched_dir."schedule_addresses" IN ROW EXCLUSIVE MODE`),
+    ...moveGuard(COMPANY),
     s("actor login FOR KEY SHARE", `SELECT "sessionVersion" FROM yosched_dir."logins" WHERE "id" = 'lC' FOR KEY SHARE`),
     s("epoch", `SELECT "epoch" FROM yosched_dir."auth_state" WHERE "id" = 'default'`),
     s("may manage the company FOR KEY SHARE", `${CAN_MANAGE_COMPANY_SQL.replace("$1", "'lC'").replace("$2", `'${COMPANY}'`)} FOR KEY SHARE OF l`),
@@ -242,6 +256,39 @@ function rebuildDiscardActor(): Actor {
     s("DELETE row (cascade → schedule_addresses)", `DELETE FROM yosched_dir."schedules" WHERE "id" = '${REBUILD_DISCARD}'`),
     s("INSERT row back (trigger → schedule_addresses)", `INSERT INTO yosched_dir."schedules" ("id","companyId","slug","name","schemaName","status","updatedAt") VALUES ('${REBUILD_DISCARD}','${COMPANY}','rd','RD','s_${REBUILD_DISCARD}','rebuilding',now())`),
   ] };
+}
+/** Card #613 3a: the ready flip of a NEW schedule (provision.ts readyFlip, expected "provisioning"): as the
+ *  rebuild flip, plus the company's move read under the guard lock right after the row. */
+function newScheduleFlipActor(): Actor {
+  return { name: "new schedule flip", steps: [
+    s("first-run lock", FIRST_RUN_LOCK_SQL),
+    s("ROW EXCLUSIVE yosched_dir.schedules", `LOCK TABLE yosched_dir."schedules" IN ROW EXCLUSIVE MODE`),
+    s("row FOR UPDATE", `SELECT "status" FROM yosched_dir."schedules" WHERE "id" = '${REBUILD_FLIP}' FOR UPDATE`),
+    ...moveGuard(COMPANY),
+    ...firstRunGuard,
+    s("may manage the company FOR KEY SHARE", `${CAN_MANAGE_COMPANY_SQL.replace("$1", "'lC'").replace("$2", `'${COMPANY}'`)} FOR KEY SHARE OF l`),
+    s("linked logins FOR KEY SHARE", `SELECT "id" FROM yosched_dir."logins" WHERE "id" = ANY(ARRAY['lC']) ORDER BY "id" FOR KEY SHARE`),
+    s("UPDATE row (the flip)", `UPDATE yosched_dir."schedules" SET "updatedAt" = now() WHERE "id" = '${REBUILD_FLIP}'`),
+  ] };
+}
+/** Card #613 3a: freezeCompany and unfreezeCompany (company-moves.ts): a dirWrite with moves "change" (SHARE ROW
+ *  EXCLUSIVE company_moves in its plan), then the reads and the row. The gates of the company's schedules are
+ *  held exclusive first, outside the database order. "Already frozen" answers 409 in the real code; here the
+ *  insert skips it, so a run never fails on it. */
+function freezeActor(v: Variant): Actor {
+  return dirWriter(v, "freezeCompany", { logins: ["lC"], moves: "change", write: [
+    s("company read", `SELECT "status", "deletedAt" FROM yosched_dir."companies" WHERE "id" = '${COMPANY}'`),
+    s("its schedules", `SELECT "id", "status" FROM yosched_dir."schedules" WHERE "companyId" = '${COMPANY}' AND "status" <> 'erased' ORDER BY "id"`),
+    s("already frozen?", `SELECT "companyId" FROM yosched_dir."company_moves" WHERE "companyId" = '${COMPANY}'`),
+    s("the other server", `SELECT "name", "address" FROM yosched_dir."other_servers" WHERE "id" = 'os-harness'`),
+    s("INSERT the move", `INSERT INTO yosched_dir."company_moves" ("companyId", "toName", "toAddress", "updatedAt") VALUES ('${COMPANY}', 'H', 'https://harness.example.com', now()) ON CONFLICT DO NOTHING`),
+  ] });
+}
+function unfreezeActor(v: Variant): Actor {
+  return dirWriter(v, "unfreezeCompany", { logins: ["lC"], moves: "change", write: [
+    s("the move", `SELECT "movedAt", "updatedAt" FROM yosched_dir."company_moves" WHERE "companyId" = '${COMPANY}'`),
+    s("DELETE the move", `DELETE FROM yosched_dir."company_moves" WHERE "companyId" = '${COMPANY}'`),
+  ] });
 }
 /** Card #760: the lock sequence of the directory migration 20261212000000_retire_mirrors_753 (and any dir
  *  migration of its shape): the schedules table SHARE, then each ready schedule's groups,
@@ -312,6 +359,7 @@ function deleteScheduleActor(): Actor {
     s("ROW EXCLUSIVE yosched_dir.schedules", DELETE_SQL.lockSchedules),
     s("schedule row FOR UPDATE", fill(DELETE_SQL.scheduleForUpdate, sb.id)),
     ...deleteCheckedTables(),
+    ...moveGuard(COMPANY),
     ...deleteRecheck("lC"),
     s("may manage the company FOR KEY SHARE", `${CAN_MANAGE_COMPANY_SQL.replace("$1", "'lC'").replace("$2", `'${COMPANY}'`)} FOR KEY SHARE OF l`),
     s("company deleted?", `SELECT "deletedAt" IS NOT NULL AS d FROM yosched_dir."companies" WHERE "id" = '${COMPANY}'`),
@@ -325,6 +373,7 @@ function restoreScheduleActor(): Actor {
     s("ROW EXCLUSIVE yosched_dir.schedules", DELETE_SQL.lockSchedules),
     s("company row FOR SHARE", fill(DELETE_SQL.companyForShare, COMPANY)),
     s("schedule row FOR UPDATE", fill(DELETE_SQL.scheduleForUpdate, sb.id)),
+    ...moveGuard(COMPANY),
     ...deleteRecheck("lC"),
     s("UPDATE schedule restored", fill(DELETE_SQL.restoreSchedule, sb.id)),
   ] };
@@ -336,6 +385,7 @@ function deleteCompanyActor(): Actor {
     s("company row FOR UPDATE", fill(DELETE_SQL.companyForUpdate, DEL_COMPANY)),
     s("its schedule rows FOR UPDATE", fill(DELETE_SQL.companySchedulesForUpdate, DEL_COMPANY)),
     ...deleteCheckedTables(),
+    ...moveGuard(DEL_COMPANY),
     ...deleteRecheck("lC"),
     s("UPDATE company deletedAt (trigger)", fill(DELETE_SQL.deleteCompany, DEL_COMPANY)),
     s("UPDATE its schedules deletedAt (trigger)", fill(DELETE_SQL.deleteCompanySchedules, DEL_COMPANY)),
@@ -348,6 +398,7 @@ function restoreCompanyActor(): Actor {
     s("ROW EXCLUSIVE yosched_dir.companies", DELETE_SQL.lockCompanies),
     s("company row FOR UPDATE", fill(DELETE_SQL.companyForUpdate, DEL_COMPANY)),
     s("its schedule rows FOR UPDATE", fill(DELETE_SQL.companySchedulesForUpdate, DEL_COMPANY)),
+    ...moveGuard(DEL_COMPANY),
     ...deleteRecheck("lC"),
     s("UPDATE company restored", fill(DELETE_SQL.restoreCompany, DEL_COMPANY)),
     s("UPDATE its schedules restored", fill(DELETE_SQL.restoreCompanySchedules, DEL_COMPANY)),
@@ -363,6 +414,7 @@ function eraseScheduleTx(name: string, id: string, company: string): Actor {
     s("its company id", `SELECT "companyId" FROM yosched_dir."schedules" WHERE "id" = '${id}'`),
     s("company row FOR SHARE", fill(ERASE_SQL.companyForShare, company)),
     s("schedule row FOR UPDATE", fill(ERASE_SQL.scheduleForUpdate, id)),
+    ...moveGuard(company),
     s("actor login FOR KEY SHARE", fill(ERASE_SQL.actorLogin, "lC")),
     s("epoch", ERASE_SQL.epoch),
     s("UPDATE schedule erased (triggers)", once(fill(ERASE_SQL.eraseSchedule, id))),
@@ -377,6 +429,7 @@ function eraseCompanyFinalActor(): Actor {
     s("ROW EXCLUSIVE yosched_dir.companies", ERASE_SQL.lockCompanies),
     s("company row FOR UPDATE", fill(ERASE_SQL.companyForUpdate, ERASE_CO)),
     s("its schedule rows FOR UPDATE", fill(ERASE_SQL.companySchedulesForUpdate, ERASE_CO)),
+    ...moveGuard(ERASE_CO),
     s("actor login FOR KEY SHARE", fill(ERASE_SQL.actorLogin, "lC")),
     s("epoch", ERASE_SQL.epoch),
     s("DELETE its administrators", fill(ERASE_SQL.deleteCompanyAdmins, ERASE_CO)),
@@ -415,6 +468,7 @@ function deleteScheduleFreshActor(): Actor {
     s("ROW EXCLUSIVE yosched_dir.schedules", DELETE_SQL.lockSchedules),
     s("schedule row FOR UPDATE", fill(DELETE_SQL.scheduleForUpdate, sb.id)),
     freshLocks("ACCESS SHARE", []),
+    ...moveGuard(COMPANY),
     ...deleteRecheck("lC"),
     s("UPDATE schedule deletedAt (trigger reads companies)", fill(DELETE_SQL.deleteSchedule, sb.id)),
     ...deleteAssert,
@@ -424,8 +478,12 @@ const lockTouched = (mode: string): Step[] =>
   SCHEDULES.flatMap((sc) => topo[sc.schema].filter((t) => DIR_TOUCHED.has(t)).map((t) => s(`${mode} ${sc.schema}.${t}`, `LOCK TABLE "${sc.schema}"."${t}" IN ${mode} MODE`)));
 const lockLogins = (ids: string[]): Step => s(`logins ${ids.join(",")} FOR UPDATE`, `SELECT 1 FROM yosched_dir."logins" WHERE "id" = ANY(ARRAY[${[...ids].sort().map((i) => `'${i}'`).join(",")}]) ORDER BY "id" FOR UPDATE`);
 
+/** Card #613 3a: a guarded dirWrite (r5, today's code) takes the company_moves lock in its plan (moves "guard"),
+ *  then reads the company's move first thing in its write (assertCompanyNotMoving takes the lock again: a no-op). */
+const guardIn = (v: Variant): { moves?: "guard" } => (v === "r5" ? { moves: "guard" } : {});
+const guardRead = (v: Variant, company: string): Step[] => (v === "r5" ? moveGuard(company) : []);
 /** A directory writer (dirWrite) in the given lock order. */
-function dirWriter(v: Variant, name: string, o: { guarded?: boolean; logins: string[]; companies?: string[]; write: Step[] }): Actor {
+function dirWriter(v: Variant, name: string, o: { guarded?: boolean; logins: string[]; companies?: string[]; moves?: "guard" | "change"; write: Step[] }): Actor {
   const steps: Step[] = [];
   if (v === "r3") {
     if (o.guarded) steps.push(s("advisory", ADVISORY));
@@ -436,7 +494,7 @@ function dirWriter(v: Variant, name: string, o: { guarded?: boolean; logins: str
     // r5: the statements the REAL dirWrite runs (src/lib/directory/dir-write.ts), not a copy: first the
     // SHARE lock on the directory's schedules table (planSchedules, S3b), then the plan.
     steps.push(s("SHARE yosched_dir.schedules", SCHEDULES_SHARE_LOCK_SQL));
-    steps.push(...dirWritePlan({ logins: o.logins, guarded: o.guarded, companies: o.companies },
+    steps.push(...dirWritePlan({ logins: o.logins, guarded: o.guarded, companies: o.companies, moves: o.moves },
       SCHEDULES.map((sc) => ({ id: sc.id, schemaName: sc.schema, tables: [...DIR_TOUCHED_TABLES] }))));
   }
   steps.push(...o.write);
@@ -514,16 +572,16 @@ function actors(v: Variant): Actor[] {
     // Card #671: the manage-access page and the company-administrator role (src/lib/directory/company-admin.ts).
     accessChange("grant"),
     accessChange("revoke"),
-    dirWriter(v, "addCompanyAdmin", { logins: ["lC", "lD"], companies: [COMPANY],
-      write: [s("company read", `SELECT "status" FROM yosched_dir."companies" WHERE "id" = '${COMPANY}'`),
+    dirWriter(v, "addCompanyAdmin", { logins: ["lC", "lD"], companies: [COMPANY], ...guardIn(v),
+      write: [...guardRead(v, COMPANY), s("company read", `SELECT "status" FROM yosched_dir."companies" WHERE "id" = '${COMPANY}'`),
         s("INSERT role", `INSERT INTO yosched_dir."company_admins" ("companyId","loginId","createdBy") VALUES ('${COMPANY}','lC','lC') ON CONFLICT DO NOTHING`)] }),
-    dirWriter(v, "removeCompanyAdmin", { logins: ["lC", "lD"],
-      write: [s("DELETE role", `DELETE FROM yosched_dir."company_admins" WHERE "companyId" = '${COMPANY}' AND "loginId" = 'lD'`)] }),
+    dirWriter(v, "removeCompanyAdmin", { logins: ["lC", "lD"], ...guardIn(v),
+      write: [...guardRead(v, COMPANY), s("DELETE role", `DELETE FROM yosched_dir."company_admins" WHERE "companyId" = '${COMPANY}' AND "loginId" = 'lD'`)] }),
     // Card #683: renaming (src/lib/directory/rename.ts) and making a company; the address triggers
     // write company_addresses / schedule_addresses inside the UPDATE or INSERT.
     ...(v !== "r5" ? [] : [
-      dirWriter(v, "renameCompany", { logins: ["lC"], companies: [COMPANY],
-        write: [s("company read", `SELECT "status", "name", "slug" FROM yosched_dir."companies" WHERE "id" = '${COMPANY}'`),
+      dirWriter(v, "renameCompany", { logins: ["lC"], companies: [COMPANY], moves: "guard",
+        write: [...guardRead(v, COMPANY), s("company read", `SELECT "status", "name", "slug" FROM yosched_dir."companies" WHERE "id" = '${COMPANY}'`),
           s("UPDATE company slug (trigger → company_addresses)", `UPDATE yosched_dir."companies" SET "slug" = CASE WHEN "slug" LIKE '%-x' THEN left("slug", -2) ELSE "slug" || '-x' END, "updatedAt" = now() WHERE "id" = '${COMPANY}'`)] }),
       dirWriter(v, "createCompany", { logins: ["lC"], companies: [],
         write: [s("INSERT company (trigger → company_addresses)", `INSERT INTO yosched_dir."companies" ("id","slug","name","status","updatedAt") VALUES (md5(random()::text), 'c' || md5(random()::text), 'New', 'active', now())`)] }),
@@ -543,6 +601,10 @@ function actors(v: Variant): Actor[] {
       eraseCompanyFinalActor(),
       dirWriteFreshActor(),
       deleteScheduleFreshActor(),
+      // Card #613 3a: freezing a company for its move, and the guarded new-schedule flip.
+      freezeActor(v),
+      unfreezeActor(v),
+      newScheduleFlipActor(),
     ]),
   ];
 }
@@ -650,6 +712,14 @@ beforeAll(async () => {
     exec: async (sql: string) => { recorded.push(s(sql.replace(/^LOCK TABLE /, "").replace(/ MODE$/, ""), sql)); return 0; },
   }, SCHEDULES.map((sc) => ({ id: sc.id, schemaName: sc.schema })));
   realReplaceLocks = recorded;
+  const meta: Step[] = [];
+  const recorder: Db = {
+    query: async <T,>(sql: string, ...p: unknown[]) => (await pg.admin.query(sql, p)).rows as T[],
+    exec: async (sql: string) => { meta.push(s(sql.replace(/^LOCK TABLE /, "").replace(/ MODE$/, ""), sql)); return 0; },
+  };
+  await lockDirectoryMeta(recorder);
+  await lockAddresses(recorder);
+  realFirstRunMetaLocks = meta;
   for (let i = 0; i < 2; i++) {
     const c = new Client({ connectionString: process.env.DATABASE_URL });
     await c.connect();
@@ -737,7 +807,11 @@ describe("card #612 S3a: lock order, every pair at every pause point", () => {
     console.log(`card #719 2b: ${runs} runs in ${Math.round((Date.now() - started) / 1000)} s, ${findings.length} findings (${findings.filter(secondErase).length} the same erase twice)\n${findings.filter((f) => !secondErase(f)).map(describeFinding).join("\n")}`
       + `\nfenced only: ${fencedRuns} runs, ${fencedFindings.length} findings in ${classes.length} pairs\n${classes.join("\n")}`);
     expect(runs).toBeGreaterThan(1000);
-    expect(findings.filter(secondErase).length).toBe(33); // 3 actors × (10 pause points + 1)
+    // Each erase run twice over itself finds nothing left the second time, once per pause point (0 to its last step).
+    // Card #613 3a added the move guard (2 steps) to each, so this is 3 actors × (12 steps + 1) = 39.
+    const eraseActors = actors("r5").filter((x) => x.name.startsWith("erase"));
+    expect(eraseActors.length).toBe(3);
+    expect(findings.filter(secondErase).length).toBe(eraseActors.reduce((n, x) => n + x.steps.length + 1, 0));
     expect(findings.filter((f) => !secondErase(f)).map(describeFinding)).toEqual([]);
   }, 600_000);
 
@@ -850,6 +924,10 @@ const listRestoreSteps = (): Step[] => [
   s("EXCLUSIVE other_servers", OTHER_SERVERS_RESTORE_LOCK_SQL),
   s("replace the list", `CREATE TEMP TABLE os_snap ON COMMIT DROP AS SELECT * FROM yosched_dir."other_servers"; DELETE FROM yosched_dir."other_servers";
     INSERT INTO yosched_dir."other_servers" SELECT * FROM os_snap`),
+  // Card #613 3a: then the companies being moved (format 11), last.
+  s("EXCLUSIVE company_moves", COMPANY_MOVES_RESTORE_LOCK_SQL),
+  s("replace the moves", `CREATE TEMP TABLE cm_snap ON COMMIT DROP AS SELECT * FROM yosched_dir."company_moves"; DELETE FROM yosched_dir."company_moves";
+    INSERT INTO yosched_dir."company_moves" SELECT * FROM cm_snap`),
 ];
 function replaceDirectoryWithList(): Actor {
   const base = replaceDirectory("r5");
@@ -858,6 +936,7 @@ function replaceDirectoryWithList(): Actor {
 }
 function firstRunDirectoryWithList(): Actor {
   return { name: "first-run logins restore (with the other servers)", restore: true, steps: [
+    ...realFirstRunMetaLocks, // card #613 3a: the real restore's first locks (slice 2's model left them out)
     s("ACCESS EXCLUSIVE logins", `LOCK TABLE yosched_dir."logins" IN ACCESS EXCLUSIVE MODE`),
     s("count logins", `SELECT count(*) FROM yosched_dir."logins"`),
     ...listRestoreSteps(),
@@ -878,4 +957,67 @@ describe("card #613 slice 2: the other servers' writes and the logins restores",
     expect(runs).toBeGreaterThan(100);
     expect(findings.map(describeFinding)).toEqual([]);
   }, 600_000);
+});
+
+describe("card #613 slice 3a: freezing a company for its move", () => {
+  it("the real directory restore code takes the moves lock last, after the other servers' list", async () => {
+    const { readFileSync } = await import("node:fs");
+    const path = await import("node:path");
+    for (const f of ["src/lib/backup/directory-restore.ts", "src/lib/backup/directory.ts"]) {
+      const src = readFileSync(path.resolve(__dirname, "../../..", f), "utf8");
+      const os = src.lastIndexOf("restoreOtherServersPart(");
+      const cm = src.lastIndexOf("restoreCompanyMovesPart(");
+      expect(os, f).toBeGreaterThan(0);
+      expect(cm, f).toBeGreaterThan(os);
+    }
+  });
+
+  it("a frozen company's guard read sees the move; the change lock waits for a guarded write in flight, and a guarded write waits for a freeze", async () => {
+    const { COMPANY_MOVES_CHANGE_LOCK_SQL } = await import("@/lib/directory/company-moves");
+    await pg.admin.query(resetSql());
+    const [ca, cb] = conns;
+    try {
+      await ca.query("BEGIN"); await ca.query(COMPANY_MOVES_GUARD_LOCK_SQL);
+      await cb.query("BEGIN"); await cb.query("SET LOCAL lock_timeout = '300ms'");
+      await expect(cb.query(COMPANY_MOVES_CHANGE_LOCK_SQL)).rejects.toMatchObject({ code: "55P03" });
+      await cb.query("ROLLBACK"); await ca.query("ROLLBACK");
+      // Two guarded writes never wait on each other.
+      await ca.query("BEGIN"); await ca.query(COMPANY_MOVES_GUARD_LOCK_SQL);
+      await cb.query("BEGIN"); await cb.query("SET LOCAL lock_timeout = '300ms'");
+      await expect(cb.query(COMPANY_MOVES_GUARD_LOCK_SQL)).resolves.toBeDefined();
+      await cb.query("ROLLBACK"); await ca.query("ROLLBACK");
+      // A freeze in flight holds every guarded write back until it commits; then the write sees the row.
+      await ca.query("BEGIN"); await ca.query(COMPANY_MOVES_CHANGE_LOCK_SQL);
+      await ca.query(`INSERT INTO yosched_dir."company_moves" ("companyId", "toName", "toAddress", "updatedAt") VALUES ('${COMPANY}', 'H', 'https://harness.example.com', now())`);
+      await cb.query("BEGIN");
+      const guarded = cb.query(COMPANY_MOVES_GUARD_LOCK_SQL).then(() => cb.query(fill(MOVE_OF_COMPANY_SQL, COMPANY)));
+      await sleep(50);
+      await ca.query("COMMIT");
+      expect((await guarded).rows).toEqual([{ toName: "H", toAddress: "https://harness.example.com" }]);
+      await cb.query("ROLLBACK");
+    } finally {
+      await cb.query("ROLLBACK").catch(() => {}); await ca.query("ROLLBACK").catch(() => {});
+      await pg.admin.query(`DELETE FROM yosched_dir."company_moves"`);
+    }
+  }, 60_000);
+
+  it("freeze and unfreeze against every writer and both logins restores, both start orders, every pause point: no finding outside the fence", async () => {
+    await pg.admin.query(`INSERT INTO yosched_dir."other_servers" ("id", "name", "address", "updatedAt") VALUES ('os-harness', 'H', 'https://harness.example.com', now()) ON CONFLICT DO NOTHING`);
+    expect(realFirstRunMetaLocks.map((x) => x.label)).toEqual(expect.arrayContaining(['yosched_dir."schedules" IN EXCLUSIVE', 'yosched_dir."companies" IN EXCLUSIVE']));
+    const started = Date.now();
+    const moving = (x: Actor) => x.name === "freezeCompany" || x.name === "unfreezeCompany" || x.name === "new schedule flip";
+    const { runs, findings, fencedRuns, fencedFindings } = await sweep("r5", (a, b) => moving(a) || moving(b));
+    const extra: Finding[] = [];
+    let extraRuns = 0;
+    for (const A of [freezeActor("r5"), unfreezeActor("r5")]) {
+      for (const B of [replaceDirectoryWithList(), firstRunDirectoryWithList()]) {
+        for (const [x, y] of [[A, B], [B, A]]) {
+          for (let k = 0; k <= x.steps.length; k++) { extraRuns++; extra.push(...await runPair(x, y, k)); }
+        }
+      }
+    }
+    console.log(`card #613 3a: ${runs + extraRuns} runs in ${Math.round((Date.now() - started) / 1000)} s; fenced only: ${fencedRuns} runs, ${fencedFindings.length} findings`);
+    expect(runs).toBeGreaterThan(500);
+    expect([...findings.filter((f) => !secondErase(f)), ...extra].map(describeFinding)).toEqual([]);
+  }, 900_000);
 });

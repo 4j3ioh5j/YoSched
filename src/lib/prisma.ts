@@ -2,7 +2,7 @@ import pg from "pg";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../generated/prisma/client";
 import { isWriteOperation } from "./prisma-write-guard";
-import { gateFor } from "./write-gate";
+import { gateFor, assertScheduleWritable } from "./write-gate";
 import { poolConfigFor, assertSchemaName } from "./directory/db-url";
 import { resolveSchedule, ScheduleUnavailableError, type ScheduleRef } from "./schedule-context";
 import { REQUIRED_MIGRATION } from "./schema-version";
@@ -46,7 +46,11 @@ function createEntry(ref: ScheduleRef): Entry {
   const client = base.$extends({
     query: {
       async $allOperations({ model, operation, args, query }) {
-        if (isWriteOperation(operation, args)) gate.requireToken(`${model ?? "raw"}.${operation}`);
+        if (isWriteOperation(operation, args)) {
+          gate.requireToken(`${model ?? "raw"}.${operation}`);
+          // Card #613 3a: refused (423) while the schedule's company is frozen for its move.
+          await assertScheduleWritable(ref.id);
+        }
         return query(args);
       },
     },

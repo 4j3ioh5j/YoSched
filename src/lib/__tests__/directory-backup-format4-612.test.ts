@@ -36,8 +36,8 @@ let mainSlug: string;
 async function file(): Promise<DirectoryPayload> {
   const d = asDb();
   const p = structuredClone(await buildDirectoryPayload(d, await dirMigrations(d), codec, meta));
-  expect(p.format).toBe(10); // card #796 (card #613 slice 2: 10 adds the other servers): 9 adds the company backup part; card #753: 8 adds the server part; card #719 2b: 7 adds the tombstones; card #719: 6 adds the deleted flags
-  p.format = 4; delete p.server; delete p.companyBackup; delete p.otherServers; // card #796
+  expect(p.format).toBe(11); // card #796 (card #613 slice 2: 10 adds the other servers): 9 adds the company backup part; card #753: 8 adds the server part; card #719 2b: 7 adds the tombstones; card #719: 6 adds the deleted flags
+  p.format = 4; delete p.server; delete p.companyBackup; delete p.otherServers; delete p.companyMoves; // card #796
   delete p.directory;
   return p;
 }
@@ -106,7 +106,7 @@ describe("card #612 S4: the logins backup carries the company administrators (fo
     expect(bad((x) => { x.companyAdmins = [{ companyId: B, loginId: "lcb" } as never]; })).toThrow(/damaged/);
     expect(bad((x) => { x.companyAdmins = [{ ...x.companyAdmins![0], extra: 1 } as never]; })).toThrow(/damaged/);
     expect(bad((x) => { x.companyAdmins = [null as never]; })).toThrow(/damaged/);
-    expect(bad((x) => { x.format = 3; delete x.server; delete x.companyBackup; delete x.otherServers; })).toThrow(BackupFileError);
+    expect(bad((x) => { x.format = 3; delete x.server; delete x.companyBackup; delete x.otherServers; delete x.companyMoves; })).toThrow(BackupFileError);
   });
 
   it("a restore makes them exactly the file's; a company this server doesn't have is skipped and counted; the safety copy puts them back", async () => {
@@ -120,7 +120,7 @@ describe("card #612 S4: the logins backup carries the company administrators (fo
     const { r, safety } = await replace(p);
     expect(r.skippedCompanyAdmins).toBe(1);
     expect(await roles()).toEqual([`${B}/lca`, `${MAIN}/lcb`].sort());
-    expect(safety.format).toBe(10); // card #796 (card #613 slice 2: 10 adds the other servers): 9 adds the company backup part; card #753: 8 adds the server part
+    expect(safety.format).toBe(11); // card #796 (card #613 slice 2: 10 adds the other servers): 9 adds the company backup part; card #753: 8 adds the server part
     expect(safety.companyAdmins?.map((a) => `${a.companyId}/${a.loginId}`).sort()).toEqual([`${MAIN}/lca`, `${B}/lcb`].sort());
     const back = await replace(safety);
     expect(back.r.skippedCompanyAdmins).toBe(0);
@@ -139,7 +139,7 @@ describe("card #612 S4: the logins backup carries the company administrators (fo
   it("a format-3 file leaves the roles alone; a role whose login the file doesn't have goes with the login (at commit)", async () => {
     await setRoles([[MAIN, "lca"], [B, "lcb"]]);
     const p = await file();
-    p.format = 3; delete p.server; delete p.companyBackup; delete p.otherServers;
+    p.format = 3; delete p.server; delete p.companyBackup; delete p.otherServers; delete p.companyMoves;
     delete p.companyAdmins;
     await replace(structuredClone(p));
     expect(await roles()).toEqual([`${MAIN}/lca`, `${B}/lcb`].sort());

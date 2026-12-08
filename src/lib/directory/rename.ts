@@ -1,5 +1,6 @@
 import { CAN_MANAGE_COMPANY_SQL, CompanyInputError, CompanySlugTakenError, NotCompanyAdminError, checkCompanyInput } from "./company-admin";
 import { isUniqueViolation } from "./db-errors";
+import { assertCompanyNotMoving, viaClient, viaTx } from "./company-moves";
 import { dirWrite, SessionEndedError, type ActorClaims } from "./dir-write";
 import { provisioningClient, SlugTakenError } from "./provision";
 import { forgetScheduleList } from "./schedules";
@@ -32,6 +33,7 @@ export async function renameSchedule(actor: ActorClaims, input: { scheduleId: st
         `SELECT "companyId", "status", "slug", "name", "deletedAt" FROM yosched_dir."schedules" WHERE "id" = $1 FOR UPDATE`, [input.scheduleId])).rows[0];
       if (!row) throw new CompanyInputError("Choose a schedule.");
       await client.query(`LOCK TABLE yosched_dir."schedule_addresses" IN ROW EXCLUSIVE MODE`);
+      await assertCompanyNotMoving(viaClient(client), row.companyId); // card #613 3a: before the login
       const me = (await client.query<{ sessionVersion: number }>(
         `SELECT "sessionVersion" FROM yosched_dir."logins" WHERE "id" = $1 FOR KEY SHARE`, [actor.loginId])).rows[0];
       const epoch = (await client.query<{ epoch: string }>(`SELECT "epoch" FROM yosched_dir."auth_state" WHERE "id" = 'default'`)).rows[0]?.epoch;
@@ -72,7 +74,8 @@ export async function renameCompany(actor: ActorClaims, input: { companyId: stri
   const checked = checkCompanyInput({ name: input.name, slug: input.slug });
   if ("error" in checked) throw new CompanyInputError(checked.error);
   try {
-    await dirWrite({ actor, requireServerAdmin: true, logins: [], companies: [input.companyId] }, async (tx) => {
+    await dirWrite({ actor, requireServerAdmin: true, logins: [], companies: [input.companyId], moves: "guard" }, async (tx) => {
+      await assertCompanyNotMoving(viaTx(tx), input.companyId); // card #613 3a
       const c = await tx.company.findUnique({ where: { id: input.companyId }, select: { status: true, name: true, slug: true, deletedAt: true } });
       if (!c || c.status !== "active") throw new CompanyInputError("Choose a company.");
       if (c.deletedAt) throw new CompanyDeletedError(); // card #719: restore it first

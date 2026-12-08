@@ -8,6 +8,7 @@ import { CompaniesView } from "./companies-view";
 import { adminHref } from "./admin-path";
 import { companyCounts, otherServerRows, thisServerRow } from "./list-rows";
 import { listOtherServers } from "@/lib/directory/other-servers";
+import { listCompanyMoves } from "@/lib/directory/company-moves";
 import { autoBackupNotices } from "@/lib/backup/auto-notices";
 import { AutoBackupNotices } from "./auto-backup-notices";
 
@@ -33,7 +34,7 @@ export default async function Admin() {
       <NavHeader admin={true} />
       <main className="mx-auto mt-12 mb-20 max-w-3xl px-6" data-manage-page>
         <AutoBackupNotices notices={isServerAdmin ? notices : { ...notices, off: [] }} isServerAdmin={isServerAdmin} />
-        <CompaniesView view="admin" isServerAdmin={isServerAdmin} servers={servers} companies={companyCounts(o)} rebuilding={[]}
+        <CompaniesView view="admin" isServerAdmin={isServerAdmin} servers={servers} companies={companyCounts(o, new Set((await listCompanyMoves()).keys()))} rebuilding={[]}
           deleted={isServerAdmin ? o.deleted : []} />
       </main>
     </>

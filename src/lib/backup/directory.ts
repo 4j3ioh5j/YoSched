@@ -12,6 +12,7 @@ import { SCHEMA_NAME_RE } from "../directory/db-url";
 import { readServerPart, restoreServerPart, validateServerPart, type ServerPart } from "./server-part";
 import { lockCompanyBackupTables, readCompanyBackupPart, restoreCompanyBackupPart, validateCompanyBackupPart, type CompanyBackupPart } from "./company-backup-part";
 import { readOtherServersPart, restoreOtherServersPart, validateOtherServersPart, type OtherServerEntry } from "./other-servers-part";
+import { readCompanyMovesPart, restoreCompanyMovesPart, validateCompanyMovesPart, type CompanyMoveEntry } from "./company-moves-part";
 import { lockAddresses, lockDirectoryMeta, readDirectoryMeta, restoreDirectoryMeta, validateDirectoryMeta, type DirectoryMeta, type MetaRestoreResult } from "./directory-meta";
 export type { DirectoryMeta } from "./directory-meta";
 
@@ -24,7 +25,8 @@ const REQUIRED = ["id", "name", "totpEnabled", "failedAttempts", "mustChangePass
 export type ServerSecurity = { requireTotp: boolean; deviceTrustDays: number };
 
 export type DirectoryPayload = {
-  /** 10 (card #613 slice 2): also carries the list of other servers on the Admin home (otherServers).
+  /** 11 (card #613 slice 3a): also carries the companies frozen for a move (companyMoves).
+   *  10 (card #613 slice 2): also carries the list of other servers on the Admin home (otherServers).
    *  9 (card #796): also carries each company's backup key and automatic backup settings (companyBackup),
    *  and the server part's autoChosenAt.
    *  8 (card #753): also carries the server part (this server's id and name, its backup settings).
@@ -32,7 +34,7 @@ export type DirectoryPayload = {
    *  #719): the directory part also carries the deleted flags. 5 (card #683): carries directory.
    *  4 (S4): also carries companyAdmins. 3 (S3a): carries serverSettings. 2: an older file, without
    *  them (a restore leaves them alone). */
-  format: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
+  format: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
   kind: "directory";
   appVersion: string;
   createdAt: string;
@@ -56,6 +58,8 @@ export type DirectoryPayload = {
   companyBackup?: CompanyBackupPart;
   /** Card #613 slice 2: the other servers (required in format 10, absent before). */
   otherServers?: OtherServerEntry[];
+  /** Card #613 slice 3a: the companies frozen for a move (required in format 11, absent before). */
+  companyMoves?: CompanyMoveEntry[];
 };
 export type CompanyAdminEntry = { companyId: string; companySlug: string; loginId: string };
 const COMPANY_ADMIN_KEYS = ["companyId", "companySlug", "loginId"];
@@ -108,8 +112,9 @@ export async function buildDirectoryPayload(db: Db, migrations: string[], secret
   const companyBackup = directory ? await readCompanyBackupPart(db) : null; // card #796: format 9
   const server = directory ? await readServerPart(db, { withChosen: companyBackup !== null }) : null;
   const otherServers = server && companyBackup ? await readOtherServersPart(db) : null; // card #613 slice 2: format 10
+  const companyMoves = otherServers ? await readCompanyMovesPart(db) : null; // card #613 slice 3a: format 11
   const payload: DirectoryPayload = {
-    format: server && companyBackup && otherServers ? 10 : server && companyBackup ? 9 : server ? 8 : directory ? 7 : companyAdmins ? 4 : serverSettings ? 3 : 2, kind: "directory", ...meta, migrations, counts: { logins: rows.length, links: links.length }, tables: { logins: rows },
+    format: server && companyBackup && otherServers && companyMoves ? 11 : server && companyBackup && otherServers ? 10 : server && companyBackup ? 9 : server ? 8 : directory ? 7 : companyAdmins ? 4 : serverSettings ? 3 : 2, kind: "directory", ...meta, migrations, counts: { logins: rows.length, links: links.length }, tables: { logins: rows },
     schedules: schedules.map((sc) => sc.id), links,
     ...(serverSettings ? { serverSettings } : {}),
     ...(companyAdmins ? { companyAdmins } : {}),
@@ -117,6 +122,7 @@ export async function buildDirectoryPayload(db: Db, migrations: string[], secret
     ...(server ? { server } : {}),
     ...(server && companyBackup ? { companyBackup } : {}),
     ...(server && companyBackup && otherServers ? { otherServers } : {}),
+    ...(server && companyBackup && otherServers && companyMoves ? { companyMoves } : {}),
   };
   try { validateDirectoryPayload(payload, migrations); } catch (e) {
     if (e instanceof BackupFileError) fail(`This logins backup couldn't be restored, so it wasn't made: ${e.message}`);
@@ -136,7 +142,7 @@ export function validateDirectoryPayload(raw: unknown, applied: string[]): Direc
   if ((p as { kind?: unknown }).kind === SERVER_BACKUP_KIND) fail(SERVER_BACKUP_REFUSAL);
   if ((p as { kind?: unknown }).kind === "company-safety") fail("This is a company's safety copy, not a logins backup. Restore it with Restore this company on that company's page.");
   if (p.kind !== "directory") fail("This is a schedule backup, not a logins backup. Restore it as a schedule backup.");
-  if ((p.format !== 2 && p.format !== 3 && p.format !== 4 && p.format !== 5 && p.format !== 6 && p.format !== 7 && p.format !== 8 && p.format !== 9 && p.format !== 10) || !Array.isArray(p.migrations) || !p.tables || !Array.isArray(p.tables.logins) || !p.counts) fail("The backup file's contents are not in the expected shape");
+  if ((p.format !== 2 && p.format !== 3 && p.format !== 4 && p.format !== 5 && p.format !== 6 && p.format !== 7 && p.format !== 8 && p.format !== 9 && p.format !== 10 && p.format !== 11) || !Array.isArray(p.migrations) || !p.tables || !Array.isArray(p.tables.logins) || !p.counts) fail("The backup file's contents are not in the expected shape");
   const known = new Set(applied);
   if (p.migrations.some((m) => !known.has(m))) fail("This backup was made by a newer YoSched. Update YoSched first, then restore it.");
   const logins = p.tables.logins;
@@ -164,6 +170,7 @@ export function validateDirectoryPayload(raw: unknown, applied: string[]): Direc
   validateServerPart(p); // card #753: format 8
   validateCompanyBackupPart(p); // card #796: format 9
   validateOtherServersPart(p); // card #613 slice 2: format 10
+  validateCompanyMovesPart(p); // card #613 slice 3a: format 11
   return p;
 }
 
@@ -299,6 +306,9 @@ export async function restoreDirectoryFirstRun(db: Db, payload: DirectoryPayload
   if (payload.format >= 9) { await lockCompanyBackupTables(db, "EXCLUSIVE"); await restoreCompanyBackupPart(db, payload); }
   // Card #613 slice 2: a format-10 file also brings back the list of other servers (its lock last).
   const { skipped: otherServersSkipped } = await restoreOtherServersPart(db, payload);
+  // Card #613 slice 3a: a format-11 file also brings back the companies frozen for a move, by company id (the rebuild
+  // makes each company again under the same id), its lock after the list's.
+  await restoreCompanyMovesPart(db, payload);
   const rows = payload.tables.logins.map((l) => (typeof l.totpSecret === "string" && l.totpSecret ? { ...l, totpSecret: secrets.protect(l.totpSecret) } : l));
   if (!rows.length) return { logins: 0, ...meta, otherServersSkipped };
   const cols = Object.keys(rows[0]).map((c) => `"${c.replace(/"/g, "")}"`).join(", ");

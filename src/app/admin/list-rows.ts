@@ -20,16 +20,18 @@ export function thisServerRow(s: ThisServer, address: string | null, companies: 
 }
 
 /** A company with its counts, as the companies lists show it. */
-export type CompanyListRow = { id: string; slug: string; name: string; schedules: number; admins: number };
+export type CompanyListRow = { id: string; slug: string; name: string; schedules: number; admins: number; /** Card #613 3a: frozen for a move. */ moving?: boolean };
 
-export function companyCounts(o: { companies: { id: string; slug: string; name: string }[]; schedules: { companyId: string }[]; admins: { companyId: string }[] }): CompanyListRow[] {
+export function companyCounts(o: { companies: { id: string; slug: string; name: string }[]; schedules: { companyId: string }[]; admins: { companyId: string }[] }, moving: ReadonlySet<string> = new Set()): CompanyListRow[] {
   return o.companies.map((c) => ({ id: c.id, slug: c.slug, name: c.name,
-    schedules: o.schedules.filter((s) => s.companyId === c.id).length, admins: o.admins.filter((a) => a.companyId === c.id).length }));
+    schedules: o.schedules.filter((s) => s.companyId === c.id).length, admins: o.admins.filter((a) => a.companyId === c.id).length,
+    ...(moving.has(c.id) ? { moving: true } : {}) }));
 }
 
 export function companyRows(companies: CompanyListRow[]) {
   return companies.map((c) => ({ key: c.id, href: adminHref(c.slug), name: c.name,
-    meta: `${c.slug} · ${count(c.schedules, "schedule", "schedules")} · ${count(c.admins, "administrator", "administrators")}` }));
+    meta: `${c.slug} · ${count(c.schedules, "schedule", "schedules")} · ${count(c.admins, "administrator", "administrators")}`,
+    ...(c.moving ? { tag: "Moving" } : {}) }));
 }
 
 /** Card #613 slice 2: another server: its name and address, opening its own Admin page at its own address. */

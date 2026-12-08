@@ -99,7 +99,7 @@ afterAll(async () => {
 describe("card #719 2b: backups after an erase", () => {
   it("the next logins backup builds, validates, lists the tombstones and no link or administrator of them", async () => {
     const p = await backup();
-    expect(p.format).toBe(10); // card #796 (card #613 slice 2: 10 adds the other servers): 9 adds the company backup part; card #753: 8 adds the server part
+    expect(p.format).toBe(11); // card #796 (card #613 slice 2: 10 adds the other servers): 9 adds the company backup part; card #753: 8 adds the server part
     expect(p.directory!.erased!.schedules.map((s) => s.id).sort()).toEqual([ids.S1, ids.S2].sort());
     expect(p.directory!.erased!.companies.map((c) => c.id)).toEqual([co.K]);
     expect(p.schedules).not.toContain(ids.S2);

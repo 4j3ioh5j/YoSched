@@ -12,6 +12,7 @@ import type { StrandedPerson } from "../deleting";
 import { RestoreCompany } from "./restore-company";
 import { CompanyKeySection } from "./company-key";
 import { CompanyAutoSection } from "./company-auto";
+import { CompanyMoveSection, type CompanyMoveRow, type MoveServer } from "./company-move";
 
 // Card #719: a company's page. Its schedules (each opens its own page), New schedule and Import a
 // schedule, its administrators, and the actions on the company itself (rename, export, restore, delete).
@@ -20,8 +21,10 @@ type Open = "new-schedule" | "import-schedule" | "rename-company" | "export-comp
 export type CompanyScheduleRow = { id: string; slug: string; name: string; people: number };
 export type CompanyAdmin = { loginId: string; email: string | null; name: string };
 
-export function CompanyView({ isServerAdmin, company, admins, schedules, canDelete = false, holdsFirstSchedule = false, stranded = [], initialOpen = null }:
+export function CompanyView({ isServerAdmin, company, admins, schedules, canDelete = false, holdsFirstSchedule = false, stranded = [], initialOpen = null, move = null, servers = [] }:
   { isServerAdmin: boolean; company: { id: string; slug: string; name: string }; admins: CompanyAdmin[]; schedules: CompanyScheduleRow[];
+    /** Card #613 3a: the company's move (frozen, or switched), and the other servers it can move to (server administrators). */
+    move?: CompanyMoveRow | null; servers?: MoveServer[];
     /** Card #719 2a: server administrators only, never the company of the server's first schedule. */
     canDelete?: boolean; holdsFirstSchedule?: boolean; stranded?: StrandedPerson[]; initialOpen?: string | null }) {
   const req = useDirRequest();
@@ -171,6 +174,9 @@ export function CompanyView({ isServerAdmin, company, admins, schedules, canDele
       {/* Card #796 S3: the company's own backup key. */}
       <CompanyKeySection companyId={company.id} onChanged={() => setKeyRev((n) => n + 1)} />
       <CompanyAutoSection companyId={company.id} refresh={keyRev} />
+
+      {/* Card #613 3a: moving the company to another server (server administrators; the routes decide again). */}
+      {isServerAdmin && <CompanyMoveSection company={company} move={move} servers={servers} />}
 
       <Section title="Company" data-company-actions=""
         actions={<>

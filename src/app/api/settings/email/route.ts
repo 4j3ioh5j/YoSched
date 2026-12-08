@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/auth-guard";
 import { NextRequest, NextResponse } from "next/server";
-import { gated } from "@/lib/write-gate";
+import { gated, whileMoving } from "@/lib/write-gate";
 
 // SMTP settings. The password is WRITE-ONLY: GET never returns it (only whether
 // one is set); PUT updates it only when a non-empty value is supplied.
@@ -9,7 +9,8 @@ import { gated } from "@/lib/write-gate";
 async function loadRow() {
   return (
     (await prisma.emailSettings.findUnique({ where: { id: "default" } })) ??
-    (await prisma.emailSettings.create({ data: { id: "default" } }))
+    // Card #613 3a: a row of the schema's defaults only, written while the company is moving too.
+    (await whileMoving("derived default", () => prisma.emailSettings.create({ data: { id: "default" } })))
   );
 }
 
