@@ -813,7 +813,8 @@ default).
 - **A fresh install** — on a YoSched with no accounts at all, the sign-in page offers
   **Restore from a backup file**. It also asks for a one-time setup code, which YoSched writes
   on the server. Whoever does the reinstall gives it to you, so that nobody else who reaches
-  the site first can load their own file.
+  the site first can load their own file. Setting up a new server from scratch is in the
+  install guide, docs/SERVER-INSTALL.md.
 - A backup made by a newer YoSched can't be restored into an older one: update YoSched first.
 - While a backup or restore runs (a few seconds), other saves wait for it. A save that waits
   more than two minutes is refused with "busy — try again in a minute".

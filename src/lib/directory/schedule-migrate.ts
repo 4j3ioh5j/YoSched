@@ -56,6 +56,13 @@ export function loadMigrationsFromDisk(dir: string): ScheduleMigration[] {
  *  is left set (the caller resets it). */
 export async function applyScheduleMigrations(client: Client, schema: string, migrations: readonly ScheduleMigration[]): Promise<void> {
   assertNewScheduleSchema(schema);
+  await applyMigrationsInSchema(client, schema, migrations);
+}
+
+/** The loop itself, for a new schedule's schema or (card #613 slice 4) a new server's empty public
+ *  (src/lib/deploy/first-install.ts, which checks that public is empty first). */
+export async function applyMigrationsInSchema(client: Client, schema: string, migrations: readonly ScheduleMigration[]): Promise<void> {
+  if (schema !== "public") assertNewScheduleSchema(schema);
   await client.query(`SET search_path TO "${schema}"`);
   await client.query(PRISMA_MIGRATIONS_DDL);
   for (const m of migrations) {

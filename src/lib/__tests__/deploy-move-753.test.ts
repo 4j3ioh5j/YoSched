@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -32,6 +32,8 @@ beforeEach(() => {
   mkdirSync(stubs);
   writeFileSync(path.join(home, "YoSched", "scripts", "ensure-service-host.sh"), "exit 0\n");
   writeFileSync(path.join(home, "YoSched", "scripts", "check-company-moves.sh"), "exit 0\n"); // card #613 3a: the rollback guard passes
+  // Card #613 s4: after its pull, the REMOTE block runs the checkout's scripts/server-update.sh (the real one).
+  copyFileSync(path.join(ROOT, "scripts", "server-update.sh"), path.join(home, "YoSched", "scripts", "server-update.sh"));
   const stub = (name: string, body: string) => {
     const f = path.join(stubs, name);
     writeFileSync(f, `#!/bin/bash\nLOG='${log}'\nDIR='${dir}'\n${body}\n`);

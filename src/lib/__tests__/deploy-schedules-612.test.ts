@@ -49,8 +49,8 @@ describe("card #612 S3a: deploy checks the schedules", () => {
   });
 });
 
-describe("card #612 S3a: deploy.sh order", () => {
-  const sh = readFileSync(path.join(ROOT, "deploy.sh"), "utf8");
+describe("card #612 S3a: deploy.sh order (card #613 s4: in scripts/server-update.sh, which deploy.sh runs)", () => {
+  const sh = readFileSync(path.join(ROOT, "scripts/server-update.sh"), "utf8");
   const at = (s: string) => { const i = sh.indexOf(s); expect(i, s).toBeGreaterThan(-1); return i; };
   it("check after the directory migration and before the build; the rest after the schedule migration and before the restart", () => {
     const dirMigrate = at("npx prisma migrate deploy --config prisma.dir.config.ts");
@@ -106,7 +106,7 @@ describe("card #612 S3b: the deploy's pass over the other schedules", () => {
 
 describe("card #612 S3b: deploy.sh runs the pass again after the restart, and fails without it", () => {
   it("has a second migrate-others after the restart that aborts the deploy when it fails", () => {
-    const sh = readFileSync(path.join(ROOT, "deploy.sh"), "utf8");
+    const sh = readFileSync(path.join(ROOT, "scripts/server-update.sh"), "utf8"); // card #613 s4
     const restart = sh.search(/systemd-run --unit=yosched-move-first/); // card #753 C2: the restart is the move job
     expect(restart).toBeGreaterThan(0);
     const after = sh.slice(restart);

@@ -55,9 +55,9 @@ describe("the deploy's public-address check, slice G", () => {
     expect(single.out).toContain("https://sched.example/yosched");
   }, 120_000);
 
-  it("deploy.sh runs it on the server before the build", () => {
-    const deploy = readFileSync(path.join(ROOT, "deploy.sh"), "utf8");
-    const check = deploy.indexOf('pnpm exec tsx scripts/check-public-address.ts "$HOME/YoSched/.env"');
+  it("the update script (card #613 s4; deploy.sh runs it on the server) runs it before the build", () => {
+    const deploy = readFileSync(path.join(ROOT, "scripts/server-update.sh"), "utf8");
+    const check = deploy.indexOf('pnpm exec tsx scripts/check-public-address.ts "$REPO/.env"');
     expect(check).toBeGreaterThan(-1);
     expect(check).toBeLessThan(deploy.indexOf("\npnpm build"));
     expect(deploy.slice(check, check + 200)).toMatch(/\|\| \{ echo "==> ABORT/);

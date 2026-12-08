@@ -1,11 +1,14 @@
 {
   "name": "yosched",
-  "version": "0.713.0",
+  "version": "0.714.0",
   "private": true,
   "author": {
     "name": "YoLogiq.com",
     "email": "hello@yologiq.com",
     "url": "https://yologiq.com"
+  },
+  "engines": {
+    "node": "^20.19 || ^22.12 || >=24.0"
   },
   "scripts": {
     "dev": "next dev",
@@ -18,7 +21,8 @@
     "backfill:staff-logins": "tsx prisma/backfill-staff-logins.ts",
     "backfill:manual-permission": "tsx prisma/backfill-manual-permission.ts",
     "deploy:schedules": "tsx prisma/deploy-schedules.ts",
-    "gen:migrations": "node scripts/gen-schedule-migrations.mjs"
+    "gen:migrations": "node scripts/gen-schedule-migrations.mjs",
+    "server:first-admin": "tsx scripts/first-admin.ts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

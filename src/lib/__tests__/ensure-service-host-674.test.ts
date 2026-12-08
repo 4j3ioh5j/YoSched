@@ -100,8 +100,8 @@ describe("card #674: ensure-service-host.sh", () => {
   });
 
   it("deploy.sh runs it on the service env file before the restart, and checks the IPv4 listener", () => {
-    const deploy = readFileSync(resolve(__dirname, "../../../deploy.sh"), "utf8");
-    const step = deploy.indexOf("bash scripts/ensure-service-host.sh \"$HOME/YoSched/.env\"");
+    const deploy = readFileSync(resolve(__dirname, "../../../scripts/server-update.sh"), "utf8"); // card #613 s4
+    const step = deploy.indexOf("bash scripts/ensure-service-host.sh \"$REPO/.env\"");
     const restart = deploy.indexOf("sudo -n systemd-run --unit=yosched-move-first"); // card #753 C2: the restart is the move job
     expect(step).toBeGreaterThan(0);
     expect(step).toBeLessThan(restart);

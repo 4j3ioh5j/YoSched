@@ -26,6 +26,9 @@ describe("card #612 source rules", () => {
       // Card #612 S3b: the provisioning lock is server-wide too (one schedule made at a time, and the
       // deploy's pass waits for it); its lock and unlock live only in this file.
       .filter((f) => !f.endsWith(path.join("lib", "directory", "provision-lock.ts")))
+      // Card #613 slice 4: a new server's first install builds public before any schedule exists, once per
+      // database; its lock and unlock live only in this file.
+      .filter((f) => !f.endsWith(path.join("lib", "deploy", "first-install.ts")))
       .filter((f) => /pg_(try_)?advisory/.test(readFileSync(f, "utf8")))
       .map((f) => path.relative(SRC, f));
     expect(offenders).toEqual([]);

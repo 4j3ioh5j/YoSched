@@ -9,6 +9,9 @@
 //   tsx prisma/deploy-schedules.ts first-storage      card #753 slice C2: where the first schedule's data is, as
 //                                                     one line first-storage=public|moved|other (deploy.sh
 //                                                     reads it after a move that ended with another code)
+//   tsx prisma/deploy-schedules.ts first-install      card #613 slice 4: on a new server's empty database, build the
+//                                                     first schedule (public) from this checkout's migrations, as a
+//                                                     new schedule is built; anywhere else, nothing
 // The database address comes from .env and is never printed.
 import "dotenv/config";
 import { execFileSync } from "node:child_process";
@@ -17,6 +20,7 @@ import { readySchemasForDeploy, migrateOthersForDeploy, refuseReservedCompanyAdd
 import { firstStorageWord, moveExitCode, moveFirstSchedule, MOVE_EXIT, rereadFirstStorage } from "../src/lib/deploy/move-first-schedule";
 import { backupRoot } from "../src/lib/backup/root";
 import { loadMigrationsFromDisk } from "../src/lib/directory/schedule-migrate";
+import { firstInstall } from "../src/lib/deploy/first-install";
 import path from "node:path";
 import type { Db } from "../src/lib/backup/engine";
 
@@ -43,6 +47,12 @@ async function main() {
       console.log(`    other ready schedules migrated: ${done.length}`);
     } else if (cmd === "move-first") {
       process.exitCode = await moveFirst(client, url);
+    } else if (cmd === "first-install") {
+      // Before the build (it bundles the migrations): read from disk, as the move does.
+      const migrations = loadMigrationsFromDisk(path.join(__dirname, "migrations"));
+      const r = await firstInstall(client, migrations);
+      if (r === "not-new") console.log("    not a new database: nothing to do");
+      else console.log(`    ${r === "rebuilt" ? "an earlier first install stopped midway, so it started over: " : ""}the first schedule's tables were made from ${migrations.length} migrations`);
     } else if (cmd === "first-storage") {
       // On its own connection, after any transaction that holds the row (rereadFirstStorage).
       const s = await rereadFirstStorage(() => freshClient(url));

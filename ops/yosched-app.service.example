@@ -1,0 +1,24 @@
+# System unit for YoSched on a new server (card #613 slice 4; docs/SERVER-INSTALL.md is the whole guide).
+# Replace <service-user> with the account the app runs as (it owns the checkout) and <checkout> with the checkout's
+# full path, then:
+#   sudo install -m 0644 yosched-app.service /etc/systemd/system/yosched-app.service
+#   sudo systemctl daemon-reload && sudo systemctl enable yosched-app
+# Keep the name yosched-app: scripts/server-update.sh restarts it by that name.
+# <checkout>/.env holds the settings and the secrets: keep it 0600, owned by <service-user>.
+[Unit]
+Description=YoSched (Next.js standalone)
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=simple
+User=<service-user>
+Group=<service-user>
+WorkingDirectory=<checkout>/.next/standalone
+EnvironmentFile=<checkout>/.env
+ExecStart=/usr/bin/node server.js
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

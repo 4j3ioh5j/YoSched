@@ -110,11 +110,10 @@ describe("card #613 3a: the deploy's company-moves check", () => {
     expect(r.out + r.err).not.toContain("wrong@");
   });
 
-  it("deploy.sh runs it on the server right after git pull, before install, generate and the migrations", () => {
-    const src = readFileSync(path.join(ROOT, "deploy.sh"), "utf8");
-    const remote = src.slice(src.indexOf("<< 'REMOTE'"));
-    const call = remote.indexOf(`bash scripts/check-company-moves.sh "$HOME/YoSched" "$HOME/YoSched/.env"`);
-    expect(call).toBeGreaterThan(remote.indexOf("git pull --ff-only"));
+  it("the update script (card #613 s4; deploy.sh pulls, then runs it) runs it first, before install, generate and the migrations", () => {
+    const remote = readFileSync(path.join(ROOT, "scripts/server-update.sh"), "utf8");
+    const call = remote.indexOf(`bash scripts/check-company-moves.sh "$REPO" "$REPO/.env"`);
+    expect(call).toBeGreaterThan(remote.indexOf(`cd "$REPO"`));
     expect(call).toBeLessThan(remote.indexOf("pnpm install --frozen-lockfile"));
     expect(call).toBeLessThan(remote.indexOf("prisma migrate deploy"));
   });
