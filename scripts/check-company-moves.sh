@@ -33,7 +33,13 @@ fi
 
 # The connection string comes from the settings file only (never this shell's environment), and is handed to node
 # in its environment, never on a command line. Nothing of it is printed.
-DB_URL="$(sed -n 's/^DATABASE_URL=//p' "$ENV_FILE" | tail -n 1 | sed -e 's/^"//' -e 's/"$//')"
+DB_URL="$(sed -n 's/^DATABASE_URL=//p' "$ENV_FILE" | tail -n 1)"
+# A value in matching double or single quotes (both are valid in a .env file) loses them; anything else is kept
+# as it is, and an address node can't use fails closed below (review #5415).
+case "$DB_URL" in
+  \"*\") DB_URL="${DB_URL#\"}"; DB_URL="${DB_URL%\"}" ;;
+  \'*\') DB_URL="${DB_URL#\'}"; DB_URL="${DB_URL%\'}" ;;
+esac
 if [ -z "$DB_URL" ]; then
   echo "company moves: the service settings file has no DATABASE_URL, so the check can't run" >&2
   exit 1
@@ -42,11 +48,12 @@ fi
 cd "$CHECKOUT"
 CHECK_DB_URL="$DB_URL" node --input-type=module -e '
 import pg from "pg";
-const raw = process.env.CHECK_DB_URL;
-const u = new URL(raw);
-u.searchParams.delete("schema");
-const c = new pg.Client({ connectionString: u.toString() });
+let c = null;
 try {
+  // Parsed inside the try: a bad address fails closed with only its error code, never its text (review #5415).
+  const u = new URL(process.env.CHECK_DB_URL);
+  u.searchParams.delete("schema");
+  c = new pg.Client({ connectionString: u.toString() });
   await c.connect();
   const t = (await c.query(`SELECT to_regclass($1)::text AS t`, [`yosched_dir."company_moves"`])).rows[0].t;
   if (!t) { console.log("company moves: none recorded"); process.exit(0); }
@@ -60,6 +67,6 @@ try {
   console.error(`company moves: the database could not be asked (${e?.code ?? "error"}), so the deploy stops`);
   process.exit(1);
 } finally {
-  await c.end().catch(() => {});
+  await c?.end().catch(() => {});
 }
 '

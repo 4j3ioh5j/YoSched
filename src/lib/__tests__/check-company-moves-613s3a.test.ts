@@ -24,9 +24,9 @@ function oldCheckout(): string {
   symlinkSync(path.join(ROOT, "node_modules"), path.join(dir, "node_modules"));
   return dir;
 }
-function envFile(url: string, quoted = false): string {
+function envFile(url: string, quote: "" | '"' | "'" = ""): string {
   const f = path.join(mkdtempSync(path.join(work, "env-")), ".env");
-  writeFileSync(f, `AUTH_URL=x\nDATABASE_URL=${quoted ? `"${url}"` : url}\nOTHER=1\n`);
+  writeFileSync(f, `AUTH_URL=x\nDATABASE_URL=${quote}${url}${quote}\nOTHER=1\n`);
   return f;
 }
 function run(checkout: string, env: string) {
@@ -71,7 +71,7 @@ describe("card #613 3a: the deploy's company-moves check", () => {
     } finally { await q(`DELETE FROM yosched_dir.company_moves`); }
   });
 
-  it.each([false, true])("with a frozen company: refuses an older tree, naming the company (quoted URL: %s)", async (quoted) => {
+  it.each(["", '"', "'"] as const)("with a frozen company: refuses an older tree, naming the company (URL quoted with [%s])", async (quoted) => {
     await q(`INSERT INTO yosched_dir.company_moves ("companyId", "toName", "toAddress", "updatedAt") VALUES ($1, 'Example South', 'https://south.example.com', now())`, [CX]);
     try {
       const r = run(oldCheckout(), envFile(pg.url, quoted));
@@ -93,6 +93,15 @@ describe("card #613 3a: the deploy's company-moves check", () => {
     expect(empty.code).toBe(1);
     expect(empty.err).toMatch(/no DATABASE_URL/);
   });
+
+  // Review #5415: an address node can't parse fails closed like any other, and nothing of it is printed.
+  it.each(["postgresql://user-1:t612secret@[bad/ys", "not a url t612secret", "'postgresql://user-1:t612secret@127.0.0.1:1/ys\""])(
+    "fails closed on an address it can't use, printing none of it (%s)", (url) => {
+      const r = run(oldCheckout(), envFile(url));
+      expect(r.code).toBe(1);
+      expect(r.err).toMatch(/could not be asked/);
+      expect(r.out + r.err).not.toContain("t612secret");
+    });
 
   it("fails closed when the database can't be asked", () => {
     const r = run(oldCheckout(), envFile("postgresql://nobody:wrong@127.0.0.1:1/ys"));
