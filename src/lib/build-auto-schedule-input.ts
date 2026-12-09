@@ -6,6 +6,7 @@
 // returned value is plain JSON-serializable data (dates are "YYYY-MM-DD").
 
 import { readTuning } from "./scheduler-tuning";
+import { spreadGroupKey } from "./spread-groups";
 import { prisma } from "@/lib/prisma";
 import { ruleReach, ruleSpan } from "./holiday-rules";
 import { loadHolidayRules } from "./holiday-rules-db";
@@ -183,7 +184,11 @@ export async function buildAutoScheduleInput(
   // Card #215: the forward context reaches as far as the spacing reach in Settings.
   const tuning = readTuning(schedulingPrefsRow);
   const contextEnd = new Date(effectiveEnd + "T00:00:00Z");
-  contextEnd.setUTCDate(contextEnd.getUTCDate() + Math.max(spreadAny ? tuning.spreadRadiusDays : 0, maxMinGap));
+  // Card #854: marked shifts in two or more spacing groups also keep the gap between groups, so
+  // the context reaches that far too (one group: the gap never acts, as in the engine).
+  const spreadGroups = new Set(shiftTypes.filter((st) => st.spreadOverMonth).map((st) => spreadGroupKey(st.spreadGroup)));
+  const mixReach = spreadGroups.size > 1 ? tuning.spreadMixGapDays : 0;
+  contextEnd.setUTCDate(contextEnd.getUTCDate() + Math.max(spreadAny ? tuning.spreadRadiusDays : 0, mixReach, maxMinGap));
   const [balanceRequestRows, spreadContextRows] = await Promise.all([
     evenOn
       ? db.scheduleRequest.findMany({
@@ -407,6 +412,7 @@ export async function buildAutoScheduleInput(
       weekendPaired: st.weekendPaired,
       holidayWeekendPaired: st.holidayWeekendPaired,
       spreadOverMonth: st.spreadOverMonth,
+      spreadGroup: st.spreadGroup ?? "", // card #854
       evenAcrossMonths: st.evenAcrossMonths,
       minGapDays: st.minGapDays ?? null,
       minGapStrength: st.minGapStrength,

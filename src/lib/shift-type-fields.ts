@@ -1,3 +1,4 @@
+import { normalizeSpreadGroup, spreadGroupError } from "./spread-groups";
 // Shared by the shift-type PUT and the activation POST (card #75).
 // Editable columns. PUT is a partial update — only keys actually present in the
 // request body are written, so omitting a field leaves it untouched (rather than
@@ -7,7 +8,7 @@ export const SHIFT_TYPE_EDITABLE_FIELDS = [
   "name", "code", "defaultHours", "defaultHoursWeekend", "defaultHoursHoliday",
   "countsTowardFte", "countsAsHolidayWork",
   "isLeave", "isPaid", "category", "color", "printBackgroundColor", "sortOrder",
-  "schedulePriority", "isOffShift", "isFillShift", "weekendPaired", "holidayWeekendPaired", "spreadOverMonth", "evenAcrossMonths", "minGapDays", "minGapStrength",
+  "schedulePriority", "isOffShift", "isFillShift", "weekendPaired", "holidayWeekendPaired", "spreadOverMonth", "spreadGroup", "evenAcrossMonths", "minGapDays", "minGapStrength",
   "ignoresWorkingDays", "autoSchedulable", "hotkey", "dedicatedColumn",
   "boldOnSchedule",
 ] as const;
@@ -35,4 +36,16 @@ export function minGapError(data: Record<string, unknown>): string | null {
     return "Minimum days between two must be Hard or Prefer";
   }
   return null;
+}
+
+// Card #854: one check for every shift write (PUT, create, the activation save), and the stored
+// form of the fields that are normalized on the way in.
+export function shiftFieldsError(data: Record<string, unknown>): string | null {
+  return minGapError(data) ?? spreadGroupError(data);
+}
+
+/** Normalizes, in place, the fields of an (already checked) update that have a stored form. */
+export function normalizeShiftFields(update: Record<string, unknown>, data: Record<string, unknown>): void {
+  if ("printBackgroundColor" in update) update.printBackgroundColor = sanitizePrintBg(data.printBackgroundColor);
+  if ("spreadGroup" in update) update.spreadGroup = normalizeSpreadGroup(String(data.spreadGroup));
 }

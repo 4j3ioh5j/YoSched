@@ -6,7 +6,8 @@ import { coerceConditions } from "@/lib/print-column-visibility";
 import { coerceCriteria } from "@/lib/print-criteria";
 import { conditionsReference } from "@/lib/print-conditions";
 import { lockEligibility } from "@/lib/eligibility-write";
-import { SHIFT_TYPE_EDITABLE_FIELDS as EDITABLE_FIELDS, sanitizePrintBg, minGapError } from "@/lib/shift-type-fields";
+import { SHIFT_TYPE_EDITABLE_FIELDS as EDITABLE_FIELDS, sanitizePrintBg, shiftFieldsError, normalizeShiftFields } from "@/lib/shift-type-fields";
+import { normalizeSpreadGroup } from "@/lib/spread-groups";
 import { gated } from "@/lib/write-gate";
 
 async function handlePUT(req: NextRequest) {
@@ -14,16 +15,14 @@ async function handlePUT(req: NextRequest) {
   if (error) return error;
   const { id, ...data } = await req.json();
   if (!id) return NextResponse.json({ error: "Missing id" }, { status: 400 });
-  const gapErr = minGapError(data);
+  const gapErr = shiftFieldsError(data);
   if (gapErr) return NextResponse.json({ error: gapErr }, { status: 400 });
 
   const updateData: Prisma.ShiftTypeUpdateInput = {};
   for (const key of EDITABLE_FIELDS) {
     if (key in data) (updateData as Record<string, unknown>)[key] = data[key];
   }
-  if ("printBackgroundColor" in updateData) {
-    (updateData as Record<string, unknown>).printBackgroundColor = sanitizePrintBg(data.printBackgroundColor);
-  }
+  normalizeShiftFields(updateData as Record<string, unknown>, data); // print tint, spacing group (card #854)
   if (Object.keys(updateData).length === 0) {
     return NextResponse.json({ error: "No editable fields provided" }, { status: 400 });
   }
@@ -52,7 +51,7 @@ async function handlePOST(req: NextRequest) {
   if (!data.code || !data.name) {
     return NextResponse.json({ error: "Missing code or name" }, { status: 400 });
   }
-  const gapErr = minGapError(data);
+  const gapErr = shiftFieldsError(data);
   if (gapErr) return NextResponse.json({ error: gapErr }, { status: 400 });
 
   const maxSort = await prisma.shiftType.aggregate({ _max: { sortOrder: true } });
@@ -78,6 +77,7 @@ async function handlePOST(req: NextRequest) {
       weekendPaired: data.weekendPaired ?? false,
       holidayWeekendPaired: data.holidayWeekendPaired ?? false,
       spreadOverMonth: data.spreadOverMonth ?? false,
+      spreadGroup: typeof data.spreadGroup === "string" ? normalizeSpreadGroup(data.spreadGroup) : "", // card #854: Main
       evenAcrossMonths: data.evenAcrossMonths ?? false,
       minGapDays: data.minGapDays ?? null,
       minGapStrength: data.minGapStrength ?? "preference",

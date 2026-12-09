@@ -17,6 +17,8 @@ export type SchedulerTuning = {
   scarcePoolSize: number;
   /** The weekend's first day (0 = Sunday … 6 = Saturday); the weekend is it and the next day. */
   weekendStartDow: number;
+  /** Card #854: a person's marked shifts of DIFFERENT spacing groups are kept at least this many days apart (a preference; 0 = off). */
+  spreadMixGapDays: number;
 };
 
 export type TuningKey = keyof SchedulerTuning;
@@ -31,6 +33,7 @@ export const TUNING_DEFAULTS: Readonly<SchedulerTuning> = Object.freeze({
   softAvoidFollowWeight: 5,
   scarcePoolSize: 3,
   weekendStartDow: 6,
+  spreadMixGapDays: 3,
 });
 
 export const TUNING_LIMITS: Readonly<Record<TuningKey, Limit>> = Object.freeze({
@@ -40,6 +43,7 @@ export const TUNING_LIMITS: Readonly<Record<TuningKey, Limit>> = Object.freeze({
   softAvoidFollowWeight: { min: 0, max: 100, integer: false },
   scarcePoolSize: { min: 0, max: 50, integer: true },
   weekendStartDow: { min: 0, max: 6, integer: true },
+  spreadMixGapDays: { min: 0, max: 14, integer: true },
 });
 
 export const TUNING_KEYS = Object.keys(TUNING_DEFAULTS) as TuningKey[];

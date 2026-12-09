@@ -10,7 +10,8 @@ import { type HolidayPolicy, resolveHolidayShift, DEFAULT_HOLIDAY_USUAL_WEEKDAY_
 import { buildHolidayGroups, type HolidayRuleSpec, type HolidayGroup, type HolidayGroupSlot } from "./holiday-rules";
 import { couldWorkOn, excessLeaveDays, type LeavePolicy } from "./leave-policy";
 import { parseHoursPolicy, type HoursPolicy } from "./autogen-hours-policy";
-import { tallyBalances, sharesOf, spreadPenalty, spreadChange, addDays, targetPayPeriods, type BalanceTally } from "./shift-balance";
+import { tallyBalances, sharesOf, spacingLoad, spacingChange, addDays, targetPayPeriods, type BalanceTally } from "./shift-balance";
+import { spreadGroupKey } from "./spread-groups";
 import { gapBreaks, gapList, gapListShrank, gapTrialBeats, type GapTrialOutcome } from "./shift-gap";
 import { readTuning, isWeekendDate, weekendSecondDow, type SchedulerTuning } from "./scheduler-tuning";
 import { LATER_FACTOR_KEYS, RETIRED_SPACING_KEY } from "./autogen-factor-order";
@@ -62,6 +63,7 @@ export type ScheduleShiftType = {
   holidayWeekendPaired: boolean;
   // Card #178: for each person, the marked shifts (together) are spread across the weeks.
   spreadOverMonth?: boolean;
+  spreadGroup?: string; // card #854: the spacing group ('' = Main); see spread-groups.ts
   // Card #203: "Keep counts even across months" — the running balance (cells since the
   // department's shiftBalanceFrom) shares this shift out; earlier months only break ties.
   evenAcrossMonths?: boolean;
@@ -202,6 +204,7 @@ type SchedulingPreferences = {
   softAvoidFollowWeight?: SchedulerTuning["softAvoidFollowWeight"];
   scarcePoolSize?: SchedulerTuning["scarcePoolSize"];
   weekendStartDow?: SchedulerTuning["weekendStartDow"];
+  spreadMixGapDays?: SchedulerTuning["spreadMixGapDays"]; // card #854
   pendingRequestMode?: PendingRequestMode; // how to treat PENDING requests; default "off"
   maxLeavePerDay?: number; // soft cap on staff away per day; 0/undefined = no cap (warn-only)
   requestConflictPolicy?: RequestConflictPolicy; // forced-request contention resolution; default "reconcile"
@@ -1189,6 +1192,12 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
   // the person's other marked shifts (spreadPenalty, two weeks either side). A preference only:
   // it never blocks and ranks below share fairness.
   const spreadIds = new Set(shiftTypes.filter((s) => s.spreadOverMonth).map((s) => s.id));
+  // Card #854: each marked shift's spacing group (key: spread-groups.ts; '' = Main). Spacing is
+  // counted within a group; marked shifts of different groups only keep the short preferred gap
+  // (spreadMixGapDays), ranked BEFORE the same-group spacing on every path (review #5782). With
+  // one group the gap never acts, so every run is exactly the old one pot.
+  const groupKeyOf = new Map(shiftTypes.filter((s) => s.spreadOverMonth).map((s) => [s.id, spreadGroupKey(s.spreadGroup)] as const));
+  const mixGap = new Set(groupKeyOf.values()).size > 1 ? tuning.spreadMixGapDays : 0;
   // Cells outside the grid, read-only: history (before the covering pay periods) and the two
   // weeks after them (spreadContext). Never written; the grid always wins for its own dates.
   // Keyed person → date → shift (card #266, speed: no key string per lookup).
@@ -1247,10 +1256,17 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     if (g) return g.shiftTypeId;
     return outsideCells.get(staffId)?.get(date);
   }
-  /** How bunched a marked shift on `date` would be for the person (0 = nothing within two weeks). */
-  function spreadLoad(staffId: string, date: string): number {
-    if (spreadIds.size === 0) return 0;
-    return spreadPenalty((d) => spreadIds.has(cellShiftAt(staffId, d) ?? ""), date, spreadRadius);
+  /** The person's marked-shift group on a date (card #854), or undefined. */
+  const groupAtFor = (staffId: string, cellAt: (id: string, d: string) => string | undefined = cellShiftAt) =>
+    (d: string): string | undefined => groupKeyOf.get(cellAt(staffId, d) ?? "");
+  /**
+   * [mixed, same group]: how bunched a marked shift of `stId` on `date` would be for the person
+   * ([0, 0] = nothing near). Compared as a tuple (cmpTuple), never summed (card #854).
+   */
+  function spreadLoad(staffId: string, date: string, stId: string): [number, number] {
+    const g = groupKeyOf.get(stId);
+    if (g === undefined) return [0, 0];
+    return spacingLoad(groupAtFor(staffId), g, date, spreadRadius, mixGap);
   }
 
   // ── Card #260: minimum days between two of the same shift, for one person ──
@@ -2298,18 +2314,23 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     }
     return [dRun, dTot];
   }
-  /** Repairs: Δ spread penalty for the people whose cells change (marked shifts only). */
-  /** Repairs: Δ spacing penalty of the whole proposed state, per person (marked shifts only). */
-  function spreadDelta(changes: readonly (readonly [string, string, string | null])[]): number {
-    if (spreadIds.size === 0) return 0;
-    const byPerson = new Map<string, Map<string, boolean>>();
+  /**
+   * Repairs: [Δ mixed, Δ same group] spacing of the whole proposed state, per person (marked
+   * shifts only), compared as a tuple like placement's spreadLoad (card #854, review #5782).
+   */
+  function spacingDelta(changes: readonly (readonly [string, string, string | null])[]): [number, number] {
+    if (spreadIds.size === 0) return [0, 0];
+    const byPerson = new Map<string, Map<string, string | undefined>>();
     for (const [id, d, to] of changes) {
       if (!byPerson.has(id)) byPerson.set(id, new Map());
-      byPerson.get(id)!.set(d, spreadIds.has(to ?? ""));
+      byPerson.get(id)!.set(d, groupKeyOf.get(to ?? ""));
     }
-    let delta = 0;
-    for (const [id, after] of byPerson) delta += spreadChange((d) => spreadIds.has(cellShiftAt(id, d) ?? ""), after, spreadRadius);
-    return delta;
+    let mix = 0, same = 0;
+    for (const [id, after] of byPerson) {
+      const [m, sm] = spacingChange(groupAtFor(id), after, spreadRadius, mixGap);
+      mix += m; same += sm;
+    }
+    return [mix, same];
   }
   const EPS = 1e-9;
   const cmpTuple = (a: readonly number[], b: readonly number[]): number => {
@@ -2438,7 +2459,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       return n / shareWeight(p);
     };
     const keyOf = (p: ScheduleStaff): number[] => {
-      let hard = 0, soft = 0, over = 0, av = 0, bias = 0, pref = 0, share = 0, spread = 0, carried = 0, hist = 0;
+      let hard = 0, soft = 0, over = 0, av = 0, bias = 0, pref = 0, share = 0, mix = 0, spread = 0, carried = 0, hist = 0;
       for (const s of open) {
         const st = stById.get(s.shiftTypeId)!;
         hard += getMinimumDeficit(p, st, s.date, "rule");
@@ -2447,7 +2468,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
         av += avoidedPairs(p.id, s.date, st.id);
         bias += requestBias(p.id, s.date, st);
         pref += eligPreference(p, st.id, s.date);
-        if (st.spreadOverMonth) spread += spreadLoad(p.id, s.date);
+        if (st.spreadOverMonth) { const [m, sm] = spreadLoad(p.id, s.date, st.id); mix += m; spread += sm; } // card #854: mixed first
         if (st.evenAcrossMonths) {
           if (!bal.has(st.id)) bal.set(st.id, evenBalance(st));
           const b = bal.get(st.id)!;
@@ -2458,7 +2479,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
           hist += historicalCount(p.id, st.code);
         }
       }
-      return [-hard, -soft, over, av, -bias, -pref, share, spread, carried, hist, seedTie(p.id)];
+      return [-hard, -soft, over, av, -bias, -pref, share, mix, spread, carried, hist, seedTie(p.id)];
     };
     const keys = new Map(pool.map((p) => [p.id, keyOf(p)] as const));
     return [...pool].sort((a, b) => cmpTuple(keys.get(a.id)!, keys.get(b.id)!));
@@ -2590,7 +2611,12 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       const runBal = (p: ScheduleStaff): number => bal!.run.get(p.id) ?? 0;
       const minRun = evenOn ? Math.min(...pool.map(runBal)) : 0;
       const inBand = (p: ScheduleStaff): boolean => runBal(p) < minRun + tuning.evenBandCalls - EPS;
-      const spreadOf = (p: ScheduleStaff): number => { const ds = datesFor(p); return ds ? ds.reduce((n, d) => n + spreadLoad(p.id, d), 0) : Infinity; };
+      // Card #854: [mixed, same group], summed over the person's dates, compared with cmpTuple.
+      const spreadOf = (p: ScheduleStaff): [number, number] => {
+        const ds = datesFor(p);
+        if (!ds) return [Infinity, Infinity];
+        return ds.reduce<[number, number]>((n, d) => { const [m, sm] = spreadLoad(p.id, d, st.id); return [n[0] + m, n[1] + sm]; }, [0, 0]);
+      };
       // Card #260: with a minimum gap set, among people LEVEL on share (the even-across-months
       // band for an even shift), those whose days keep the gap go first, then the most room
       // (the widest smallest gap their days could have). Someone with fewer of the shift is
@@ -2664,8 +2690,8 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
             const rc = roomCmp(a, b);
             if (rc !== 0) return rc;
             if (st.spreadOverMonth && (date || datesOf)) {
-              const la = spreadOf(a), lb = spreadOf(b);
-              if (la !== lb) return la - lb;
+              const sc = cmpTuple(spreadOf(a), spreadOf(b));
+              if (sc !== 0) return sc;
             }
             const carriedDiff = (bal!.carried.get(a.id) ?? 0) - (bal!.carried.get(b.id) ?? 0);
             if (Math.abs(carriedDiff) > EPS) return carriedDiff;
@@ -2681,8 +2707,8 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
           if (rc !== 0) return rc;
           // Card #178: among equally-shared candidates, the one with marked shifts furthest away.
           if (st.spreadOverMonth && (date || datesOf)) {
-            const la = spreadOf(a), lb = spreadOf(b);
-            if (la !== lb) return la - lb;
+            const sc = cmpTuple(spreadOf(a), spreadOf(b));
+            if (sc !== 0) return sc;
           }
         }
         // Option B long-shift fit (see fitMap above): among equally-shared
@@ -2903,7 +2929,9 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
               // Card #203: two weeks either side, history and next month's cells included.
               const stop = addDays(pp.endDate, spreadRadius);
               for (let d = addDays(pp.startDate, -spreadRadius); d <= stop; d = nextDate(d)) {
-                if (spreadIds.has(cellShiftAt(chosen.id, d) ?? "")) anchorDates.push(d);
+                // Card #854: only its own spacing group (other groups count through the mixed gap).
+                const g = groupKeyOf.get(cellShiftAt(chosen.id, d) ?? "");
+                if (g !== undefined && g === groupKeyOf.get(st.id)) anchorDates.push(d);
               }
             } else {
               for (const date of dates) {
@@ -2940,15 +2968,16 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
               let best: { combo: string[]; key: number[] } | null = null;
               const walk = (from: number, combo: string[]): void => {
                 if (combo.length === size) {
-                  let pen = 0;
+                  let pen = 0, mixPen = 0;
                   for (let i = 0; i < combo.length; i++) {
-                    pen += spreadLoad(chosen.id, combo[i]);
+                    const [m, sm] = spreadLoad(chosen.id, combo[i], st.id); // card #854: mixed first
+                    mixPen += m; pen += sm;
                     for (let j = i + 1; j < combo.length; j++) pen += pairW(combo[i], combo[j]);
                   }
                   // Card #260: a Hard gap drops the group; a Prefer gap ranks it behind every group that keeps it.
                   const bad = gapBad(combo);
                   if (bad > 0 && gapHard(st)) return;
-                  const key = [bad, pen, avoidSet.size > 0 ? groupAvoided(combo) : 0, -minGap(combo), seedNum ? seedTie(`${chosen.id}|${combo.join(",")}`) : 0];
+                  const key = [bad, mixPen, pen, avoidSet.size > 0 ? groupAvoided(combo) : 0, -minGap(combo), seedNum ? seedTie(`${chosen.id}|${combo.join(",")}`) : 0];
                   if (!best || cmpTuple(key, best.key) < 0) best = { combo: [...combo], key };
                   return;
                 }
@@ -3360,9 +3389,10 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
               // (RMc 10/17 → 9/11 traded a 7-day gap for distance from CALL/ORC).
               const minOf = (g: number[]): number => (g.length ? g[0] : Infinity);
               if (Math.min(minOf(gA1), minOf(gB1)) < Math.min(minOf(gA0), minOf(gB0))) continue;
-              const delta = spreadDelta([[A.id, d1, null], [A.id, d2, st.id], [B.id, d2, null], [B.id, d1, st.id]]);
-              const key = [brA1 + brB1 - brA0 - brB0, delta, closeness(gA1) + closeness(gB1) - closeness(gA0) - closeness(gB0)];
-              if (cmpTuple(key.map((v) => (Math.abs(v) <= EPS ? 0 : v)), [0, 0, 0]) < 0) cands.push({ key, A, d1, B, d2 });
+              // Card #854: [mixed, same group] stay separate keys, mixed first (review #5782).
+              const [dMix, dSame] = spacingDelta([[A.id, d1, null], [A.id, d2, st.id], [B.id, d2, null], [B.id, d1, st.id]]);
+              const key = [brA1 + brB1 - brA0 - brB0, dMix, dSame, closeness(gA1) + closeness(gB1) - closeness(gA0) - closeness(gB0)];
+              if (cmpTuple(key.map((v) => (Math.abs(v) <= EPS ? 0 : v)), [0, 0, 0, 0]) < 0) cands.push({ key, A, d1, B, d2 });
             }
             cands.sort((x, y) => cmpTuple(x.key, y.key)); // stable: ties keep staff/date order
             const made = cands.find((c) => trySwap(c.A, c.d1, c.B, c.d2));
@@ -3519,9 +3549,11 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
           if (avoidSet.size > 0 || st.spreadOverMonth || preferRuleKeys.has(`${staff.id}:${st.id}`)) {
             // Card #203: a tuple, so a large spread penalty can never outweigh a Prefer day.
             let bestKey: number[] | null = null;
+            const spreadSum = (u: string[]): [number, number] => (!st.spreadOverMonth ? [0, 0]
+              : u.reduce<[number, number]>((n, d) => { const [m, sm] = spreadLoad(staff.id, d, st.id); return [n[0] + m, n[1] + sm]; }, [0, 0]));
             remaining.forEach((u, i) => {
               const sum = (f: (d: string) => number) => u.reduce((s, d) => s + f(d), 0);
-              const key = [sum((d) => avoidedPairs(staff.id, d, st.id)), -sum((d) => eligPreference(staff, st.id, d)), st.spreadOverMonth ? sum((d) => spreadLoad(staff.id, d)) : 0];
+              const key = [sum((d) => avoidedPairs(staff.id, d, st.id)), -sum((d) => eligPreference(staff, st.id, d)), ...spreadSum(u)]; // card #854: mixed, then same group
               if (!bestKey || cmpTuple(key, bestKey) < 0) { bestKey = key; best = i; }
             });
           }
@@ -4031,7 +4063,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
           dev.set(p.id, ppHoursForStaff(p.id, pp) - target);
         }
 
-        type Swap = { aId: string; bId: string; date: string; aSt: ScheduleShiftType; bSt: ScheduleShiftType; gain: number; avoid: number; even: [number, number]; spread: number; pref: number };
+        type Swap = { aId: string; bId: string; date: string; aSt: ScheduleShiftType; bSt: ScheduleShiftType; gain: number; avoid: number; even: [number, number]; spread: [number, number]; pref: number };
         let best: Swap | null = null;
 
         for (const date of ppDates) {
@@ -4073,9 +4105,9 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
               // Card #203: then this month's evenness, the carried balance, spacing (marked shifts).
               const changes = [[A.id, date, B.st.id], [B.id, date, A.st.id]] as const;
               const even = evenDelta(changes);
-              const spread = spreadDelta(changes);
+              const spread = spacingDelta(changes); // card #854: [mixed, same group]
               const better = !best || gain > best.gain || (gain === best.gain && (avoid < best.avoid || (avoid === best.avoid && (
-                cmpTuple(even, best.even) < 0 || (cmpTuple(even, best.even) === 0 && (spread < best.spread || (spread === best.spread && pref > best.pref)))))));
+                cmpTuple(even, best.even) < 0 || (cmpTuple(even, best.even) === 0 && (cmpTuple(spread, best.spread) < 0 || (cmpTuple(spread, best.spread) === 0 && pref > best.pref)))))));
               if (better) {
                 best = { aId: A.id, bId: B.id, date, aSt: A.st, bSt: B.st, gain, avoid, even, spread, pref };
               }
@@ -4639,10 +4671,10 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
         [[X, d, cellOf(Y, d)!.shiftTypeId], [Y, d, cellOf(X, d)!.shiftTypeId]];
       // Card #203: the tie-breaks after hours and avoided pairs — this month's evenness and the
       // carried balance of even shifts, then spacing of marked shifts. A cleared cell ends as X.
-      const evenSpread = (changes: Change[]): { even: [number, number]; spread: number } => {
-        if (evenIds.size === 0 && spreadIds.size === 0) return { even: [0, 0], spread: 0 };
+      const evenSpread = (changes: Change[]): { even: [number, number]; spread: [number, number] } => {
+        if (evenIds.size === 0 && spreadIds.size === 0) return { even: [0, 0], spread: [0, 0] };
         const ch = changes.map(([p, d, id]) => [p.id, d, id ?? offShift?.id ?? null] as const);
-        return { even: evenDelta(ch), spread: spreadDelta(ch) };
+        return { even: evenDelta(ch), spread: spacingDelta(ch) }; // card #854: [mixed, same group]
       };
 
       type Step = () => boolean;
@@ -4664,7 +4696,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
         for (;;) {
           let odd = people.filter((p) => !done.has(p.id) && isOdd(p)).sort((a, b) => Math.abs(devOf(b)) - Math.abs(devOf(a)) || (a.id < b.id ? -1 : 1));
           if (odd.length > LIMITS.odd) { capHit.add("odd"); odd = odd.slice(0, LIMITS.odd); }
-          type Cand = { score: number; avoid: number; even: [number, number]; spread: number; size: number; tag: string; steps: Step[]; ids: string[] };
+          type Cand = { score: number; avoid: number; even: [number, number]; spread: [number, number]; size: number; tag: string; steps: Step[]; ids: string[] };
           const cands: Cand[] = [];
           const swapDelta = (d: string, X: ScheduleStaff, Y: ScheduleStaff): number | null => {
             const cx = cellOf(X, d), cy = cellOf(Y, d);
@@ -4699,7 +4731,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
             }
           }
           if (cands.length === 0) return;
-          cands.sort((a, b) => a.score - b.score || a.avoid - b.avoid || cmpTuple(a.even, b.even) || a.spread - b.spread || a.size - b.size || (a.tag < b.tag ? -1 : 1));
+          cands.sort((a, b) => a.score - b.score || a.avoid - b.avoid || cmpTuple(a.even, b.even) || cmpTuple(a.spread, b.spread) || a.size - b.size || (a.tag < b.tag ? -1 : 1));
           let applied: Cand | null = null, checks = 0;
           for (const c of cands) {
             if (++checks > LIMITS.checksPerStep) { capHit.add("checks"); break; }
@@ -4717,7 +4749,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
           const devNow = new Map(people.map((p) => [p.id, devOf(p)]));
           const off = people.filter((p) => devNow.get(p.id) !== 0);
           if (off.length === 0) return;
-          type Cand = { gain: number; avoid: number; even: [number, number]; spread: number; size: number; tag: string; steps: Step[] };
+          type Cand = { gain: number; avoid: number; even: [number, number]; spread: [number, number]; size: number; tag: string; steps: Step[] };
           const cands: Cand[] = [];
           const gainOf = (deltas: [ScheduleStaff, number][]): number => {
             const acc = new Map<string, number>();
@@ -4794,7 +4826,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
             }
           }
           if (cands.length === 0) return;
-          cands.sort((a, b) => b.gain - a.gain || a.avoid - b.avoid || cmpTuple(a.even, b.even) || a.spread - b.spread || a.size - b.size || (a.tag < b.tag ? -1 : 1));
+          cands.sort((a, b) => b.gain - a.gain || a.avoid - b.avoid || cmpTuple(a.even, b.even) || cmpTuple(a.spread, b.spread) || a.size - b.size || (a.tag < b.tag ? -1 : 1));
           let ok = false, checks = 0;
           for (const c of cands) {
             if (++checks > LIMITS.checksPerStep) { capHit.add("checks"); break; }
@@ -4903,7 +4935,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
           const devNow = new Map(people.map((p) => [p.id, devOf(p)]));
           const off = people.filter((p) => devNow.get(p.id) !== 0).sort((a, b) => Math.abs(devNow.get(b.id)!) - Math.abs(devNow.get(a.id)!) || (a.id < b.id ? -1 : 1));
           if (off.length === 0) return;
-          type Cand = { gain: number; avoid: number; even: [number, number]; spread: number; size: number; tag: string; steps: Step[]; shaped: { A: ScheduleStaff; o: ReshapeOpt }[] };
+          type Cand = { gain: number; avoid: number; even: [number, number]; spread: [number, number]; size: number; tag: string; steps: Step[]; shaped: { A: ScheduleStaff; o: ReshapeOpt }[] };
           const cands: Cand[] = [];
           const gainOf = (deltas: [ScheduleStaff, number][]): number => {
             const acc = new Map<string, number>();
@@ -4978,7 +5010,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
             }
           }
           if (cands.length === 0) return;
-          cands.sort((a, b) => b.gain - a.gain || a.avoid - b.avoid || cmpTuple(a.even, b.even) || a.spread - b.spread || a.size - b.size || (a.tag < b.tag ? -1 : 1));
+          cands.sort((a, b) => b.gain - a.gain || a.avoid - b.avoid || cmpTuple(a.even, b.even) || cmpTuple(a.spread, b.spread) || a.size - b.size || (a.tag < b.tag ? -1 : 1));
           let ok = false, checks = 0;
           for (const c of cands) {
             if (++checks > LIMITS.checksPerStep) { capHit.add("checks"); break; }
@@ -6063,7 +6095,10 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
   // final grid, so frozen context and the days just across the range's edges count.
   if (spreadIds.size > 0 && dates.length > 0) {
     const first = [...dates].sort()[0], last = [...dates].sort()[dates.length - 1];
-    const placedMarked = new Set(suggestions.filter((x) => spreadIds.has(x.shiftTypeId)).map((x) => `${x.staffId}:${x.date}`));
+    // Card #854: bunching is judged within each spacing group (one group = the old report).
+    for (const group of new Set(groupKeyOf.values())) {
+    const inGroup = (stId: string | undefined) => groupKeyOf.get(stId ?? "") === group;
+    const placedMarked = new Set(suggestions.filter((x) => inGroup(x.shiftTypeId)).map((x) => `${x.staffId}:${x.date}`));
     const initialsOf = new Map(staff.map((p) => [p.id, p.initials]));
     const span = (from: string, n: number) => { const out = [from]; for (let i = 1; i < n; i++) out.push(nextDate(out[i - 1])); return out; };
     let start = first;
@@ -6072,7 +6107,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     for (let d = start; d <= last; d = nextDate(d)) starts.push(d);
     for (const p of staff) {
       if (![...placedMarked].some((k) => k.startsWith(`${p.id}:`))) continue;
-      const marked = (d: string) => spreadIds.has(grid.get(`${p.id}:${d}`)?.shiftTypeId ?? "");
+      const marked = (d: string) => inGroup(grid.get(`${p.id}:${d}`)?.shiftTypeId);
       let busy: string[] | null = null, busyN = 0;
       for (const s0 of starts) {
         const w = span(s0, 7);
@@ -6084,6 +6119,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       const empty = starts.map((s0) => span(s0, 7)).find((w) => w[0] >= first && w[6] <= last && !isFrozen(w[0]) && !w.some(marked));
       if (!empty) continue;
       warnings.push(`${initialsOf.get(p.id) ?? p.id}: ${busyN} spread shifts in 7 days (${busy[0].slice(5)}..${busy[6].slice(5)}), none in ${empty[0].slice(5)}..${empty[6].slice(5)}`);
+    }
     }
   }
 

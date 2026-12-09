@@ -106,7 +106,8 @@ model ShiftType {
   schedulePriority   Int?
   weekendPaired      Boolean  @default(false)
   evenAcrossMonths   Boolean  @default(false) // card #203: share it out by the running balance since schedulingPreferences.shiftBalanceFrom (earlier months only break ties)
-  spreadOverMonth    Boolean  @default(false) // card #178: for each person, marked shifts are spread across the weeks (one group)
+  spreadOverMonth    Boolean  @default(false) // card #178: for each person, marked shifts are spread across the weeks (within their spacing group)
+  spreadGroup        String   @default("") // card #854: the spacing group of a marked shift ('' = Main; key = trimmed, case-blind; see src/lib/spread-groups.ts)
   minGapDays         Int? // card #260: at least N days between two of this shift for one person (null = off)
   minGapStrength     String   @default("preference") // card #260: "rule" (Hard) | "preference" (Prefer)
   holidayWeekendPaired Boolean @default(false) // when weekendPaired, also assign the same person to an adjacent holiday (Fri before / Mon after) for a 3-day holiday weekend
@@ -467,6 +468,7 @@ model SchedulingPreferences {
   softRequestOffWeight    Float    @default(5)  // pull of a soft "prefer off" request on the chosen days off
   softAvoidFollowWeight   Float    @default(5)  // cost of one soft "avoid B after A" pair in fill choices
   scarcePoolSize          Int      @default(3)  // a shift at most this many people can work marks an hours gap as structural
+  spreadMixGapDays        Int      @default(3)  // card #854: marked shifts of different spacing groups kept at least this many days apart (0 = off)
   weekendStartDow         Int      @default(6)  // the weekend's first day (0 = Sunday … 6 = Saturday); the weekend is it and the next day
   activationWorkedDefault  String  @default("eligible")     // card #75: turning a shift's Auto-schedule on — people who have worked it start "eligible" | "not_eligible" | "keep" (see src/lib/shift-activation.ts)
   activationNeverDefault   String  @default("not_eligible") // card #75: … everyone else

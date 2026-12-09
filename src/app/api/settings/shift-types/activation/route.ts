@@ -11,7 +11,7 @@ import {
   readActivationState, applyActivation, ActivationStale,
   parseActivationWorked, parseActivationNever, parseActivationNewHire,
 } from "@/lib/shift-activation";
-import { SHIFT_TYPE_EDITABLE_FIELDS, sanitizePrintBg, minGapError } from "@/lib/shift-type-fields";
+import { SHIFT_TYPE_EDITABLE_FIELDS, shiftFieldsError, normalizeShiftFields } from "@/lib/shift-type-fields";
 import { gated } from "@/lib/write-gate";
 
 async function handleGET(req: NextRequest) {
@@ -47,13 +47,13 @@ async function handlePOST(req: NextRequest) {
   // Other edits to the shift saved in the same write (the Settings editor's unsaved fields).
   const shiftData: Prisma.ShiftTypeUpdateInput = {};
   if (shift && typeof shift === "object") {
-    const gapErr = minGapError(shift as Record<string, unknown>);
+    const gapErr = shiftFieldsError(shift as Record<string, unknown>);
     if (gapErr) return NextResponse.json({ error: gapErr }, { status: 400 });
     for (const key of SHIFT_TYPE_EDITABLE_FIELDS) {
       if (key === "autoSchedulable") continue;
       if (key in shift) (shiftData as Record<string, unknown>)[key] = (shift as Record<string, unknown>)[key];
     }
-    if ("printBackgroundColor" in shiftData) (shiftData as Record<string, unknown>).printBackgroundColor = sanitizePrintBg((shift as Record<string, unknown>).printBackgroundColor);
+    normalizeShiftFields(shiftData as Record<string, unknown>, shift as Record<string, unknown>); // print tint, spacing group (card #854)
   }
   try {
     const result = await prisma.$transaction(

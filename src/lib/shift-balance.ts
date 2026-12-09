@@ -11,6 +11,7 @@
 // Kept apart from the engine so the counting rule has one home and its own tests.
 
 import { weekendSecondDow } from "./scheduler-tuning";
+import { mixWeight } from "./spread-groups";
 
 function localDate(s: string): Date {
   return new Date(s + "T12:00:00");
@@ -204,4 +205,53 @@ export function spreadChange(markedNow: (date: string) => boolean, after: Readon
     return t;
   };
   return total(markedAfter) - total(markedNow);
+}
+
+// ── Card #854: spacing groups ──
+// A person's marked shift on a date belongs to a spacing group (a key from spread-groups.ts);
+// `groupAt(date)` gives it, or undefined for no marked shift that day. Two parts, compared in
+// this order everywhere (placement and every repair, review #5782): `mix`, shifts of OTHER
+// groups closer than the gap; then `same`, the old spreadPenalty within the group.
+
+/** groupAt(date) → the group key of the person's marked shift that day, or undefined. */
+export type GroupAt = (date: string) => string | undefined;
+
+/** [mixed, same group]: how bunched a marked shift of `group` on `date` would be for the person. */
+export function spacingLoad(groupAt: GroupAt, group: string, date: string, radius: number, mixGap: number): [number, number] {
+  let same = 0, mix = 0;
+  const reach = Math.max(radius, mixGap);
+  for (let gap = 1; gap <= reach; gap++) {
+    for (const g of [groupAt(addDays(date, -gap)), groupAt(addDays(date, gap))]) {
+      if (g === undefined) continue;
+      if (g === group) { if (gap <= radius) same += (radius + 1 - gap) ** 2; }
+      else mix += mixWeight(gap, mixGap);
+    }
+  }
+  return [mix, same];
+}
+
+/**
+ * [Δ mixed, Δ same group] when the days in `after` change to a group (or to no marked shift,
+ * undefined): the whole proposed state against the current one, for one person. Every pair
+ * touching a changed day lies within max(radius, gap) of it; pairs away from them cancel.
+ * With one group the second part equals spreadChange and the first is 0.
+ */
+export function spacingChange(groupNow: GroupAt, after: ReadonlyMap<string, string | undefined>, radius: number, mixGap: number): [number, number] {
+  if (after.size === 0) return [0, 0];
+  const changed = [...after.keys()].sort();
+  const reach = Math.max(radius, mixGap);
+  const lo = addDays(changed[0], -reach), hi = addDays(changed[changed.length - 1], reach);
+  const groupAfter: GroupAt = (d) => (after.has(d) ? after.get(d) : groupNow(d));
+  const total = (at: GroupAt): [number, number] => {
+    let mix = 0, same = 0;
+    for (let d = lo; d <= hi; d = addDays(d, 1)) {
+      const g = at(d);
+      if (g === undefined) continue;
+      const [m, s] = spacingLoad(at, g, d, radius, mixGap);
+      mix += m; same += s;
+    }
+    return [mix, same];
+  };
+  const [ma, sa] = total(groupAfter), [mn, sn] = total(groupNow);
+  return [ma - mn, sa - sn];
 }

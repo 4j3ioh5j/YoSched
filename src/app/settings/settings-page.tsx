@@ -27,6 +27,7 @@ import { HOLIDAY_POLICIES, type HolidayPolicy, isHolidayCreditShift, isHolidayUs
 import { holidayRulesVersion } from "@/lib/holiday-rules-db";
 import { buildHolidayGroups, RULE_OFFSET_MIN, RULE_OFFSET_MAX, RULE_NAME_MAX, type HolidayRuleSpec } from "@/lib/holiday-rules";
 import { createLatestWriter, type LatestWriter } from "@/lib/latest-writer";
+import { SpacingGroupField } from "./spacing-group-field";
 import { TUNING_DEFAULTS, WEEKDAY_NAMES, isWeekendDow, readTuning, tuningError, tuningNeedsSave, weekendLabel, weekendSecondDow, type SchedulerTuning, type TuningKey } from "@/lib/scheduler-tuning";
 import { LEAVE_POLICIES, type LeavePolicy } from "@/lib/leave-policy";
 import { PINNED_CONSTRAINTS, FACTOR_META, PRIORITY_ROADMAP_NOTE, type FactorMeta } from "@/lib/autogen-priority";
@@ -109,6 +110,7 @@ type ShiftType = {
   weekendPaired: boolean;
   holidayWeekendPaired: boolean;
   spreadOverMonth?: boolean;
+  spreadGroup?: string; // card #854: '' = Main
   evenAcrossMonths?: boolean;
   minGapDays?: number | null; // card #260
   minGapStrength?: string; // "rule" | "preference"
@@ -1307,6 +1309,7 @@ function ShiftTypesSection({ shifts, onShiftsChange: setShifts, pushUndo, initia
         weekendPaired: created.weekendPaired ?? false,
         holidayWeekendPaired: created.holidayWeekendPaired ?? false,
         spreadOverMonth: created.spreadOverMonth ?? false,
+        spreadGroup: created.spreadGroup ?? "",
         evenAcrossMonths: created.evenAcrossMonths ?? false,
         minGapDays: created.minGapDays ?? null,
         minGapStrength: created.minGapStrength ?? "preference",
@@ -1578,9 +1581,14 @@ function ShiftTypesSection({ shifts, onShiftsChange: setShifts, pushUndo, initia
               <FieldRow label="Pair with leading or following holiday" description={`When ${weekendLabel(tuning.weekendStartDow)} are paired, also assign the same person to an adjacent holiday (the ${WEEKDAY_NAMES[(tuning.weekendStartDow + 6) % 7]} before or ${WEEKDAY_NAMES[(tuning.weekendStartDow + 2) % 7]} after) so a 3-day holiday weekend is covered by one staff member`}>
                 <input disabled={!canEdit || !editingShift.weekendPaired} type="checkbox" checked={editingShift.holidayWeekendPaired} onChange={(e) => updateField(editingShift.id, "holidayWeekendPaired", e.target.checked)} className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" />
               </FieldRow>
-              <FieldRow label="Spread out as much as possible" description={`For each person, the scheduler keeps the shifts marked this way — together — as far apart as it can, looking ${tuning.spreadRadiusDays} days either side (Settings › Scheduler tuning), including last month's and next month's. It decides among people whose counts are even; it never gives anyone extra.`}>
+              <FieldRow label="Spread out as much as possible" description={`For each person, the scheduler keeps this shift as far as it can from the other shifts in its spacing group (below), looking ${tuning.spreadRadiusDays} days either side (Settings › Scheduler tuning), including last month's and next month's. It decides among people whose counts are even; it never gives anyone extra.`}>
                 <input disabled={!canEdit} type="checkbox" checked={!!editingShift.spreadOverMonth} onChange={(e) => updateField(editingShift.id, "spreadOverMonth", e.target.checked)} className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" />
               </FieldRow>
+              {editingShift.spreadOverMonth && (
+                <FieldRow label="Spacing group" description="Shifts in the same group are kept apart from each other, for each person. Shifts in different groups don't count against each other, except that they are kept a few days apart (Settings › Scheduler tuning). Every spread-out shift starts in Main.">
+                  <SpacingGroupField shiftId={editingShift.id} shifts={shifts} mixGap={tuning.spreadMixGapDays} disabled={!canEdit} onChange={(v) => updateField(editingShift.id, "spreadGroup", v)} />
+                </FieldRow>
+              )}
               <FieldRow label="Minimum days between two" description="For one person, two of this shift are at least this many days apart (7 = the same weekday the next week). Days in a row count as one stretch, measured from its last day. Includes last month's and next month's. Prefer: the scheduler chooses people and days that keep the gap, and warns when it can't. Hard: never closer — a day stays short instead, with a warning. Two in the same pay period can't be further apart than the pay period allows. Blank = off.">
                 <div className="flex items-center gap-2">
                   <DecimalField disabled={!canEdit} integer min={2} max={60} aria-label="Minimum days between two" className="w-20 bg-slate-700 border border-slate-600 rounded px-2 py-1 text-sm text-center disabled:opacity-50" value={editingShift.minGapDays ?? null} placeholder="Off" onValueChange={(v) => updateField(editingShift.id, "minGapDays", v)} />
@@ -5957,6 +5965,7 @@ const TUNING_FIELDS: { key: Exclude<TuningKey, "weekendStartDow">; label: string
   { key: "evenBandCalls", label: "Even-counts band", description: "For shifts marked \u201cKeep counts even across months\u201d: a person this many shifts ahead of the lowest this month is passed over. 1 keeps everyone within one shift." },
   { key: "softRequestOffWeight", label: "Soft \u201cprefer off\u201d pull", description: "How strongly a soft day-off request pulls that day into a person\u2019s days off. It only acts within the slack the hours target leaves. 0 = ignore soft requests here." },
   { key: "softAvoidFollowWeight", label: "Soft \u201cavoid after\u201d cost", description: "How much one soft \u201cavoid this shift after that one\u201d pair counts against a choice of fill days. 0 = ignore these pairs here." },
+  { key: "spreadMixGapDays", label: "Days between spacing groups", description: "For shifts marked \u201cSpread out as much as possible\u201d in different spacing groups: one person\u2019s shifts of different groups are kept at least this many days apart where the scheduler can (a preference: it never leaves a day short). With 3, a person's shift on the 10th keeps their shifts of other groups off the 8th to the 12th. 0 = off." },
   { key: "scarcePoolSize", label: "Few-people warning", description: "A shift that at most this many people can work marks a pay period\u2019s hours gap as structural (no fix the scheduler can make). 0 = never." },
 ];
 

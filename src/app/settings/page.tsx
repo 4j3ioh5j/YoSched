@@ -133,6 +133,7 @@ export default async function Settings() {
           weekendPaired: st.weekendPaired,
           holidayWeekendPaired: st.holidayWeekendPaired,
           spreadOverMonth: st.spreadOverMonth,
+          spreadGroup: st.spreadGroup, // card #854
           evenAcrossMonths: st.evenAcrossMonths,
           minGapDays: st.minGapDays,
           minGapStrength: st.minGapStrength,
