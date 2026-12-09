@@ -6,7 +6,7 @@ import type { ExportPreview } from "../merge-export-diff";
 
 // Card #842: the words and marks for what "Download the merged file" will change.
 
-const P = (over: Partial<ExportPreview> = {}): ExportPreview => ({ layout: "original", total: 0, cells: [], cellCount: 0, other: [], otherCount: 0, removed: [], removedCount: 0, truncated: false, ...over });
+const P = (over: Partial<ExportPreview> = {}): ExportPreview => ({ layout: "original", total: 0, cells: [], cellCount: 0, other: [], otherCount: 0, removed: [], removedCount: 0, outsideCount: 0, truncated: false, ...over });
 
 describe("previewSummary", () => {
   it("nothing changes", () => expect(previewSummary(P())).toBe("The merged file will be the same as your file."));

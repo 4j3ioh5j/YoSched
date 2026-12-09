@@ -11,6 +11,7 @@ export function previewSummary(p: ExportPreview): string {
     p.cellCount ? `${p.cellCount} ${p.cellCount === 1 ? "person's day" : "people's days"} (marked "code →" on the schedule)` : "",
     p.otherCount ? `${p.otherCount} in other columns` : "",
     p.removedCount ? `${p.removedCount} no longer in the file` : "",
+    p.outsideCount ? `${p.outsideCount} on ${p.outsideCount === 1 ? "a day" : "days"} outside the printed months` : "",
   ].filter(Boolean);
   const head = `${p.layout === "yosched" ? "The download is a new file in YoSched's layout. " : ""}${p.total === 1 ? "1 cell of your file will change" : `${p.total} cells of your file will change`}`;
   const cut = p.truncated ? ` Only the first ${p.cells.length} of ${p.cellCount} people's days can be marked.` : "";

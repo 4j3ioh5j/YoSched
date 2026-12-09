@@ -199,7 +199,7 @@ export function reviewExpectedFor(snap: MergeData, span: { start: string; end: s
   };
 }
 
-export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fileHash: string, snap: MergeData, opts: { defaults: boolean }): Computed {
+export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fileHash: string, snap: MergeData, opts: { defaults: boolean; outside?: boolean }): Computed {
   const matchSettings = matchSettingsFrom(a.settings, printLayoutFrom(snap.prefs).dateColumnFormat);
   // Card #624: only the sheets that can hold a date in the range are read; a file with none says
   // so, and nothing can be compared, recorded or downloaded from it.
@@ -244,7 +244,7 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
   const now = new Date();
   // The months loadMergeData always loads whole (pay periods only widen it further).
   const span = liveSpan(a.range, []);
-  const match = matchScheduleFile(sheets, {
+  const matchCtx: Parameters<typeof matchScheduleFile>[1] = {
     expectedFor: reviewExpectedFor(snap, span, now),
     staff: staffWithAliases(snap.staff, snap.aliases).map((s) => ({ ...s, expected: (s as { isActive?: boolean }).isActive !== false || worksInRange.has(s.id) })),
     shiftTypes: snap.shiftTypes.map((s) => ({ ...s, aliases: codeAliases[s.id] ?? [] })),
@@ -256,7 +256,15 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
     layout,
     dateCols: a.dateCols,
     range: a.range,
-  });
+  };
+  const match = matchScheduleFile(sheets, matchCtx);
+  // Card #852: the merge preview also reads the sheets left out above (all their days fall outside
+  // the range), only for the rows it counts as outside; nothing else of theirs is used.
+  if (opts.outside && fit.outside.length) {
+    const left = new Set(fit.outside.map((o) => o.name));
+    // One push per row: a spread of a large workbook's rows exceeds the argument limit (review #5821).
+    for (const o of matchScheduleFile(allSheets.filter((s) => left.has(s.name)), matchCtx).outsideRows) match.outsideRows.push(o);
+  }
   // A sheet still waiting for its date column to be chosen is not an error: the review shows the choice.
   if (match.datesSeen.length === 0 && !match.flags.some((f) => f.code === "ambiguous-date-column")) {
     return { ok: false, status: 400, error: `The file has no dated rows in the chosen dates (${rangeWords(a.range)}), so there is nothing to compare. Check the dates, or the file's date column.` };

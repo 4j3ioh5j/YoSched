@@ -20,6 +20,10 @@ export type ExportPreview = {
   /** Schedule cells of the upload the download no longer holds. */
   removed: PreviewOther[];
   removedCount: number;
+  /** Card #852: cells with text on the upload's days outside the printed months (rows or whole
+   *  sheets the match left out): in YoSched's layout the new file does not hold them; in the file's
+   *  own layout only those whose text differs at the same place. */
+  outsideCount: number;
   /** A list above was cut at the limit; its count is still exact. */
   truncated: boolean;
 };
@@ -98,6 +102,14 @@ export function diffExport(a: {
       if (removed.length < a.limit) removed.push({ header: headerAt(a.uploadMatch, u.at[0]), date: splitKey(k).date, value: textAt(up, u.at[0]) });
     }
   }
+  let outsideCount = 0;
+  for (const o of a.uploadMatch.outsideRows ?? []) {
+    for (const col of o.cols) {
+      const p = { sheet: o.sheet, row: o.row, col };
+      const was = textAt(up, p);
+      if (a.layout === "yosched" ? was !== "" : was !== textAt(out, p)) outsideCount++;
+    }
+  }
   const truncated = cellCount > cells.length || otherCount > other.length || removedCount > removed.length;
-  return { layout: a.layout, total, cells, cellCount, other, otherCount, removed, removedCount, truncated };
+  return { layout: a.layout, total, cells, cellCount, other, otherCount, removed, removedCount, outsideCount, truncated };
 }

@@ -141,6 +141,9 @@ export type MatchResult = {
   unknownNames: { text: string; normalized: string; cells: CellPos[] }[];
   /** Card #640: names read through this upload's pick in cells the review asks about. */
   pickedNames: string[];
+  /** Card #852: rows not read because their date is outside the range, with the sheet's read
+   *  columns (people, dedicated, list and count). The merge preview counts the text they hold. */
+  outsideRows: { sheet: string; row: number; cols: number[] }[];
   flags: MergeFlag[];
 };
 
@@ -496,6 +499,7 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
     unknownCodes: [],
     unknownNames: [],
     pickedNames: [],
+    outsideRows: [],
     flags,
   };
   const staffCopies = new Map<string, Copy<StaffCell>>();
@@ -652,13 +656,15 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
         }
         continue;
       }
-      if (p.kind === "outside-range") continue;
+      const outside = () => void out.outsideRows.push({ sheet: sheet.name, row: r, cols: mapped.map((c) => c.col) });
+      if (p.kind === "outside-range") { outside(); continue; }
       const iso = p.iso;
       if (win && !inSpan(iso, win)) {
         if (hasData) flags.push({ code: "date-outside-sheet", sheet: sheet.name, ...dateAt, date: iso, message: `${iso} in ${dateAt.cell} does not belong on "${sheet.name}"; the row was not read.` });
+        if (!inSpan(iso, ctx.range)) outside();
         continue;
       }
-      if (!inSpan(iso, ctx.range)) continue;
+      if (!inSpan(iso, ctx.range)) { outside(); continue; }
       if (seenHere.has(iso)) {
         flags.push({ code: "duplicate-date", sheet: sheet.name, ...dateAt, date: iso, message: `${iso} appears twice on "${sheet.name}"; the second row (${dateAt.cell}) was not read.` });
         continue;

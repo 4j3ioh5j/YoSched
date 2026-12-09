@@ -108,7 +108,7 @@ export async function previewExport(a: ExportArgs, now: Date = new Date()): Prom
   if (!out.ok) return { ok: false, status: 500, error: "The merged file could not be read back to compare it." };
   // Both files are matched over the whole span the download prints (whole months, spill days).
   const args = { fileName: a.fileName, bytes: a.bytes, range: b.span, fileId: a.fileId ?? null, columns: a.columns, dateCols: a.dateCols, codes: a.codes, names: a.names, settings: a.settings };
-  const up = computeReview(args, b.sheets, "", b.data, { defaults: true });
+  const up = computeReview(args, b.sheets, "", b.data, { defaults: true, outside: true });
   // YoSched's own layout is read as YoSched wrote it: its own columns, headers and names, never the
   // choices and settings that read the department's file (review #5771).
   const own = original ? args : { ...args, columns: undefined, dateCols: undefined, codes: undefined, names: undefined, settings: ownLayoutReadSettings(a.settings) };
