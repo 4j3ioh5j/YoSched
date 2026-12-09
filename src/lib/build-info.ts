@@ -3,6 +3,8 @@
 //
 //   version, maker → package.json ("version", "author")
 //   build, release → the git commit being built (its short sha and commit date)
+//   built at       → the moment of the build (card #856): the update script builds right before
+//                    the restart, so this is when the version went live on this server
 //
 // Every read may fail (no git in the build dir, unreadable package.json). A failure
 // gives an empty value — the build must not break over an About box, and the page
@@ -12,6 +14,8 @@ export type BuildEnv = {
   YOSCHED_VERSION: string;
   YOSCHED_COMMIT: string;
   YOSCHED_COMMITTED_AT: string;
+  /** Card #856: when this build was made (ISO, UTC). */
+  YOSCHED_BUILT_AT: string;
   YOSCHED_MAKER_NAME: string;
   YOSCHED_MAKER_URL: string;
   /** Card #753 slice G: the maker's contact, for the public landing page (package.json author.email). */
@@ -46,13 +50,14 @@ function parseAuthor(author: unknown): { name: string; url: string; email: strin
   return { name, url, email };
 }
 
-export function readBuildInfo(readPkg: () => Pkg, git: (args: string) => string): BuildEnv {
+export function readBuildInfo(readPkg: () => Pkg, git: (args: string) => string, now: () => Date = () => new Date()): BuildEnv {
   const pkg = attempt(readPkg) ?? {};
   const author = parseAuthor(pkg.author);
   return {
     YOSCHED_VERSION: str(pkg.version),
     YOSCHED_COMMIT: str(attempt(() => git("rev-parse --short HEAD"))),
     YOSCHED_COMMITTED_AT: str(attempt(() => git("log -1 --format=%cI HEAD"))),
+    YOSCHED_BUILT_AT: str(attempt(() => now().toISOString())),
     YOSCHED_MAKER_NAME: author.name,
     YOSCHED_MAKER_URL: author.url,
     YOSCHED_MAKER_EMAIL: author.email,

@@ -2,10 +2,15 @@
 // build (see build-info.ts). Anything missing or malformed is null — the page shows
 // it as unknown, never a guessed date, year or link.
 
+import { formatDateTimeZoned } from "./time-zone";
+import type { DateFormatKey } from "./date-format";
+
 export type AboutInput = {
   version?: string;
   commit?: string;
   committedAt?: string;
+  /** Card #856: when the server built this version (YOSCHED_BUILT_AT). */
+  builtAt?: string;
   makerName?: string;
   makerUrl?: string;
 };
@@ -15,6 +20,9 @@ export type About = {
   build: string | null;
   /** YYYY-MM-DD: the release commit's own calendar date (its timezone, not UTC). */
   releaseDate: string | null;
+  /** Card #856: the instant this version went live (ISO, UTC): the build time, else the release
+   *  commit's time, else null. Shown in the schedule's time zone. */
+  releasedAt: string | null;
   copyrightYear: number | null;
   makerName: string | null;
   makerUrl: string | null;
@@ -40,6 +48,21 @@ function httpsUrl(raw: string | undefined): string | null {
   }
 }
 
+/** A well-formed ISO time on a real calendar date → the same instant in UTC ISO; else null. */
+function instant(raw: string | undefined): string | null {
+  const m = ISO.exec(raw?.trim() ?? "");
+  if (!m || !realDate(+m[1], +m[2], +m[3])) return null;
+  const t = Date.parse(raw!.trim());
+  return Number.isFinite(t) ? new Date(t).toISOString() : null;
+}
+
+/** Card #856: "<date in the date-format setting> 13:40 PST" in `zone`; null when unknown. */
+export function releasedText(releasedAt: string | null, zone: string, df: DateFormatKey): string | null {
+  if (!releasedAt) return null;
+  const t = Date.parse(releasedAt);
+  return Number.isFinite(t) ? formatDateTimeZoned(new Date(t), zone, df) : null;
+}
+
 export function aboutInfo(input: AboutInput): About {
   const version = input.version?.trim() ?? "";
   const commit = input.commit?.trim() ?? "";
@@ -50,6 +73,7 @@ export function aboutInfo(input: AboutInput): About {
     version: VERSION.test(version) ? version : null,
     build: SHA.test(commit) ? commit : null,
     releaseDate,
+    releasedAt: instant(input.builtAt) ?? instant(input.committedAt),
     copyrightYear: releaseDate ? Number(releaseDate.slice(0, 4)) : null,
     makerName: makerName || null,
     makerUrl: httpsUrl(input.makerUrl),

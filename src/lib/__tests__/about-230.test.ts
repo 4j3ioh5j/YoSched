@@ -37,12 +37,12 @@ describe("aboutInfo", () => {
 
   it("shows unknown values as missing, never invented", () => {
     const a = aboutInfo({});
-    expect(a).toEqual({ version: null, build: null, releaseDate: null, copyrightYear: null, makerName: null, makerUrl: null });
+    expect(a).toEqual({ version: null, build: null, releaseDate: null, releasedAt: null, copyrightYear: null, makerName: null, makerUrl: null });
   });
 
   it("rejects malformed values instead of showing them", () => {
     const a = aboutInfo({ version: " ", commit: "not-a-sha", committedAt: "2026-13-45T00:00:00Z", makerName: "", makerUrl: "javascript:alert(1)" });
-    expect(a).toEqual({ version: null, build: null, releaseDate: null, copyrightYear: null, makerName: null, makerUrl: null });
+    expect(a).toEqual({ version: null, build: null, releaseDate: null, releasedAt: null, copyrightYear: null, makerName: null, makerUrl: null });
   });
 
   it("keeps the maker's name when the link is unusable", () => {
@@ -61,6 +61,7 @@ describe("readBuildInfo", () => {
       YOSCHED_VERSION: "0.1.0",
       YOSCHED_COMMIT: "43dc982",
       YOSCHED_COMMITTED_AT: "2026-11-15T00:41:07+00:00",
+      YOSCHED_BUILT_AT: expect.any(String),
       YOSCHED_MAKER_NAME: "YoLogiq.com",
       YOSCHED_MAKER_URL: "https://yologiq.com",
       YOSCHED_MAKER_EMAIL: "",

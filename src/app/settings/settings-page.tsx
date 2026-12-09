@@ -13,7 +13,7 @@ import { activationAlreadyCommitted, type CommittedActivation } from "@/lib/acti
 import { appliedDiff, undoList, type ListApplied } from "@/lib/eligibility-undo";
 import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useEscape } from "@/lib/use-escape";
-import type { About } from "@/lib/about";
+import { releasedText, type About } from "@/lib/about";
 import { DATE_FORMAT_OPTIONS, DEFAULT_DATE_FORMAT, formatDate, type DateFormatKey } from "@/lib/date-format";
 import { PENDING_REQUEST_MODES, type PendingRequestMode, REQUEST_CONFLICT_POLICIES, type RequestConflictPolicy, APPROVAL_CONFLICT_POLICIES, type ApprovalConflictPolicy } from "@/lib/schedule-requests";
 import { LIVE_SCOPES, LIVE_SCOPE_LABELS, LIVE_SCOPE_HINTS, type LiveScope } from "@/lib/live-scope";
@@ -604,8 +604,9 @@ function CollapsibleSection({ id, title, description, status, error, children }:
 
 function AboutSection({ about, dateFormat }: { about: About; dateFormat: DateFormatKey }) {
   const unknown = <span className="text-slate-500">unknown</span>;
-  const [y, m, d] = about.releaseDate ? about.releaseDate.split("-").map(Number) : [];
-  const released = about.releaseDate ? formatDate(new Date(y, m - 1, d), dateFormat) : null;
+  // Card #856: when this version went live (the server's build), in the Settings time zone.
+  const tz = useTimeZone();
+  const released = releasedText(about.releasedAt, tz.zone, dateFormat);
   const maker = about.makerName
     ? about.makerUrl
       ? <a href={about.makerUrl} target="_blank" rel="noopener noreferrer" className="text-sky-400 hover:text-sky-300 underline underline-offset-2">{about.makerName}</a>
@@ -623,7 +624,7 @@ function AboutSection({ about, dateFormat }: { about: About; dateFormat: DateFor
           </dd>
         </div>
         <div className={row}>
-          <dt className="text-slate-400">Release date</dt>
+          <dt className="text-slate-400">Released</dt>
           <dd className="text-slate-100">{released ?? unknown}</dd>
         </div>
         <div className={row}>
@@ -638,7 +639,7 @@ function AboutSection({ about, dateFormat }: { about: About; dateFormat: DateFor
     </CollapsibleSection>
   );
 }
-const EMPTY_ABOUT: About = { version: null, build: null, releaseDate: null, copyrightYear: null, makerName: null, makerUrl: null };
+const EMPTY_ABOUT: About = { version: null, build: null, releaseDate: null, releasedAt: null, copyrightYear: null, makerName: null, makerUrl: null };
 // ─── end About ──────────────────────────────────────────────────────────────
 
 // ─── Shift Types Section ────────────────────────────────────────────────────

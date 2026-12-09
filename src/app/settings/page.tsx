@@ -299,6 +299,7 @@ export default async function Settings() {
           version: process.env.YOSCHED_VERSION,
           commit: process.env.YOSCHED_COMMIT,
           committedAt: process.env.YOSCHED_COMMITTED_AT,
+          builtAt: process.env.YOSCHED_BUILT_AT, // card #856
           makerName: process.env.YOSCHED_MAKER_NAME,
           makerUrl: process.env.YOSCHED_MAKER_URL,
         })}

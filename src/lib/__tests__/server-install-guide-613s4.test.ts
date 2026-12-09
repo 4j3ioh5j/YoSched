@@ -10,7 +10,7 @@ const GUIDE = readFileSync(path.join(ROOT, "docs/SERVER-INSTALL.md"), "utf8");
 // Read by the code, but not set by whoever installs a server.
 // The build stamps the version, commit and maker (next.config.ts); YOSCHED_LOOKUP_URL is internal to prisma/schedule-url.ts.
 const NOT_INSTALL = new Set(["NODE_ENV", "NEXT_RUNTIME", "NEXT_PHASE", "VITEST", "YOSCHED_VERSION", "YOSCHED_COMMIT",
-  "YOSCHED_COMMITTED_AT", "YOSCHED_MAKER_NAME", "YOSCHED_MAKER_EMAIL", "YOSCHED_MAKER_URL", "YOSCHED_LOOKUP_URL"]);
+  "YOSCHED_COMMITTED_AT", "YOSCHED_BUILT_AT", "YOSCHED_MAKER_NAME", "YOSCHED_MAKER_EMAIL", "YOSCHED_MAKER_URL", "YOSCHED_LOOKUP_URL"]);
 
 function files(dir: string): string[] {
   return readdirSync(dir).flatMap((n) => {
