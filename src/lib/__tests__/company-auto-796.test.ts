@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { NextResponse } from "next/server";
 import { hashSync } from "bcryptjs";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { startTestPg, type TestPg } from "./pg-harness";
@@ -229,7 +229,13 @@ describe("card #796 S4: a company's automatic backup", () => {
     // c0fail (first in id order) can't write: its folder is a file.
     mkdirSync(path.join(ROOT, "companies"), { recursive: true });
     writeFileSync(folder("c0fail"), "not a folder");
+    // The run below uses the real clock. Files left by the test above (dated 2026-12-09 and
+    // 2027-01-01) would be removed by the keep rule (one a day) on those real days, so the count
+    // would not grow. Start from an empty folder, so no real date matters.
+    rmSync(folder("cauto"), { recursive: true, force: true });
+    mkdirSync(folder("cauto"), { recursive: true });
     const before = files("cauto").length;
+    expect(before).toBe(0);
     await tickEveryCompany();
     expect((await status("c0fail")).lastAutoError).toMatch(/can't be written/);
     expect(files("cauto").length).toBe(before + 1);
