@@ -104,11 +104,19 @@ describe("YoSched's own confirmation", () => {
   });
   it("Enter presses the button that has focus, and focus starts on Cancel (review #5722)", () => {
     const d = readFileSync(join(__dirname, "../confirm-dialog.tsx"), "utf8");
-    expect(d).toMatch(/if \(act === "pass"\) return;\s*e\.preventDefault\(\);\s*e\.stopImmediatePropagation\(\);\s*if \(act !== "swallow"\) onAnswer\(ask\.id, act === "yes"\);/);
+    expect(d).toMatch(/if \(act === "pass"\) return;\s*e\.preventDefault\(\);\s*e\.stopImmediatePropagation\(\);/);
+    expect(d).toContain('if (act !== "swallow") onAnswer(ask.id, act === "yes");');
     expect(d).toContain("cancelRef.current?.focus();");
     expect(d).toContain('document.activeElement === cancelRef.current ? "cancel" : document.activeElement === approveRef.current ? "approve" : "other"');
     expect(d).toMatch(/<button ref=\{cancelRef\}/);
     expect(d).toMatch(/<button ref=\{approveRef\}/);
+  });
+  it("Tab stays inside the dialog, and focus that lands outside it comes back (card #847)", () => {
+    const d = readFileSync(join(__dirname, "../confirm-dialog.tsx"), "utf8");
+    expect(d).toMatch(/if \(act === "tab"\) \{\s*\(confirmTabTarget\(focusedButton\(\), e\.shiftKey\) === "approve" \? approveRef : cancelRef\)\.current\?\.focus\(\);\s*return;\s*\}/);
+    expect(d).toContain('document.addEventListener("focusin", onFocusIn, true);');
+    expect(d).toContain("if (!boxRef.current?.contains(e.target as Node)) cancelRef.current?.focus();");
+    expect(d).toMatch(/<div ref=\{boxRef\} role="alertdialog"/);
   });
 });
 

@@ -51,11 +51,23 @@ export type ConfirmFocus = "cancel" | "approve" | "other";
 /**
  * Review #5722: what a key does while the dialog is open. Enter presses the button that has focus
  * (never "yes" from Cancel); with focus outside both buttons it answers nothing ("swallow": kept
- * from the grid and any dialog under it). Escape is always "no". Other keys pass through, so Tab
- * moves focus and Space presses the focused button as usual.
+ * from the grid and any dialog under it). Escape is always "no". Tab is kept by the dialog (card
+ * #847: see confirmTabTarget). Other keys pass through, so Space presses the focused button as usual.
  */
-export function confirmKeyAction(key: string, focus: ConfirmFocus): "yes" | "no" | "swallow" | "pass" {
+export function confirmKeyAction(key: string, focus: ConfirmFocus): "yes" | "no" | "swallow" | "tab" | "pass" {
   if (key === "Escape") return "no";
+  if (key === "Tab") return "tab";
   if (key !== "Enter") return "pass";
   return focus === "approve" ? "yes" : focus === "cancel" ? "no" : "swallow";
+}
+
+/**
+ * Card #847: where Tab (or Shift+Tab) moves focus while the dialog is open. It never leaves the
+ * dialog: it cycles between its two buttons; from anywhere else it goes to Cancel (Shift+Tab: to
+ * Approve anyway, the last one).
+ */
+export function confirmTabTarget(focus: ConfirmFocus, shift: boolean): "cancel" | "approve" {
+  if (focus === "cancel") return "approve";
+  if (focus === "approve") return "cancel";
+  return shift ? "approve" : "cancel";
 }

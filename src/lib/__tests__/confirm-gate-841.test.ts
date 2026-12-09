@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { ConfirmGate, confirmKeyAction, type ConfirmAsk } from "../confirm-gate";
+import { ConfirmGate, confirmKeyAction, confirmTabTarget, type ConfirmAsk } from "../confirm-gate";
 
 // Card #841: YoSched's own "Approve anyway?" dialog in place of the browser's confirm box. The
 // question is bound to the operation that asked it: it answers "no" as soon as that operation is
@@ -87,7 +87,24 @@ describe("confirmKeyAction", () => {
   it("Escape is no wherever focus is", () => {
     for (const f of ["cancel", "approve", "other"] as const) expect(confirmKeyAction("Escape", f)).toBe("no");
   });
-  it("other keys pass through (Tab moves focus, Space presses the focused button)", () => {
-    for (const k of ["Tab", " ", "a", "+", "!"]) expect(confirmKeyAction(k, "approve")).toBe("pass");
+  it("other keys pass through (Space presses the focused button)", () => {
+    for (const k of [" ", "a", "+", "!"]) expect(confirmKeyAction(k, "approve")).toBe("pass");
+  });
+  it("Tab is kept by the dialog wherever focus is (card #847)", () => {
+    for (const f of ["cancel", "approve", "other"] as const) expect(confirmKeyAction("Tab", f)).toBe("tab");
+  });
+});
+
+// Card #847: Tab and Shift+Tab never leave the dialog; they cycle between its two buttons.
+describe("confirmTabTarget", () => {
+  it("cycles Cancel and Approve anyway both ways", () => {
+    for (const shift of [false, true]) {
+      expect(confirmTabTarget("cancel", shift)).toBe("approve");
+      expect(confirmTabTarget("approve", shift)).toBe("cancel");
+    }
+  });
+  it("from outside the buttons, Tab goes to Cancel and Shift+Tab to Approve anyway", () => {
+    expect(confirmTabTarget("other", false)).toBe("cancel");
+    expect(confirmTabTarget("other", true)).toBe("approve");
   });
 });
