@@ -112,6 +112,8 @@ import { gridModalOpen } from "@/lib/grid-modal-guard";
 import { ExportDialog } from "./export-dialog";
 import { scopeLabel, scopeMonths, type ExportScope } from "@/lib/export-scope";
 import { MergeFileDialog } from "./merge-file-dialog";
+import type { ExportPreview } from "@/lib/merge-export-diff";
+import { changesWord, outboundMarks, previewAnswerApplies, previewSummary } from "@/lib/merge-preview-text";
 import { fileChangeMarks, type FileMark, type PendingView } from "@/lib/file-change-marks";
 import { decidedText, planFileDecisions, targetCells } from "@/lib/file-change-decide";
 import { barModeOf, monthParam, monthToRestore, plusBangTarget, requestsBeyondCells, selectAllCleanup, selectAllKeys, sameKeys, type BarMode } from "@/lib/approval-bar";
@@ -1263,6 +1265,45 @@ export function ScheduleGrid({
     ? fileChangeMarks(pendingView, (id) => shiftTypeMap.get(id)?.code ?? "?", (sid, d) => assignmentMap.get(`${sid}:${d}`)?.shiftTypeId ?? null)
     : new Map<string, FileMark>()), [showFileChanges, liveMode, pendingView, shiftTypeMap, assignmentMap]);
   const fileMarksRef = useRef(fileMarks);
+  // Card #842: what "Download the merged file" will change in the file, asked in the merge panel.
+  // It is kept with the same file and choices, asked again once the schedule's cells settle after a
+  // change, and dropped with FM off or in Live; a late or failed answer never leaves old marks.
+  const [outbound, setOutbound] = useState<{ preview: ExportPreview; rebuild: () => FormData } | null>(null);
+  const [outboundNote, setOutboundNote] = useState<string | null>(null);
+  const outboundSeq = useRef(0);
+  const outboundAsked = useRef<typeof assignmentMap | null>(null);
+  useEffect(() => {
+    if (showFileChanges && !liveMode) return;
+    outboundSeq.current++;
+    setOutbound(null);
+    setOutboundNote(null);
+  }, [showFileChanges, liveMode]);
+  useEffect(() => {
+    if (!outbound || !showFileChanges || liveMode) return;
+    if (outboundAsked.current === assignmentMap) return; // the cells it was asked for
+    const my = ++outboundSeq.current;
+    const ac = new AbortController();
+    const t = setTimeout(() => {
+      void (async () => {
+        try {
+          const r = await fetch("/api/schedule/merge/export/preview", { method: "POST", body: outbound.rebuild(), signal: ac.signal });
+          const b = await r.json().catch(() => null);
+          if (!previewAnswerApplies(my, outboundSeq.current, showFileChangesRef.current, liveModeRef.current)) return;
+          outboundAsked.current = assignmentMap;
+          if (!r.ok || !b?.preview) { setOutbound(null); setOutboundNote("Could not refresh what the file will change. Show it again from Merge with a file."); return; }
+          setOutbound({ preview: b.preview as ExportPreview, rebuild: outbound.rebuild });
+          setOutboundNote(null);
+        } catch (e) {
+          if (e instanceof DOMException && e.name === "AbortError") return;
+          if (!previewAnswerApplies(my, outboundSeq.current, showFileChangesRef.current, liveModeRef.current)) return;
+          setOutbound(null);
+          setOutboundNote("Could not refresh what the file will change. Show it again from Merge with a file.");
+        }
+      })();
+    }, 1500);
+    return () => { clearTimeout(t); ac.abort(); };
+  }, [outbound, assignmentMap, showFileChanges, liveMode]);
+  const outMarks = useMemo(() => (outbound && showFileChanges && !liveMode ? outboundMarks(outbound.preview) : new Map<string, string>()), [outbound, showFileChanges, liveMode]);
   useEffect(() => { fileMarksRef.current = fileMarks; }, [fileMarks]);
   // Card #648 slice 4: the conflict panel of one cell's file changes (a click on its mark). It is
   // bound to the cell and the days it was opened for, and to its own id, so a late reply never
@@ -4826,6 +4867,12 @@ export function ScheduleGrid({
             FM
           </button>
         )}
+        {/* Card #842: how many cells "Download the merged file" will change (teal "code →" marks). */}
+        {canEdit && showFileChanges && !liveMode && (outbound || outboundNote) && (
+          <span data-out-summary className="text-xs text-teal-300" title={outbound ? previewSummary(outbound.preview) : undefined}>
+            {outboundNote ?? `File: ${changesWord(outbound!.preview.total)}${outbound!.preview.truncated ? " (not all marked)" : ""}`}
+          </span>
+        )}
         {/* Card #841: the approval bar, for file merge (FM, orange) or requests (violet); FM wins when both are on.
             Approve (+) and Reject (!) act on the selected cells only; Select all selects every cell of the
             shown month holding an undecided item of that kind, and goes away with its mode. */}
@@ -5401,6 +5448,7 @@ export function ScheduleGrid({
                     // elements that carry their own tooltips, so skip those.
                     // Card #648: a pending file change on this cell (FM); none in Live mode.
                     const fileMark = fileMarks.get(cellKey);
+                    const outMark = outMarks.get(cellKey);
                     const markOpens = !!fileMark && panelOpens({ canEdit, liveMode, showFileChanges }, fileMarks, cellKey);
                     const fileNotes = filePlaces.cellNotes.get(cellKey);
                     const showEmptyTip = !a && !isSaving && !reqSummary && !fileMark;
@@ -5502,6 +5550,19 @@ export function ScheduleGrid({
                             onMouseLeave={() => setTooltip(null)}
                           >
                             {fileMark.kind === "files-disagree" ? "≠" : ""}{fileMark.label}
+                          </span>
+                        )}
+                        {outMark !== undefined && (
+                          // Card #842: the merged file will hold YoSched's value here, bottom-left
+                          // (the file's own proposal stays bottom-right); never printed.
+                          <span
+                            data-out-mark
+                            data-print-hide
+                            className="absolute bottom-0 left-0 px-0.5 text-[8px] font-bold leading-none text-teal-400"
+                            onMouseEnter={(e) => showTip(setTooltip, `The merged file will get ${outMark === "" ? "a blank" : `"${outMark}"`} here.`, e)}
+                            onMouseLeave={() => setTooltip(null)}
+                          >
+                            code →
                           </span>
                         )}
                         {fileNotes && (
@@ -6111,6 +6172,7 @@ export function ScheduleGrid({
         <MergeFileDialog
           onClose={() => setShowMerge(false)}
           onStaged={() => { setFileChangesShown(true); setFileRefresh((n) => n + 1); }}
+          onPreview={(p) => { outboundSeq.current++; outboundAsked.current = p ? assignmentMap : null; setOutbound(p); setOutboundNote(null); if (p) setFileChangesShown(true); }}
           staff={staff}
           shiftTypes={shiftTypes}
         />

@@ -6,7 +6,7 @@
  * here says the file was saved anywhere (that is for the user to confirm, slice 6b-2).
  */
 import { readScheduleFile } from "./merge-file-read";
-import { mergeFileName, readLimitsFrom, type MergeSettings } from "./merge-settings";
+import { mergeFileName, ownLayoutReadSettings, readLimitsFrom, type MergeSettings } from "./merge-settings";
 import { inReviewSnapshot } from "./merge-context";
 import { loadExportInput } from "./export-input-db";
 import { buildYoSchedCsvRows, buildYoSchedXlsx, monthsTouched, printedSpan } from "./merge-export";
@@ -15,6 +15,7 @@ import { wallClock } from "./time-zone";
 import { computeReview, NOTHING_COMPARED, loadMergeData } from "./merge-review-run";
 import { buildOriginal } from "./merge-original";
 import { sentCellsOriginal, sentCellsYoSched, type SentCell } from "./merge-sent";
+import { diffExport, type ExportPreview } from "./merge-export-diff";
 
 const MB = 1024 * 1024;
 export const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -32,7 +33,10 @@ export type ExportOut = { ok: true; bytes: Uint8Array; name: string; mime: strin
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
-export async function runExport(a: ExportArgs, now: Date = new Date()): Promise<ExportOut> {
+/** What the build read, for a preview of the file it makes (card #842). */
+type Built = { sheets: import("./merge-file-read").RawSheet[]; data: import("./merge-review-run").MergeData; span: { start: string; end: string } };
+
+export async function runExport(a: ExportArgs, now: Date = new Date(), seen?: (b: Built) => void): Promise<ExportOut> {
   const read = await readScheduleFile(a.fileName, a.bytes, readLimitsFrom(a.settings));
   if (!read.ok) return { ok: false, status: 400, error: read.error };
   const months = monthsTouched(a.range);
@@ -56,6 +60,7 @@ export async function runExport(a: ExportArgs, now: Date = new Date()): Promise<
   const c = computeReview({ fileName: a.fileName, bytes: a.bytes, range: a.range, fileId: a.fileId ?? null, columns: a.columns, dateCols: a.dateCols, codes: a.codes, names: a.names, settings: a.settings }, read.sheets, "", data, { defaults: true });
   if (!c.ok) return { ok: false, status: c.status, error: c.error };
   if (c.match.datesSeen.length === 0) return { ok: false, status: 400, error: NOTHING_COMPARED };
+  seen?.({ sheets: read.sheets, data, span });
   const sentFor = (cells: SentCell[]): ExportSent | null => (named && a.fileId ? { fileId: a.fileId, layout: original ? "original" : "yosched", cells } : null);
 
   if (original) {
@@ -85,4 +90,29 @@ export async function runExport(a: ExportArgs, now: Date = new Date()): Promise<
 export function contentDisposition(name: string): string {
   const ascii = name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
+}
+
+/** Card #842: what "Download the merged file" would change in the upload, read from the file the
+ *  download builds (every step a download takes, its refusals included), compared with the upload
+ *  over the whole printed span (review #5762). Nothing is recorded. */
+export async function previewExport(a: ExportArgs, now: Date = new Date()): Promise<{ ok: true; preview: ExportPreview } | { ok: false; status: number; error: string }> {
+  let built: Built | null = null;
+  const r = await runExport(a, now, (b) => { built = b; });
+  if (!r.ok) return r;
+  const b = built as Built | null;
+  if (!b) return { ok: false, status: 500, error: "The merged file could not be compared." };
+  const original = a.settings.outputFormat === "original";
+  // The download is always the upload's own kind (a CSV for a CSV, Excel for Excel); read under the
+  // upload's name, a CSV's one sheet keeps the upload's sheet name, so the files compare place by place.
+  const out = await readScheduleFile(a.fileName, r.bytes, { ...readLimitsFrom(a.settings), maxBytes: a.settings.maxUploadMb * 4 * MB });
+  if (!out.ok) return { ok: false, status: 500, error: "The merged file could not be read back to compare it." };
+  // Both files are matched over the whole span the download prints (whole months, spill days).
+  const args = { fileName: a.fileName, bytes: a.bytes, range: b.span, fileId: a.fileId ?? null, columns: a.columns, dateCols: a.dateCols, codes: a.codes, names: a.names, settings: a.settings };
+  const up = computeReview(args, b.sheets, "", b.data, { defaults: true });
+  // YoSched's own layout is read as YoSched wrote it: its own columns, headers and names, never the
+  // choices and settings that read the department's file (review #5771).
+  const own = original ? args : { ...args, columns: undefined, dateCols: undefined, codes: undefined, names: undefined, settings: ownLayoutReadSettings(a.settings) };
+  const down = computeReview({ ...own, bytes: r.bytes }, out.sheets, "", b.data, { defaults: true });
+  if (!up.ok || !down.ok) return { ok: false, status: 500, error: "The merged file could not be compared." };
+  return { ok: true, preview: diffExport({ layout: original ? "original" : "yosched", upload: b.sheets, output: out.sheets, uploadMatch: up.match, outputMatch: down.match, limit: a.settings.maxCells }) };
 }

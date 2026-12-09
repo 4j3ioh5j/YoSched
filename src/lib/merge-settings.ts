@@ -263,6 +263,24 @@ export function mergeSettingsFromRow(row: Record<string, unknown> | null | undef
   return s;
 }
 
+/** Card #842 (review #5771): the settings that read a file YoSched wrote in its own layout. The
+ *  department's settings for reading its files (headers, date formats, sheet names, how people are
+ *  named, list separators) describe their files, not YoSched's; every other setting is kept. */
+export function ownLayoutReadSettings(s: MergeSettings): MergeSettings {
+  const d = MERGE_SETTINGS_DEFAULTS;
+  return {
+    ...s,
+    staffMatchKey: d.staffMatchKey,
+    dateHeaders: [...d.dateHeaders],
+    dayHeaders: [...d.dayHeaders],
+    dateFormats: [...d.dateFormats],
+    dayColumn: d.dayColumn,
+    sheetNamePattern: d.sheetNamePattern,
+    headerSearchRows: d.headerSearchRows,
+    nameSeparators: d.nameSeparators,
+  };
+}
+
 /** What the matcher (slice 1) is given. Empty lists and null mean the export's own. */
 export function matchSettingsFrom(s: MergeSettings, dateColumnFormat: DateColumnFormat): MatchSettings {
   const d = defaultMatchSettings(dateColumnFormat);

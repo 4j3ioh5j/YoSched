@@ -7,7 +7,14 @@ import { join } from "node:path";
 // lands only while its sequence number is still the newest.
 
 const src = readFileSync(join(__dirname, "../merge-file-dialog.tsx"), "utf8");
-const body = (start: string, end: string) => { const i = src.indexOf(start); return src.slice(i, src.indexOf(end, i)); };
+// A marker that is not found fails the test (a missing end once read to the end of the file).
+const body = (start: string, end: string) => {
+  const i = src.indexOf(start);
+  if (i < 0) throw new Error(`start marker not found: ${start}`);
+  const j = src.indexOf(end, i);
+  if (j < 0) throw new Error(`end marker not found after ${start}: ${JSON.stringify(end)}`);
+  return src.slice(i, j);
+};
 
 describe("the merge dialog drops stale replies", () => {
   it("a reply is used only while its request is the newest", () => {
@@ -36,7 +43,7 @@ describe("the merge dialog after Apply", () => {
     expect(body("const close = ", ";\n")).toMatch(/if \(scheduleChanged\.current\) \{ window\.location\.reload\(\); return; \}/);
     expect(body("if (r.ok) {", "return;")).toMatch(/scheduleChanged\.current = true;/);
     // invalidate() (a date, file or mapping change) must never clear it.
-    expect(body("const invalidate = useCallback", "}, [])")).not.toMatch(/scheduleChanged/);
+    expect(body("const invalidate = useCallback", "}, [dropPreview])")).not.toMatch(/scheduleChanged/);
   });
 });
 

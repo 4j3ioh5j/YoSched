@@ -13,6 +13,8 @@ import { browserExportEnv, startDownloads, type ExportOutcome } from "@/lib/save
 import { bulkPick, placedValue, type ReviewPick } from "@/lib/merge-review";
 import type { DiffRow } from "@/lib/merge-file-diff";
 import { buttonClass } from "@/components/ui/button";
+import type { ExportPreview } from "@/lib/merge-export-diff";
+import { changesWord, previewSummary } from "@/lib/merge-preview-text";
 import { groupUnmatched, isFileHeader, keepPickedNames, listsOnlyText, noColumnText, rememberAliasBodies, rememberCodeBodies, rememberedCodeFor, rememberedNameFor, type NoColumn, type OnlyInLists } from "@/lib/merge-dialog-text";
 
 type Warning = { kind: string; id: string; blocking: boolean; message: string };
@@ -72,8 +74,11 @@ const BTN = "px-3 py-1.5 text-xs rounded disabled:opacity-40";
 const pickId = (p: ReviewPick) => (typeof p === "object" ? `option:${p.option}` : p);
 const pickFrom = (v: string): ReviewPick => (v.startsWith("option:") ? { option: Number(v.slice(7)) } : (v as ReviewPick));
 
-export function MergeFileDialog({ onClose, onStaged, staff, shiftTypes }: {
+export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftTypes }: {
   onClose: () => void;
+  /** Card #842: what the merged file will change, and how to ask again (the same file and choices);
+   *  null when it no longer holds (a new file or choice, Apply, Undo), so the schedule drops it too. */
+  onPreview?: (p: { preview: ExportPreview; rebuild: () => FormData } | null) => void;
   /** Card #648: the file's differences were stored as changes shown on the schedule. */
   onStaged?: (r: { pending: number; notes: number; rejectedEarlier: number }) => void;
   staff: readonly Person[];
@@ -127,6 +132,22 @@ export function MergeFileDialog({ onClose, onStaged, staff, shiftTypes }: {
   const [download, setDownload] = useState<ExportOutcome | null>(null);
   const dlSeq = useRef(0);
   const dlAbort = useRef<AbortController | null>(null);
+  // Card #842: what "Download the merged file" will change, for the file and choices as they were asked.
+  const [preview, setPreview] = useState<ExportPreview | null>(null);
+  const [previewing, setPreviewing] = useState(false);
+  const pvSeq = useRef(0);
+  const pvAbort = useRef<AbortController | null>(null);
+  const onPreviewRef = useRef(onPreview);
+  useEffect(() => { onPreviewRef.current = onPreview; }, [onPreview]);
+  /** Review #5771: the preview no longer holds. Drop it here, its pending request, and the copy the
+   *  schedule marks from, never one of them only. */
+  const dropPreview = useCallback(() => {
+    pvSeq.current++;
+    pvAbort.current?.abort();
+    setPreviewing(false);
+    setPreview(null);
+    onPreviewRef.current?.(null);
+  }, []);
   const dlOutcome = useRef<ExportOutcome | null>(null);
   useEffect(() => () => { dlAbort.current?.abort(); dlOutcome.current?.release(); }, []);
   const seq = useRef(0);
@@ -163,10 +184,11 @@ export function MergeFileDialog({ onClose, onStaged, staff, shiftTypes }: {
     dlSeq.current++;
     dlAbort.current?.abort();
     setDownloading(false);
+    dropPreview();
     setApplied(false);
     setBusy(false);
     setReview(null);
-  }, []);
+  }, [dropPreview]);
 
   async function post(withPicks: boolean) {
     if (!file || !range.start || !range.end) return;
@@ -292,6 +314,8 @@ export function MergeFileDialog({ onClose, onStaged, staff, shiftTypes }: {
     // A merged file still being made, or already downloaded, would lack this merge: drop them.
     dlSeq.current++; dlAbort.current?.abort(); dlOutcome.current?.release(); dlOutcome.current = null; setDownload(null);
     setDownloading(false);
+    // So would what it will change (review #5771): asked again, it shows the merged schedule.
+    dropPreview();
     const form = new FormData();
     form.set("file", file, file.name);
     form.set("rangeStart", range.start);
@@ -405,13 +429,10 @@ export function MergeFileDialog({ onClose, onStaged, staff, shiftTypes }: {
     }
   }
 
-  async function downloadMerged() {
-    if (!file || !range.start || !range.end) return;
-    const my = ++dlSeq.current;
-    dlAbort.current?.abort();
-    const ac = new AbortController();
-    dlAbort.current = ac;
+  /** The download's own form (card #842: the preview sends the very same one). */
+  function exportForm(): FormData {
     const form = new FormData();
+    if (!file) return form;
     form.set("file", file, file.name);
     form.set("rangeStart", range.start);
     form.set("rangeEnd", range.end);
@@ -421,6 +442,40 @@ export function MergeFileDialog({ onClose, onStaged, staff, shiftTypes }: {
     if (Object.keys(dateCols).length) form.set("dateCols", JSON.stringify(dateCols));
     if (Object.keys(codes).length) form.set("codes", JSON.stringify(codes));
     if (Object.keys(names).length) form.set("names", JSON.stringify(names));
+    return form;
+  }
+
+  async function previewMerged() {
+    if (!file || !range.start || !range.end) return;
+    const my = ++pvSeq.current;
+    pvAbort.current?.abort();
+    const ac = new AbortController();
+    pvAbort.current = ac;
+    const form = exportForm();
+    const rebuild = () => { const f = new FormData(); form.forEach((v, k) => f.append(k, v)); return f; };
+    setPreviewing(true);
+    setError(null);
+    try {
+      const r = await fetch("/api/schedule/merge/export/preview", { method: "POST", body: form, signal: ac.signal });
+      const b = await r.json().catch(() => null);
+      if (my !== pvSeq.current || !mounted.current) return;
+      if (!r.ok || !b?.preview) { setPreview(null); setError(b?.error ?? `The server answered ${r.status}.`); return; }
+      setPreview(b.preview as ExportPreview);
+      onPreview?.({ preview: b.preview as ExportPreview, rebuild });
+    } catch (e) {
+      if (my === pvSeq.current && mounted.current && !(e instanceof DOMException && e.name === "AbortError")) setError(e instanceof Error ? e.message : "YoSched could not tell what the file will change.");
+    } finally {
+      if (my === pvSeq.current && mounted.current) setPreviewing(false);
+    }
+  }
+
+  async function downloadMerged() {
+    if (!file || !range.start || !range.end) return;
+    const my = ++dlSeq.current;
+    dlAbort.current?.abort();
+    const ac = new AbortController();
+    dlAbort.current = ac;
+    const form = exportForm();
     setDownloading(true);
     setError(null);
     try {
@@ -472,6 +527,7 @@ export function MergeFileDialog({ onClose, onStaged, staff, shiftTypes }: {
 
   async function undo(run: HistoryRun) {
     if (!window.confirm(`Undo the merge of ${run.fileLabel} (${run.rangeStart} to ${run.rangeEnd})? Cells changed since the merge are left as they are.`)) return;
+    dropPreview(); // the schedule it was read from changes (review #5771)
     setApplying(true);
     setError(null);
     try {
@@ -841,11 +897,15 @@ export function MergeFileDialog({ onClose, onStaged, staff, shiftTypes }: {
             </div>
             <div className="flex flex-wrap items-center gap-3">
               <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} disabled={notCompared || downloading || applying} onClick={() => void downloadMerged()}>
-                {downloading ? "Making the file…" : "Download the merged file"}
+                {downloading ? "Making the file…" : preview ? `Download the merged file (${changesWord(preview.total)})` : "Download the merged file"}
+              </button>
+              <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} disabled={notCompared || previewing || applying} onClick={() => void previewMerged()}>
+                {previewing ? "Comparing…" : "Show what the file will change"}
               </button>
               {applied && <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} onClick={() => window.location.reload()}>Reload the schedule</button>}
               {download?.retry.map((f) => <a key={f.url} href={f.url} download={f.name} className={buttonClass("secondary", "small")}>{f.name}</a>)}
             </div>
+            {preview && <p className="text-xs text-teal-300" data-merge-preview>{previewSummary(preview)}</p>}
             <p className="text-xs text-slate-500">
               The merged file holds YoSched&apos;s values as they are when you download it{applied ? ", this merge included" : ""}
               {start?.outputFormat === "original"
