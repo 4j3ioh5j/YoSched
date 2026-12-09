@@ -113,7 +113,10 @@ import { ExportDialog } from "./export-dialog";
 import { scopeLabel, scopeMonths, type ExportScope } from "@/lib/export-scope";
 import { MergeFileDialog } from "./merge-file-dialog";
 import { fileChangeMarks, type FileMark, type PendingView } from "@/lib/file-change-marks";
-import { decidedText, fileKeysTarget, planFileDecisions, targetCells } from "@/lib/file-change-decide";
+import { decidedText, planFileDecisions, targetCells } from "@/lib/file-change-decide";
+import { barModeOf, monthParam, monthToRestore, plusBangTarget, requestsBeyondCells, selectAllCleanup, selectAllKeys, sameKeys, type BarMode } from "@/lib/approval-bar";
+import { ConfirmGate, type ConfirmAsk } from "@/lib/confirm-gate";
+import { ConfirmDialog } from "./confirm-dialog";
 import { sendFileBatches, type SendDeps } from "@/lib/file-change-send";
 import { panelModel, panelOpens, type PanelAction } from "@/lib/file-change-panel";
 import { placeFileChanges } from "@/lib/file-change-places";
@@ -304,6 +307,7 @@ type Props = {
   currentVersions?: CurrentVersionMeta[];
   scheduleRequests?: GridRequest[];
   mutedAlertKeys?: string[]; // alert keys muted by any login (shared, single-tenant)
+  initialMonth?: { year: number; month: number } | null; // card #841: the page address's ?month
 };
 
 // The current (last saved/restored) version for a calendar month. snapshotHash
@@ -533,6 +537,7 @@ export function ScheduleGrid({
   currentVersions = [],
   scheduleRequests = [],
   mutedAlertKeys = [],
+  initialMonth = null,
 }: Props) {
   const { zone, loaded: zoneLoaded } = useTimeZone(); // card #320
   const dateFormat = (dateFormatProp || DEFAULT_DATE_FORMAT) as DateFormatKey;
@@ -541,8 +546,11 @@ export function ScheduleGrid({
   // its local-midnight Date for the helpers that read local fields.
   const todayStr = useZonedToday(zone, zoneLoaded);
   const todayDate = todayStr ? parseDate(todayStr) : today;
-  const [viewYear, setViewYear] = useState(today.getFullYear());
-  const [viewMonth, setViewMonth] = useState(today.getMonth());
+  // Card #841: the page address's ?month starts the grid on that month, on the server and the
+  // first paint alike (no flash of today's month after a reload).
+  const [viewYear, setViewYear] = useState(() => initialMonth?.year ?? today.getFullYear());
+  const [viewMonth, setViewMonth] = useState(() => initialMonth?.month ?? today.getMonth());
+  const initialMonthRef = useRef(initialMonth ?? null);
   // Remember the viewed month across in-app navigation: returning to the schedule from
   // another tab (Requests/Settings/…) restores the month you left on. sessionStorage is
   // per browser-tab session, so a brand-new tab still opens on the current month. Restored
@@ -551,18 +559,13 @@ export function ScheduleGrid({
   useLayoutEffect(() => {
     if (typeof window === "undefined") return;
     try {
-      const raw = schedGet(sessionStorage, "yosched:viewMonth");
-      if (!raw) return;
-      const saved = JSON.parse(raw);
-      if (
-        Number.isInteger(saved?.year) && saved.year >= 2000 && saved.year <= 2100 &&
-        Number.isInteger(saved?.month) && saved.month >= 0 && saved.month <= 11
-      ) {
-        setViewYear(saved.year);
-        setViewMonth(saved.month);
+      const restore = monthToRestore(initialMonthRef.current, schedGet(sessionStorage, "yosched:viewMonth"));
+      if (restore) {
+        setViewYear(restore.year);
+        setViewMonth(restore.month);
       }
     } catch {
-      /* ignore malformed storage */
+      /* ignore storage failures (private mode) */
     }
   }, []);
   useEffect(() => {
@@ -572,7 +575,21 @@ export function ScheduleGrid({
     } catch {
       /* ignore storage failures (private mode / quota) */
     }
+    // Card #841: the month stays in the page address (other parameters kept), so a reload opens on it.
+    try {
+      const url = new URL(window.location.href);
+      const m = monthParam(viewYear, viewMonth);
+      if (url.searchParams.get("month") !== m) {
+        url.searchParams.set("month", m);
+        window.history.replaceState(window.history.state, "", url);
+      }
+    } catch {
+      /* an address the browser refuses to rewrite: the tab's memory still restores the month */
+    }
   }, [viewYear, viewMonth]);
+  const viewKey = monthParam(viewYear, viewMonth);
+  const viewKeyRef = useRef(viewKey);
+  useEffect(() => { viewKeyRef.current = viewKey; }, [viewKey]);
   const [localAssignments, setLocalAssignments] = useState(initialAssignments);
   const [localRequests, setLocalRequests] = useState<GridRequest[]>(scheduleRequests);
   const [requestError, setRequestError] = useState<string | null>(null);
@@ -599,7 +616,7 @@ export function ScheduleGrid({
       return next;
     });
   }, []);
-  // Card #648: file changes shown on the schedule ("FL"): a display toggle beside RQ, remembered
+  // Card #648: file changes shown on the schedule ("FM", file merge; card #841: was FM): a display toggle beside RQ, remembered
   // per browser; off on the server and the first render, restored before paint.
   const [showFileChanges, setShowFileChanges] = useState(false);
   const showFileChangesRef = useRef(false);
@@ -1222,8 +1239,8 @@ export function ScheduleGrid({
     for (const st of shiftTypes) map.set(st.id, st);
     return map;
   }, [shiftTypes]);
-  // Card #648: the pending file changes of the shown days. Read only while FL is on, outside Live,
-  // for someone who may merge; a reply for other days, or after FL was turned off, is dropped.
+  // Card #648: the pending file changes of the shown days. Read only while FM is on, outside Live,
+  // for someone who may merge; a reply for other days, or after FM was turned off, is dropped.
   const fileFrom = renderDates[0];
   const fileTo = renderDates[renderDates.length - 1];
   useEffect(() => {
@@ -1250,7 +1267,7 @@ export function ScheduleGrid({
   // Card #648 slice 4: the conflict panel of one cell's file changes (a click on its mark). It is
   // bound to the cell and the days it was opened for, and to its own id, so a late reply never
   // lands in another cell's panel. It shows only while that cell still has a mark, outside Live,
-  // with FL on; otherwise its state is dropped (and so is a reply still on its way).
+  // with FM on; otherwise its state is dropped (and so is a reply still on its way).
   const [filePanel, setFilePanel] = useState<{ id: number; key: string; from: string; to: string; busy: boolean; message: string | null } | null>(null);
   const filePanelRef = useRef<typeof filePanel>(null);
   const filePanelSeq = useRef(0);
@@ -1260,7 +1277,7 @@ export function ScheduleGrid({
   }, [fileFrom, fileTo, setFilePanelState]);
   const filePanelOpen = !!filePanel && filePanel.from === fileFrom && filePanel.to === fileTo && panelOpens({ canEdit, liveMode, showFileChanges }, fileMarks, filePanel.key);
   useEffect(() => {
-    // Dropping a panel whose cell, days or mode moved on (Live, another month, FL off, mark gone).
+    // Dropping a panel whose cell, days or mode moved on (Live, another month, FM off, mark gone).
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (filePanel && !filePanelOpen) setFilePanelState(null);
   }, [filePanel, filePanelOpen, setFilePanelState]);
@@ -1732,7 +1749,12 @@ export function ScheduleGrid({
   }, [filePlaces, canEdit, liveMode, showFileChanges, fileMarks, openFilePanel, fileFrom, fileTo]);
   // Card #299: any modal over the grid suppresses its keyboard and clipboard handlers (the
   // file-change list counts as the file panel).
-  const modalOpen = gridModalOpen({ showVersions, showAlerts, showHelp, showExport, showMerge, showIoMenu: ioMenuOpen, showFilePanel: filePanelOpen || fileGroupOpen });
+  // Card #841: YoSched's own confirmation (file changes that break rules); a modal like the others.
+  const [confirmAsk, setConfirmAsk] = useState<ConfirmAsk | null>(null);
+  const confirmGate = useMemo(() => new ConfirmGate(setConfirmAsk), []);
+  useEffect(() => () => confirmGate.cancel(), [confirmGate]);
+  const answerConfirm = useCallback((id: number, yes: boolean) => confirmGate.answer(id, yes), [confirmGate]);
+  const modalOpen = gridModalOpen({ showVersions, showAlerts, showHelp, showExport, showMerge, showIoMenu: ioMenuOpen, showFilePanel: filePanelOpen || fileGroupOpen, showConfirm: !!confirmAsk });
   // Card #345: the last shown staff column draws the divider before the extra columns.
   const lastStaffId = gridStaff.length > 0 ? gridStaff[gridStaff.length - 1].id : null;
   // Card #343: whenever the shown staff change (an edit hides a column in this view, or the
@@ -1956,6 +1978,7 @@ export function ScheduleGrid({
   // a column that gets suppressed. Done in the event handlers (not an effect) to
   // avoid setState-in-effect cascades.
   function clearColFocus() {
+    selectAllOwnerRef.current = null; // card #841: a Select all belongs to its month
     setActiveCol(null);
     setActiveDedCol(null);
     setSelection(new Set());
@@ -2765,8 +2788,8 @@ export function ScheduleGrid({
         e.preventDefault();
         // Card #648 slice 3: with file changes shown and one in a target cell, "+" / "!" decide the
         // file changes INSTEAD of requests, never both (review #3841); "^" only resets requests.
-        const keyCells = targetCells(selection, activeCol, activeRow);
-        if (e.key !== "^" && fileKeysTarget(showFileChangesRef.current, fileMarksRef.current, keyCells)) {
+        // Card #841: with FM on, + and ! always decide file changes (FM wins over requests).
+        if (plusBangTarget(e.key, barModeRef.current) === "file") {
           void fileDecideRef.current(e.key === "+" ? "approve" : "reject");
           return;
         }
@@ -3806,35 +3829,44 @@ export function ScheduleGrid({
       setRequestError(requestFailureText({ failed, busy, busyText, verb }));
     } else if (flagged > 0) {
       setRequestError(requestFlaggedText(flagged, flaggedReason));
+    } else if (target !== "pending") {
+      // Card #841: a request is decided as a whole; say so when it reaches past the selection
+      // (another month included).
+      const decided = ops.filter((o) => explicit.includes(o.id)).map((o) => o.id);
+      const beyond = requestsBeyondCells(localRequests, decided, cells);
+      if (beyond > 0) setPasteToast(`${target === "approved" ? "Approved" : "Denied"} ${beyond === 1 ? "1 request" : `${beyond} requests`} as a whole, including ${beyond === 1 ? "its days" : "their days"} outside the selection.`);
     }
   }, [selection, activeCol, activeRow, localRequests]);
   const requestApproveRef = useRef(handleRequestSetStatus);
   useEffect(() => { requestApproveRef.current = handleRequestSetStatus; }, [handleRequestSetStatus]);
 
-  // Card #648 slice 3: Approve / Reject the file changes (FL marks) in the selected cells, like
-  // requests ("+" / "!" while FL is on). One request per upload, each with its own key; the server
+  // Card #648 slice 3: Approve / Reject the file changes (FM marks) in the selected cells, like
+  // requests ("+" / "!" while FM is on). One request per upload, each with its own key; the server
   // checks everything again. Unseen rule warnings are confirmed once and sent back as seen. Written
   // cells reload the page (as a merge does); otherwise the marks are read again.
   const fileDeciding = useRef(false);
   const FILE_WROTE_IN_LIVE = "The file changes were written to the schedule. Leave Live mode and reload the page to see them.";
-  const fileSendDeps = useMemo<SendDeps>(() => ({
+  // Card #841: the rule warning is YoSched's own dialog, bound to the operation's own check (alive).
+  const fileSendDeps = useCallback((alive: () => boolean): SendDeps => ({
     post: async (body) => {
       const r = await fetch("/api/schedule/merge/pending/decide", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       return { ok: r.ok, status: r.status, json: await r.json().catch(() => null) };
     },
-    confirm: (text) => window.confirm(text),
+    confirm: (text) => confirmGate.ask(text, alive),
     key: () => crypto.randomUUID(),
-  }), []);
+  }), [confirmGate]);
   const handleFileDecide = useCallback(async (action: "approve" | "reject") => {
     if (fileDeciding.current || liveModeRef.current || !canEdit) return;
     const cells = targetCells(selection, activeCol, activeRow);
     // Classed against what the page shows now: a change that became a conflict needs a choice.
     const plan = planFileDecisions(fileMarks, cells, action, (sid, d) => assignmentMap.get(`${sid}:${d}`)?.shiftTypeId ?? null);
-    if (plan.batches.length === 0) { if (plan.needChoice) setPasteToast(decidedText({}, plan.needChoice)); return; }
+    if (plan.batches.length === 0) { setPasteToast(plan.needChoice ? decidedText({}, plan.needChoice) : "No file change to decide in the selected cells."); return; }
     fileDeciding.current = true;
+    // Checked before every prompt and send, and while the dialog is open: FM off, Live, another month.
+    const alive = () => printMountedRef.current && !liveModeRef.current && showFileChangesRef.current && viewKeyRef.current === viewKey;
     let r: Awaited<ReturnType<typeof sendFileBatches>>;
     try {
-      r = await sendFileBatches(plan.batches, fileSendDeps, () => printMountedRef.current && !liveModeRef.current);
+      r = await sendFileBatches(plan.batches, fileSendDeps(alive), alive);
     } finally {
       fileDeciding.current = false;
     }
@@ -3850,9 +3882,54 @@ export function ScheduleGrid({
     }
     setFileRefresh((n) => n + 1);
     setPasteToast(problem ?? decidedText(total, plan.needChoice));
-  }, [canEdit, selection, activeCol, activeRow, fileMarks, assignmentMap, fileSendDeps]);
+  }, [canEdit, selection, activeCol, activeRow, fileMarks, assignmentMap, fileSendDeps, viewKey]);
   const fileDecideRef = useRef(handleFileDecide);
   useEffect(() => { fileDecideRef.current = handleFileDecide; }, [handleFileDecide]);
+  // Card #841: an open confirmation answers "no" once its operation is no longer valid. After the
+  // effects that update the refs its check reads (liveModeRef, showFileChangesRef, viewKeyRef).
+  useEffect(() => { confirmGate.recheck(); }, [confirmGate, showFileChanges, liveMode, viewKey, filePanel]);
+
+  // Card #841: one approval bar for requests and file merge. FM wins when both are on; named apart
+  // from requestMode (request entry with "/"). Approve / Reject act on the selection only.
+  const barMode = barModeOf({ canEdit, liveMode, showFileChanges, showRequests });
+  const barModeRef = useRef<BarMode>(barMode);
+  useEffect(() => { barModeRef.current = barMode; }, [barMode]);
+  const barTarget = !activeDedCol && (selection.size > 0 || !!(activeRow && activeCol));
+  const barDecide = useCallback((yes: boolean) => {
+    if (barMode === "file") void fileDecideRef.current(yes ? "approve" : "reject");
+    else if (barMode === "requests") void requestApproveRef.current(yes ? "approved" : "declined");
+  }, [barMode]);
+  // Select all: every cell of the shown month, in a shown column, holding an undecided item of the mode.
+  const selectAllOwnerRef = useRef<{ mode: BarMode; keys: ReadonlySet<string> } | null>(null);
+  const selectAllSet = useMemo(() => selectAllKeys(barMode, {
+    year: viewYear, month: viewMonth,
+    shownStaffIds: gridStaff.map((p) => p.id),
+    fileMarkKeys: fileMarks.keys(),
+    requests: localRequests,
+    requestFilter,
+  }), [barMode, viewYear, viewMonth, gridStaff, fileMarks, localRequests, requestFilter]);
+  const allSelected = selectAllSet.size > 0 && sameKeys(selection, selectAllSet);
+  const toggleSelectAll = useCallback(() => {
+    if (allSelected) {
+      setSelection(new Set());
+      setSelectionAnchor(null);
+      selectAllOwnerRef.current = null;
+      return;
+    }
+    setSelectionAnchor(null);
+    setActiveDedCol(null);
+    setDedSelection(null);
+    selectAllOwnerRef.current = { mode: barMode, keys: selectAllSet };
+    setSelection(new Set(selectAllSet));
+  }, [allSelected, barMode, selectAllSet]);
+  useEffect(() => {
+    // A selection Select all made goes when its mode closes (FM off, RQ hidden, Live); one changed by hand stays.
+    const owner = selectAllOwnerRef.current;
+    if (!owner || owner.mode === barMode) return;
+    selectAllOwnerRef.current = null;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setSelection((sel) => selectAllCleanup(owner, barMode, sel).clearSelection ? new Set<string>() : sel);
+  }, [barMode]);
 
   // Card #648 slice 4: the panel's choice, sent like the buttons' decisions. Busy while it is on
   // its way (one decision at a time, with the keys and buttons too). The reply is dropped if the
@@ -3885,7 +3962,7 @@ export function ScheduleGrid({
         onMouseEnter={(e) => showTip(setTooltip, p.tip, e)}
         onMouseLeave={() => setTooltip(null)}
       >
-        {compact && p.keys.length ? `FL ${p.keys.length}` : p.label}
+        {compact && p.keys.length ? `FM ${p.keys.length}` : p.label}
       </span>
     );
   };
@@ -3897,7 +3974,8 @@ export function ScheduleGrid({
     let r: Awaited<ReturnType<typeof sendFileBatches>>;
     try {
       // Checked before every prompt and send: a closed panel neither asks nor sends more (review #3850).
-      r = await sendFileBatches(action.batches, fileSendDeps, () => printMountedRef.current && !liveModeRef.current && filePanelRef.current?.id === p.id);
+      const alive = () => printMountedRef.current && !liveModeRef.current && filePanelRef.current?.id === p.id;
+      r = await sendFileBatches(action.batches, fileSendDeps(alive), alive);
     } finally {
       fileDeciding.current = false;
     }
@@ -4742,46 +4820,50 @@ export function ScheduleGrid({
             disabled={liveMode}
             className={["px-3 py-1 text-sm rounded transition-colors disabled:opacity-40", showFileChanges && !liveMode ? "bg-orange-700 hover:bg-orange-600 text-orange-50 outline outline-1 outline-dashed outline-orange-300 -outline-offset-2" : "bg-slate-700 hover:bg-slate-600 text-slate-400"].join(" ")}
             title={liveMode ? "Exit Live to see file changes" : pendingView?.truncated
-              ? "Show or hide changes from a merged file. Too many to show at once: only the first ones are shown."
-              : "Show or hide changes from a merged file (Merge with a file → Show on the schedule)"}
+              ? "File merge (FM): show or hide changes from a merged file. Too many to show at once: only the first ones are shown."
+              : "File merge (FM): show or hide changes from a merged file (Merge with a file → Show on the schedule)"}
           >
-            FL
+            FM
           </button>
         )}
-        {/* Card #648 slice 3: decide the file changes in the selected cells (also "+" / "!" while FL is on). */}
-        {canEdit && showFileChanges && !liveMode && (
+        {/* Card #841: the approval bar, for file merge (FM, orange) or requests (violet); FM wins when both are on.
+            Approve (+) and Reject (!) act on the selected cells only; Select all selects every cell of the
+            shown month holding an undecided item of that kind, and goes away with its mode. */}
+        {barMode && (
           <>
             <button
-              onClick={() => void fileDecideRef.current("approve")}
-              disabled={!!activeDedCol || !(selection.size > 0 || (activeRow && activeCol))}
-              className="px-3 py-1 text-sm bg-orange-800 hover:bg-orange-700 disabled:opacity-50 rounded transition-colors text-orange-50"
-              title="Take the file's value in the selected cells (+). Files that disagree, and changes made on both sides, need a choice."
+              onClick={toggleSelectAll}
+              disabled={!allSelected && selectAllSet.size === 0}
+              className={["px-3 py-1 text-sm rounded transition-colors disabled:opacity-50", barMode === "file" ? "bg-slate-700 hover:bg-slate-600 text-orange-200" : "bg-slate-700 hover:bg-slate-600 text-violet-200"].join(" ")}
+              title={allSelected ? "Clear the selection" : barMode === "file"
+                ? "Select every cell of this month with a file change, in the columns shown"
+                : "Select every cell of this month with a pending request, in the columns shown"}
             >
-              Approve file
+              {allSelected ? "Deselect all" : `Select all (${selectAllSet.size})`}
             </button>
             <button
-              onClick={() => void fileDecideRef.current("reject")}
-              disabled={!!activeDedCol || !(selection.size > 0 || (activeRow && activeCol))}
-              className="px-3 py-1 text-sm bg-slate-700 hover:bg-slate-600 disabled:opacity-50 rounded transition-colors text-orange-200"
-              title="Keep YoSched's value in the selected cells and remember it for this file (!)"
+              onClick={() => barDecide(true)}
+              disabled={!barTarget}
+              className={["px-3 py-1 text-sm rounded transition-colors disabled:opacity-50", barMode === "file" ? "bg-orange-800 hover:bg-orange-700 text-orange-50" : "bg-violet-800 hover:bg-violet-700 text-violet-50"].join(" ")}
+              title={barMode === "file"
+                ? "Take the file's value in the selected cells (+). Files that disagree, and changes made on both sides, need a choice."
+                : "Approve every pending request in the selected cells (+). A request is approved as a whole, its days outside the selection too."}
             >
-              Reject file
+              {barMode === "file" ? "Approve file changes" : "Approve requests"}
+            </button>
+            <button
+              onClick={() => barDecide(false)}
+              disabled={!barTarget}
+              className={["px-3 py-1 text-sm rounded transition-colors disabled:opacity-50 bg-slate-700 hover:bg-slate-600", barMode === "file" ? "text-orange-200" : "text-violet-200"].join(" ")}
+              title={barMode === "file"
+                ? "Keep YoSched's value in the selected cells and remember it for this file (!)"
+                : "Deny every pending request in the selected cells (!). A request is denied as a whole, its days outside the selection too."}
+            >
+              {barMode === "file" ? "Reject file changes" : "Reject requests"}
             </button>
           </>
         )}
-        {/* Card #173: a visible way to approve every pending request in the selected
-            cells — the same action as the + key (requestApproveRef). Same gates as the
-            key: edit rights, not Live, a staff-cell selection or active cell. */}
-        {canEdit && (
-          <button
-            onClick={() => requestApproveRef.current("approved")}
-            disabled={liveMode || !!activeDedCol || !(selection.size > 0 || (activeRow && activeCol))}
-            className="px-3 py-1 text-sm bg-slate-700 hover:bg-slate-600 disabled:opacity-50 disabled:hover:bg-slate-700 rounded transition-colors text-slate-300"
-            title={liveMode ? "Exit Live to approve requests" : "Approve every pending request in the selected cells (+)"}
-          >
-            Approve selected
-          </button>
-        )}
+        {/* Card #841: end of the approval bar */}
         <button
           onClick={() => setShowVersions(true)}
           disabled={liveMode}
@@ -5317,7 +5399,7 @@ export function ScheduleGrid({
                     // Empty cells get a lightweight "initials on date" tooltip on the <td>.
                     // Populated cells, requests, and the saving state render their own inner
                     // elements that carry their own tooltips, so skip those.
-                    // Card #648: a pending file change on this cell (FL); none in Live mode.
+                    // Card #648: a pending file change on this cell (FM); none in Live mode.
                     const fileMark = fileMarks.get(cellKey);
                     const markOpens = !!fileMark && panelOpens({ canEdit, liveMode, showFileChanges }, fileMarks, cellKey);
                     const fileNotes = filePlaces.cellNotes.get(cellKey);
@@ -5820,6 +5902,8 @@ export function ScheduleGrid({
           onClose={() => setFileGroup(null)}
         />
       )}
+      {/* Card #841: YoSched's own confirmation, over the panels (z-[60]). */}
+      {confirmAsk && <ConfirmDialog ask={confirmAsk} onAnswer={answerConfirm} />}
       {/* Help modal — keyboard shortcuts, cell color legend, tips. */}
       {showHelp && (
         <div

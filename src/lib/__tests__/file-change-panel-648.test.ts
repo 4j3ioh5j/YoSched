@@ -75,7 +75,7 @@ describe("panelModel: what it shows is what it acknowledges (review #3850)", () 
 });
 
 describe("panelOpens", () => {
-  it("only for editors, outside Live, with FL on, on a cell that has a mark", () => {
+  it("only for editors, outside Live, with FM on, on a cell that has a mark", () => {
     const marks = new Map([["a:2026-12-05", mark("change", [cell("c1", "imp1", { kind: "shift", id: "N" })])]]);
     expect(panelOpens({ canEdit: true, liveMode: false, showFileChanges: true }, marks, "a:2026-12-05")).toBe(true);
     expect(panelOpens({ canEdit: false, liveMode: false, showFileChanges: true }, marks, "a:2026-12-05")).toBe(false);

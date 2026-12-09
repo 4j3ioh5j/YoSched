@@ -54,7 +54,7 @@ describe("one Import/Export menu above the schedule (card #623)", () => {
   });
 
   it("the grid's keys stay quiet while the menu is open (no typing into a cell behind it)", () => {
-    const none = { showVersions: false, showAlerts: false, showHelp: false, showExport: false, showMerge: false, showIoMenu: false, showFilePanel: false };
+    const none = { showVersions: false, showAlerts: false, showHelp: false, showExport: false, showMerge: false, showIoMenu: false, showFilePanel: false, showConfirm: false };
     expect(gridModalOpen(none)).toBe(false);
     expect(gridModalOpen({ ...none, showIoMenu: true })).toBe(true);
     expect(grid).toMatch(/gridModalOpen\(\{[^}]*showIoMenu: ioMenuOpen[^}]*\}\)/);

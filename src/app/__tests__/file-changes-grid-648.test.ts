@@ -2,17 +2,17 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-// Card #648 slice 2: the merge window's "Show on the schedule" and the grid's FL toggle.
+// Card #648 slice 2: the merge window's "Show on the schedule" and the grid's FM toggle (card #841: was FL).
 const grid = readFileSync(join(__dirname, "../schedule-grid.tsx"), "utf8");
 const dialog = readFileSync(join(__dirname, "../merge-file-dialog.tsx"), "utf8");
 const body = (src: string, start: string, end: string) => { const i = src.indexOf(start); expect(i).toBeGreaterThan(-1); return src.slice(i, src.indexOf(end, i)); };
 
-describe("the grid's FL toggle", () => {
+describe("the grid's FM toggle (card #841: was FL)", () => {
   it("is a button beside RQ, remembered per browser, restored after hydration (not in useState's initializer)", () => {
-    expect(grid).toMatch(/>\s*FL\s*</);
+    expect(grid).toMatch(/>\s*FM\s*</);
     expect(grid).toContain('"yosched:showFileChanges"');
     expect(grid).not.toMatch(/useState\([^)]*\n?[^)]*yosched:showFileChanges/);
-    expect(grid.indexOf(">\n            FL")).toBeGreaterThan(grid.indexOf("RQ{showRequests"));
+    expect(grid.indexOf(">\n            FM")).toBeGreaterThan(grid.indexOf("RQ{showRequests"));
   });
   it("reads the pending changes of the shown days only while on, outside Live, for an editor; a stale reply is dropped", () => {
     const e = body(grid, "// Card #648: the pending file changes", "}, [");

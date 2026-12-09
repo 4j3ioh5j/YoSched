@@ -89,12 +89,11 @@ describe("print layout (card #173)", () => {
   });
 });
 
-describe("Approve selected button (card #173)", () => {
-  it("runs the same approve action as the + key, with the same gates", () => {
-    const i = grid.indexOf("Approve selected");
-    expect(i).toBeGreaterThan(-1);
-    const btn = grid.slice(grid.lastIndexOf("{canEdit && (", i), i);
-    expect(btn).toContain('onClick={() => requestApproveRef.current("approved")}');
-    expect(btn).toContain("disabled={liveMode || !!activeDedCol || !(selection.size > 0 || (activeRow && activeCol))}");
+describe("Approve requests button (card #173, now the approval bar of card #841)", () => {
+  it("runs the same approve action as the + key, on the selection, outside Live", () => {
+    // Card #841: "Approve selected" became the bar's "Approve requests" (request mode).
+    expect(grid).not.toContain("Approve selected");
+    expect(grid).toContain('else if (barMode === "requests") void requestApproveRef.current(yes ? "approved" : "declined");');
+    expect(grid).toContain("const barTarget = !activeDedCol && (selection.size > 0 || !!(activeRow && activeCol));");
   });
 });

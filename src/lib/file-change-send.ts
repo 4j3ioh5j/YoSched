@@ -14,7 +14,8 @@ import { warningText, type FileBatch } from "./file-change-decide";
 
 export type SendDeps = {
   post: (body: unknown) => Promise<{ ok: boolean; status: number; json: unknown } | null>;
-  confirm: (text: string) => boolean;
+  /** Card #841: YoSched's own dialog answers later; a plain boolean still works. */
+  confirm: (text: string) => boolean | Promise<boolean>;
   key: () => string;
 };
 export type SendResult = {
@@ -53,7 +54,8 @@ export async function sendFileBatches(batches: readonly FileBatch[], deps: SendD
       if (r?.status === 409 && Array.isArray(j?.unseen) && attempt === 0) {
         if (!alive()) { stopped = true; break batches; }
         const list = [...new Set((j.unseen as string[]).map(warningText))].join("\n");
-        if (!deps.confirm(`Approving these file changes breaks scheduling rules:\n\n${list}\n\nApprove anyway?`)) { problem = "Nothing approved."; break batches; }
+        const yes = await Promise.resolve(deps.confirm(`Approving these file changes breaks scheduling rules:\n\n${list}\n\nApprove anyway?`)).catch(() => false);
+        if (!yes) { problem = "Nothing approved."; break batches; }
         seenWarnings = j.unseen as string[];
         continue;
       }

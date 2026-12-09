@@ -82,3 +82,33 @@ describe("sendFileBatches", () => {
     expect(await sendFileBatches([batch("imp1"), batch("imp2")], d)).toMatchObject({ wrote: true, problem: "gone", stale: true, total: { approved: 2 } });
   });
 });
+
+// Card #841: the warning is asked in YoSched's own dialog, which answers later (a promise).
+describe("sendFileBatches with an in-app confirmation", () => {
+  const warn = { ok: false, status: 409, json: { unseen: ["hard|s1|2027-01-05|AD: 10/16hrs this pay period (-6)"] } };
+  it("waits for a yes, then resends with the warning seen", async () => {
+    const { d, sent } = deps([warn, { ok: true, status: 200, json: { approved: 1, cells: 1 } }]);
+    let text = "";
+    d.confirm = async (t) => { text = t; await Promise.resolve(); return true; };
+    const r = await sendFileBatches([batch("imp1")], d);
+    expect(text).toContain("AD: 10/16hrs this pay period (-6)");
+    expect(sent).toHaveLength(2);
+    expect(sent[1].seenWarnings).toEqual(warn.json.unseen);
+    expect(r.wrote).toBe(true);
+  });
+  it("a later no sends nothing more", async () => {
+    const { d, sent } = deps([warn]);
+    d.confirm = async () => { await Promise.resolve(); return false; };
+    const r = await sendFileBatches([batch("imp1")], d);
+    expect(sent).toHaveLength(1);
+    expect(r).toMatchObject({ wrote: false, problem: "Nothing approved." });
+  });
+  it("the operation ending while the dialog is open sends nothing, even on a yes", async () => {
+    const { d, sent } = deps([warn, { ok: true, status: 200, json: { approved: 1, cells: 1 } }]);
+    let alive = true;
+    d.confirm = async () => { alive = false; await Promise.resolve(); return true; };
+    const r = await sendFileBatches([batch("imp1")], d, () => alive);
+    expect(sent).toHaveLength(1);
+    expect(r).toMatchObject({ wrote: false, stopped: true });
+  });
+});

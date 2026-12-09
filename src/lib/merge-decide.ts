@@ -1,5 +1,5 @@
 /**
- * Card #648 slice 3: approve or reject file changes stored on the schedule (the grid's FL marks),
+ * Card #648 slice 3: approve or reject file changes stored on the schedule (the grid's FM marks),
  * like requests. Never trusts the page. Under the merge lock order, (a) every day of every month
  * the checks read (lockDayCaps), (b) the merge_files rows of this file AND of every file with a
  * competing pending change on the same person-days, in id order, (c) their merge_imports rows in id

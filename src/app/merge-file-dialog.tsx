@@ -347,7 +347,7 @@ export function MergeFileDialog({ onClose, onStaged, staff, shiftTypes }: {
     }
   }
 
-  /** Card #648: store the file's differences as changes shown on the schedule (FL); nothing on
+  /** Card #648: store the file's differences as changes shown on the schedule (FM); nothing on
    *  the schedule changes. The server compares the file again; picks are not sent. */
   async function stage() {
     if (!review || !file || staging || applying || !named) return;
@@ -388,7 +388,7 @@ export function MergeFileDialog({ onClose, onStaged, staff, shiftTypes }: {
           setNewFileName("");
         }
         setStageNote([
-          `${n} change${n === 1 ? "" : "s"} shown on the schedule (FL).`,
+          `${n} change${n === 1 ? "" : "s"} shown on the schedule (FM).`,
           notes > 0 ? `${notes} other difference${notes === 1 ? "" : "s"} shown only.` : "",
           earlier > 0 ? `${earlier} rejected earlier, not shown again.` : "",
           "Any earlier changes from this file were replaced.",
@@ -835,7 +835,7 @@ export function MergeFileDialog({ onClose, onStaged, staff, shiftTypes }: {
               </button>
               <span className="text-xs text-slate-400">
                 {stageNote ?? (named
-                  ? "Shows these differences on the schedule (FL), to approve or reject there later. Nothing changes until then."
+                  ? "Shows these differences on the schedule (FM), to approve or reject there later. Nothing changes until then."
                   : "Give the file a name first: changes shown on the schedule are remembered per file.")}
               </span>
             </div>

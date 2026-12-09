@@ -1,5 +1,5 @@
 /**
- * Card #648 slice 2: how a pending file change looks on a schedule cell (the grid's "FL" marks).
+ * Card #648 slice 2: how a pending file change looks on a schedule cell (the grid's "FM" marks).
  * Never drawn like a request: its own label ("→ N" / "→ blank"), a tooltip
  * "Now D · File N · last agreed X", its own mark for a file that disagrees with itself, and one
  * "files disagree" mark when two files propose different values for one person and day (listed in

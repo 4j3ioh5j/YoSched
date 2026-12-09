@@ -1,5 +1,5 @@
 /**
- * Card #648 slice 2: what the schedule shows of a file's differences ("FL" on the grid).
+ * Card #648 slice 2: what the schedule shows of a file's differences ("FM" on the grid).
  *
  * Only the CURRENT open import of each file counts: open, and its generation is the file's import
  * generation (an older upload left open is never current again). Only undecided cells. Each cell

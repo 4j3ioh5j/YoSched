@@ -23,6 +23,7 @@ import { dayShadingFrom } from "@/lib/day-shading";
 import { printLayoutFrom } from "@/lib/print-layout";
 import { buildHolidayGroups } from "@/lib/holiday-rules";
 import { loadHolidayRules } from "@/lib/holiday-rules-db";
+import { parseMonthParam } from "@/lib/approval-bar";
 
 // This route is reachable at two live addresses (apex proxy + tunnel alias), so it has to
 // say which one is real. og:url is not a canonical signal to Google — only <link rel=canonical> is.
@@ -33,13 +34,15 @@ export function generateMetadata(): Metadata {
 
 export const dynamic = "force-dynamic";
 
-export default async function Home() {
+export default async function Home({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   // Logged-out visitors (and web-filter categorization crawlers) get the public
   // marketing landing instead of a bounce to /login — that public content is
   // what lets corporate filters categorize the domain as legitimate business
   // software. Signed-in users fall through to the schedule grid below.
   const session = await auth();
   if (!session?.user) return <MarketingLanding />;
+  // Card #841: the month in the page address (?month=YYYY-MM), so a reload opens on it.
+  const initialMonth = parseMonthParam((await searchParams).month);
 
   const { error, permissions, staffId } = await getPageSession("schedule:view");
   if (error) redirect("/login");
@@ -190,6 +193,7 @@ export default async function Home() {
       <EditorPresenceBanner />
 
       <ScheduleGrid
+        initialMonth={initialMonth}
         canEdit={canEdit}
         canLive={canLive}
         canAuto={canAuto}

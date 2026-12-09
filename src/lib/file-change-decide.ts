@@ -1,5 +1,5 @@
 /**
- * Card #648 slice 3: what an Approve or Reject on the grid's file-change marks (FL) sends. Pure.
+ * Card #648 slice 3: what an Approve or Reject on the grid's file-change marks (FM) sends. Pure.
  * Like requests: the selected cells (or the active one), "+" approves and "!" rejects. A choice is
  * never made for the user: Approve skips a file that disagrees with itself (it needs one of its
  * values), a change both sides made since they last agreed (classed against what the page shows
@@ -28,7 +28,7 @@ export function targetCells(selection: ReadonlySet<string>, activeCol: string | 
 }
 
 /**
- * Whether "+" / "!" act on file changes. Never both on one key press (review #3841): with FL on
+ * Whether "+" / "!" act on file changes. Never both on one key press (review #3841): with FM on
  * and a file change in a target cell, the keys decide file changes only; otherwise requests only.
  */
 export function fileKeysTarget(on: boolean, marks: ReadonlyMap<string, FileMark>, cells: readonly Target[]): boolean {

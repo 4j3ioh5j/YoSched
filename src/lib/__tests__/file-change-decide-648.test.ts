@@ -68,7 +68,7 @@ describe("planFileDecisions", () => {
     expect(planFileDecisions(marks, [{ staffId: "z", date: "2026-12-05" }], "approve", nowOf)).toEqual({ batches: [], needChoice: 0 });
     expect(planFileDecisions(marks, [all[0], all[0]], "approve", nowOf).batches[0].decisions).toHaveLength(1);
   });
-  it("+ and ! act on file changes only when FL is on and a target cell has one; otherwise on requests, never both (review #3841)", () => {
+  it("+ and ! act on file changes only when FM is on and a target cell has one; otherwise on requests, never both (review #3841)", () => {
     expect(fileKeysTarget(true, marks, [{ staffId: "a", date: "2026-12-05" }])).toBe(true);
     expect(fileKeysTarget(true, marks, [{ staffId: "z", date: "2026-12-05" }, { staffId: "a", date: "2026-12-05" }])).toBe(true);
     expect(fileKeysTarget(true, marks, [{ staffId: "z", date: "2026-12-05" }])).toBe(false);

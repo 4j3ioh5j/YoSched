@@ -1,10 +1,10 @@
 "use client";
 
 /**
- * Card #648 slice 4: the panel for one schedule cell's file changes (opened by clicking its FL
+ * Card #648 slice 4: the panel for one schedule cell's file changes (opened by clicking its FM
  * mark). It shows the last agreed value, YoSched's value now and each file's value, and one button
  * per choice (the model, src/lib/file-change-panel.ts, says what each sends). The grid owns its
- * state: it closes it on Escape, Live mode, a month change, FL off and a mark that is gone.
+ * state: it closes it on Escape, Live mode, a month change, FM off and a mark that is gone.
  */
 import type { PanelAction, PanelModel } from "@/lib/file-change-panel";
 import { buttonClass } from "@/components/ui/button";
@@ -72,7 +72,7 @@ type GroupRow = { key: string; who: string; change: string; tip: string };
  * Card #648 slice 5: one column cell or date row can carry several people's file changes (their
  * own columns are hidden in the collapsed view). This lists each person's change; Decide opens
  * that person's conflict panel. The grid closes it like the panel (Escape, Live, a month change,
- * FL off, no change left there).
+ * FM off, no change left there).
  */
 export function FileChangeGroupDialog({ title, rows, onPick, onClose }: { title: string; rows: GroupRow[]; onPick: (key: string) => void; onClose: () => void }) {
   return (

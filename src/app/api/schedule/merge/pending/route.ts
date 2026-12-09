@@ -5,7 +5,7 @@ import { mergeAccess } from "@/lib/merge-access";
 import { bad } from "@/lib/merge-form";
 import { loadPending, parsePendingRange } from "@/lib/merge-pending";
 
-// Card #648 slice 2: the file changes shown on the schedule ("FL"), for the days the grid shows.
+// Card #648 slice 2: the file changes shown on the schedule ("FM"), for the days the grid shows.
 // Read in one snapshot, so each cell's live value and version agree with the pending cells.
 
 async function handleGET(req: NextRequest) {

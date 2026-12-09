@@ -1,5 +1,5 @@
 /**
- * Card #648 slice 4: the conflict panel for one schedule cell's file changes (an FL mark). Pure.
+ * Card #648 slice 4: the conflict panel for one schedule cell's file changes (an FM mark). Pure.
  * It shows the last agreed value, YoSched's value now and each file's value (or each value of a
  * file that disagrees with itself), and offers:
  *   - Keep YoSched's: rejects every file's change in the cell ("YoSched is right"), one request per

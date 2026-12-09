@@ -3,8 +3,9 @@
 // Card #611: the Merge with a file dialog is one of them.
 // Card #623: so is the open Import/Export menu (a key typed with it open must not edit a cell).
 // Card #648: so is the file-change (conflict) panel.
-export type GridModals = { showVersions: boolean; showAlerts: boolean; showHelp: boolean; showExport: boolean; showMerge: boolean; showIoMenu: boolean; showFilePanel: boolean };
+// Card #841: so is YoSched's own confirmation (file changes that break rules).
+export type GridModals = { showVersions: boolean; showAlerts: boolean; showHelp: boolean; showExport: boolean; showMerge: boolean; showIoMenu: boolean; showFilePanel: boolean; showConfirm: boolean };
 
 export function gridModalOpen(m: GridModals): boolean {
-  return m.showVersions || m.showAlerts || m.showHelp || m.showExport || m.showMerge || m.showIoMenu || m.showFilePanel;
+  return m.showVersions || m.showAlerts || m.showHelp || m.showExport || m.showMerge || m.showIoMenu || m.showFilePanel || m.showConfirm;
 }
