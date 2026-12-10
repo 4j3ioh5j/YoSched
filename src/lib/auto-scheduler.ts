@@ -575,6 +575,21 @@ export function fnv1a(str: string): number {
 // Find the combination of `count` dates from `candidates` that maximizes
 // the minimum gap between any two selected dates (and optionally existing
 // anchor dates like previously-assigned ORC shifts for the same staff).
+// Card #881: thrown when the finish look-ahead runs out of its work budget.
+const LOOKAHEAD_OUT = Symbol("lookahead-out");
+
+// Card #881: every `size`-element subset of `items`, each in the order of `items`.
+function kSubsets<T>(items: readonly T[], size: number): T[][] {
+  const out: T[][] = [];
+  const pick: T[] = [];
+  const walk = (from: number): void => {
+    if (pick.length === size) { out.push([...pick]); return; }
+    for (let i = from; i <= items.length - (size - pick.length); i++) { pick.push(items[i]); walk(i + 1); pick.pop(); }
+  };
+  if (size > 0) walk(0);
+  return out;
+}
+
 export function bestSpread(
   candidates: string[],
   count: number,
@@ -676,6 +691,8 @@ export type AutoScheduleInput = {
   skipDayBalancePass?: boolean;
   /** Test-only (card #232): skip finishing half pairs, to exercise the later repairs on the old shapes. */
   skipFinishPairsForTest?: boolean;
+  /** Test-only (card #881): finishers take their own best day even when it strands the rest (the old behavior). */
+  skipPairableFinishForTest?: boolean;
   /** Test-only (card #233): skip the joint day choice of paired spread shifts (the old greedy days). */
   skipJointSpreadForTest?: boolean;
   /** Test-only (card #260): place each pay period once, with the minimum-gap host keys (no with/without trial). */
@@ -741,6 +758,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
   skipCompoundRepairForTest,
   skipDayBalancePass,
   skipFinishPairsForTest,
+  skipPairableFinishForTest,
   skipJointSpreadForTest,
   skipGapTrialForTest,
   skipShiftMixForTest,
@@ -2918,7 +2936,16 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
           // dates that `chosen` can take from `remainDates`, or null if they can't
           // host a full group. Returning a partial is intentionally impossible —
           // that is what used to leave a lone ORL (and a +4 overshoot).
-          const completeGroupFor = (chosen: ScheduleStaff, remainDates: string[], size: number = pairingFactor): string[] | null => {
+          const violatesFollow = (picked: string[], candidate: string): boolean => {
+            if (!followMap.has(st.id)) return false;
+            for (const pd of picked) {
+              if (nextDate(pd) === candidate && !isShiftAllowedAfter(followMap, st.id, st.id, st.isOffShift)) return true;
+              if (prevDate(pd) === candidate && !isShiftAllowedAfter(followMap, st.id, st.id, st.isOffShift)) return true;
+            }
+            return false;
+          };
+          // Card #881: `accept`, when given, limits the result to the complete groups it passes.
+          const completeGroupFor = (chosen: ScheduleStaff, remainDates: string[], size: number = pairingFactor, accept?: (combo: string[]) => boolean): string[] | null => {
             // Card #260: the gap is judged on the whole group below (a day that's too close alone
             // can be fine next to its partner), so the single-day pre-check leaves it out.
             const provAvailDates = remainDates
@@ -2946,14 +2973,6 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
                 if (cell && cell.code !== st.code && !stById.get(cell.shiftTypeId)?.isOffShift) anchorDates.push(date);
               }
             }
-            const violatesFollow = (picked: string[], candidate: string): boolean => {
-              if (!followMap.has(st.id)) return false;
-              for (const pd of picked) {
-                if (nextDate(pd) === candidate && !isShiftAllowedAfter(followMap, st.id, st.id, st.isOffShift)) return true;
-                if (prevDate(pd) === candidate && !isShiftAllowedAfter(followMap, st.id, st.id, st.isOffShift)) return true;
-              }
-              return false;
-            };
             // Among equally spread groups: fewer soft-avoided pairs first (card #177), then the seed.
             const groupAvoided = (combo: string[]): number =>
               avoidedInRun(combo, (d) => (combo.includes(d) ? st.id : grid.get(`${chosen.id}:${d}`)?.shiftTypeId));
@@ -2983,6 +3002,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
                   // Card #260: a Hard gap drops the group; a Prefer gap ranks it behind every group that keeps it.
                   const bad = gapBad(combo);
                   if (bad > 0 && gapHard(st)) return;
+                  if (accept && !accept(combo)) return;
                   const key = [bad, mixPen, pen, avoidSet.size > 0 ? groupAvoided(combo) : 0, -minGap(combo), seedNum ? seedTie(`${chosen.id}|${combo.join(",")}`) : 0];
                   if (!best || cmpTuple(key, best.key) < 0) best = { combo: [...combo], key };
                   return;
@@ -3000,7 +3020,8 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
             // Card #260: groups that keep the gap first (the only ones under Hard); Prefer falls back.
             const keepsGap = (p: string[], c: string): boolean => !gapOf(st) || gapBad([...p, c]) === 0;
             const tryPick = (gapOk: boolean): string[] | null => {
-              const picked = bestSpread(provAvailDates, size, anchorDates, (p, c) => !violatesFollow(p, c) && (!gapOk || keepsGap(p, c)), tieKey)
+              const picked = bestSpread(provAvailDates, size, anchorDates, (p, c) => !violatesFollow(p, c) && (!gapOk || keepsGap(p, c))
+                && (!accept || p.length + 1 < size || accept([...p, c])), tieKey)
                 .filter((d) => !isAtMaximum(chosen, st, d));
               if (picked.length < size) return null;
               const g = picked.slice(0, size);
@@ -3058,6 +3079,113 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
             }
             return null;
           };
+          // ── Card #881: can the days left after a finishing choice still be shared out whole? ──
+          // canTake: `p` could hold all of `combo` (the tests completeGroupFor applies: availability,
+          // maximums, the follow rules inside the group, a Hard gap).
+          const canTake = (p: ScheduleStaff, combo: string[]): boolean => {
+            for (let i = 0; i < combo.length; i++) {
+              if (!isAvailable(p, combo[i], st, { skipGap: true }) || isAtMaximum(p, st, combo[i])) return false;
+              if (violatesFollow(combo.slice(0, i), combo[i])) return false;
+            }
+            return !(gapHard(st) && gapNewBreaks(p.id, st, combo) > 0);
+          };
+          // The signals ranked above "leaves the rest pairable", for the person's whole group (the
+          // avoided pairs counted with the group in place, so pairs inside it count too).
+          type FinishSig = { gap: number; avoided: number; prefer: number; overSoft: number };
+          const finishSignals = (p: ScheduleStaff, combo: string[]): FinishSig => ({
+            gap: gapOf(st) ? gapNewBreaks(p.id, st, combo) : 0,
+            avoided: avoidedInRun(combo, (d) => (combo.includes(d) ? st.id : grid.get(`${p.id}:${d}`)?.shiftTypeId)),
+            prefer: combo.reduce((n, d) => n + eligPreference(p, st.id, d), 0),
+            overSoft: combo.reduce((n, d) => n + (isOverSoftMaximum(p, st, d) ? 1 : 0), 0),
+          });
+          const noWorse = (a: FinishSig, b: FinishSig): boolean =>
+            a.gap <= b.gap && a.avoided <= b.avoided && a.prefer >= b.prefer && a.overSoft <= b.overSoft;
+          // One pay-period iteration's look-ahead. `options(h)`: the groups holder h may finish with
+          // here: legal, still leaving hours they can fill (as the usable test below), and no worse on
+          // the signals than their own best group. `lone(h, g)`: the fewest lone outcomes left if h
+          // takes g (days no complete group covers, plus other holders who can't finish with one of
+          // their options), or null when the search is too big or runs out of budget (then nothing
+          // changes). Pair hosts are the people the pairs loop below may use by its hours tiers,
+          // holders excluded (they are about to be finished, so their hours and days are spoken for).
+          const LONE_MAX_DAYS = 16, LONE_MAX_HOLDERS = 8, LONE_BUDGET = 200_000;
+          const lookAhead = (remainDates: string[], holders: Holder[], bestOf: Map<string, string[] | null>) => {
+            const n = remainDates.length;
+            const tooBig = n > LONE_MAX_DAYS || holders.length > LONE_MAX_HOLDERS;
+            const bit = new Map(remainDates.map((d, i) => [d, 1 << i] as const));
+            const maskOf = (combo: string[]): number => combo.reduce((m, d) => m | (bit.get(d) ?? 0), 0);
+            const holderIds = new Set(holders.map((h) => h.p.id));
+            const hourOk = (p: ScheduleStaff): boolean => {
+              if (coverageBeatsOverHours) return true;
+              const target = targetFor(p, pp);
+              const groupHrs = pairingFactor * maxShiftHours(p.id, st, overrideMap);
+              return !(target > 0 && ppHoursForStaff(p.id, pp) + pendingHolidayHours(p, pp, remainDates) + groupHrs > target)
+                || (hardMinBeatsOverHours && hasUnmetMinimum(p, st, remainDates[0]));
+            };
+            const hosts = tooBig ? [] : eligible.filter((p) => !holderIds.has(p.id) && hourOk(p));
+            // Complete groups someone could host, listed under their lowest day.
+            const groupsAt: number[][] = remainDates.map(() => []);
+            if (!tooBig) {
+              for (const g of kSubsets(remainDates, pairingFactor)) {
+                if (hosts.some((p) => canTake(p, g))) groupsAt[remainDates.indexOf(g[0])].push(maskOf(g));
+              }
+            }
+            const optCache = new Map<string, { combo: string[]; mask: number }[]>();
+            const options = (h: Holder): { combo: string[]; mask: number }[] => {
+              let o = optCache.get(h.p.id);
+              if (o) return o;
+              o = [];
+              const best = bestOf.get(h.p.id);
+              if (best) {
+                const bs = finishSignals(h.p, best);
+                for (const g of kSubsets(remainDates, h.k)) {
+                  if (!canTake(h.p, g)) continue;
+                  const after = h.left - g.reduce((x, d) => x + finishHrs(h.p, d), 0);
+                  if (!(after >= 0 && after % h.grain === 0)) continue;
+                  if (!noWorse(finishSignals(h.p, g), bs)) continue;
+                  o.push({ combo: g, mask: maskOf(g) });
+                }
+              }
+              optCache.set(h.p.id, o);
+              return o;
+            };
+            let work = 0;
+            const coverMemo = new Map<number, number>(); // shared by every candidate of this iteration
+            const cover = (mask: number): number => {
+              if (mask === 0) return 0;
+              let v = coverMemo.get(mask);
+              if (v !== undefined) return v;
+              if (++work > LONE_BUDGET) throw LOOKAHEAD_OUT;
+              const low = 31 - Math.clz32(mask & -mask);
+              v = 1 + cover(mask & ~(1 << low));
+              for (const gm of groupsAt[low]) if ((gm & mask) === gm) v = Math.min(v, cover(mask & ~gm));
+              coverMemo.set(mask, v);
+              return v;
+            };
+            const lone = (h: Holder, g: string[]): number | null => {
+              if (tooBig) return null;
+              const pending = holders.filter((o) => o.p.id !== h.p.id && bestOf.get(o.p.id));
+              const opts = pending.map((o) => options(o).map((x) => x.mask));
+              const memo = new Map<number, number>();
+              const finish = (hi: number, mask: number): number => {
+                if (hi === pending.length) return cover(mask);
+                const key = hi * 2 ** LONE_MAX_DAYS + mask;
+                let v = memo.get(key);
+                if (v !== undefined) return v;
+                if (++work > LONE_BUDGET) throw LOOKAHEAD_OUT;
+                v = 1 + finish(hi + 1, mask);
+                for (const om of opts[hi]) if ((om & mask) === om) v = Math.min(v, finish(hi + 1, mask & ~om));
+                memo.set(key, v);
+                return v;
+              };
+              try {
+                return finish(0, ((1 << n) - 1) & ~maskOf(g));
+              } catch (e) {
+                if (e === LOOKAHEAD_OUT) return null;
+                throw e;
+              }
+            };
+            return { options, lone };
+          };
           if (!skipFinishPairsForTest) {
             let holders = eligible.map(holderOf).filter((h): h is Holder => h !== null);
             // Only in a pay period where someone really holds a lone one: elsewhere the pairs
@@ -3066,6 +3194,29 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
             while (holders.length > 0) {
               const remainDates = ppNeedDates.filter((d) => !usedDates.has(d));
               const groups = new Map(holders.map((h) => [h.p.id, completeGroupFor(h.p, remainDates, h.k)] as const));
+              // Card #881: a finisher's own best day can strand the rest (Feb 2027: the finishers took
+              // Feb 3-5, leaving Feb 1-2 back to back under the ORL→ORL block, and two people got a
+              // lone ORL each). If another of their options leaves fewer lone outcomes, they get the
+              // best-spread such group; the options are never worse on the gap, avoided pairs, Prefer
+              // rules or soft maximums, and still leave hours they can fill.
+              if (!skipPairableFinishForTest) {
+                const ahead = lookAhead(remainDates, holders, groups);
+                for (const h of holders) {
+                  const best = groups.get(h.p.id);
+                  if (!best) continue;
+                  const s0 = ahead.lone(h, best);
+                  if (s0 === null || s0 <= 0) continue;
+                  const score = new Map<string, number>();
+                  for (const { combo } of ahead.options(h)) {
+                    const s = ahead.lone(h, combo);
+                    if (s !== null) score.set(combo.join(","), s);
+                  }
+                  const sMin = Math.min(...score.values());
+                  if (!(sMin < s0)) continue;
+                  const alt = completeGroupFor(h.p, remainDates, h.k, (combo) => score.get([...combo].sort().join(",")) === sMin);
+                  if (alt) groups.set(h.p.id, alt);
+                }
+              }
               const usable: Holder[] = [];
               for (const h of holders) {
                 const g = groups.get(h.p.id);
