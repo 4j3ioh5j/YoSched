@@ -2647,6 +2647,10 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
         const d = (roomOf.get(b.id) ?? 0) - (roomOf.get(a.id) ?? 0);
         return allInBandServed ? -d : d;
       };
+      const avoidOf = new Map<string, number>();
+      if (date && avoidSet.size > 0) {
+        for (const p of pool) avoidOf.set(p.id, (datesFor(p) ?? [date]).reduce((n, d) => n + avoidedPairs(p.id, d, st.id), 0));
+      }
       pool.sort((a, b) => {
         if (date) {
           // Hard minimum deficit first — a staff who MUST reach a required minimum
@@ -2666,8 +2670,10 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
           if (overA !== overB) return overA - overB;
           // Card #177: a soft "avoid B after A" rule — someone for whom this shift would make
           // an avoided pair with the day before/after sorts behind (never excluded).
-          const avA = avoidedPairs(a.id, date, st.id);
-          const avB = avoidedPairs(b.id, date, st.id);
+          // Card #860: counted on the days each person would actually get (a pair host's own
+          // group), not on `date` alone — the pay period's first open day for a pair.
+          const avA = avoidOf.get(a.id) ?? 0;
+          const avB = avoidOf.get(b.id) ?? 0;
           if (avA !== avB) return avA - avB;
           // Soft request preference: a staff who prefers this shift sorts ahead of
           // one who's indifferent; one who soft-avoids it (or prefers off) behind.
@@ -3116,7 +3122,8 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
               while (poolList.length > 0) {
                 // Cards #178/#188: rank hosts by the group each would actually get (spread load,
                 // Prefer rules) — remainDates[0] may be a day a host won't work.
-                const groups = st.spreadOverMonth || gapOf(st) > 0 || poolList.some((p) => preferRuleKeys.has(`${p.id}:${st.id}`))
+                // Card #860: also with an avoid rule, so the avoided pairs are counted on each host's own group.
+                const groups = st.spreadOverMonth || gapOf(st) > 0 || avoidSet.size > 0 || poolList.some((p) => preferRuleKeys.has(`${p.id}:${st.id}`))
                   ? new Map(poolList.map((p) => [p.id, completeGroupFor(p, remainDates)])) : null;
                 const chosen = groups
                   ? pickStaff(poolList, remainDates[0], (p) => groups.get(p.id) ?? null, gapOf(st) ? roomInPP : undefined, Math.floor(remainDates.length / pairingFactor))
