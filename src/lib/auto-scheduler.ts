@@ -693,6 +693,8 @@ export type AutoScheduleInput = {
   skipFinishPairsForTest?: boolean;
   /** Test-only (card #881): finishers take their own best day even when it strands the rest (the old behavior). */
   skipPairableFinishForTest?: boolean;
+  /** Test-only (card #883): the look-ahead's work budget in place of the default, to exercise running out of it. */
+  lookAheadBudgetForTest?: number;
   /** Test-only (card #233): skip the joint day choice of paired spread shifts (the old greedy days). */
   skipJointSpreadForTest?: boolean;
   /** Test-only (card #260): place each pay period once, with the minimum-gap host keys (no with/without trial). */
@@ -759,6 +761,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
   skipDayBalancePass,
   skipFinishPairsForTest,
   skipPairableFinishForTest,
+  lookAheadBudgetForTest,
   skipJointSpreadForTest,
   skipGapTrialForTest,
   skipShiftMixForTest,
@@ -3107,7 +3110,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
           // their options), or null when the search is too big or runs out of budget (then nothing
           // changes). Pair hosts are the people the pairs loop below may use by its hours tiers,
           // holders excluded (they are about to be finished, so their hours and days are spoken for).
-          const LONE_MAX_DAYS = 16, LONE_MAX_HOLDERS = 8, LONE_BUDGET = 200_000;
+          const LONE_MAX_DAYS = 16, LONE_MAX_HOLDERS = 8, LONE_BUDGET = lookAheadBudgetForTest ?? 200_000;
           const lookAhead = (remainDates: string[], holders: Holder[], bestOf: Map<string, string[] | null>) => {
             const n = remainDates.length;
             const tooBig = n > LONE_MAX_DAYS || holders.length > LONE_MAX_HOLDERS;
@@ -3206,11 +3209,16 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
                   if (!best) continue;
                   const s0 = ahead.lone(h, best);
                   if (s0 === null || s0 <= 0) continue;
+                  // Every option is scored, or nothing changes: when the search runs out part way
+                  // (card #883), the options scored so far would decide on part of the picture.
                   const score = new Map<string, number>();
+                  let partial = false;
                   for (const { combo } of ahead.options(h)) {
                     const s = ahead.lone(h, combo);
-                    if (s !== null) score.set(combo.join(","), s);
+                    if (s === null) { partial = true; break; }
+                    score.set(combo.join(","), s);
                   }
+                  if (partial) continue;
                   const sMin = Math.min(...score.values());
                   if (!(sMin < s0)) continue;
                   const alt = completeGroupFor(h.p, remainDates, h.k, (combo) => score.get([...combo].sort().join(",")) === sMin);

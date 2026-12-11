@@ -166,6 +166,35 @@ describe("finishing half pairs leaves the other days pairable (card #881)", () =
     expect(weekTwoOrls(r)).toEqual(weekTwoOrls(old));
   });
 
+  it("a finisher whose options are only partly scored when the search runs out keeps their own best day (card #883)", () => {
+    // Seven people with their own weekdays, three finishers, spread-out ORL. The look-ahead has a
+    // work budget; when it runs out part way through a finisher's options, the options scored so
+    // far must not decide. They did: at a budget of 13, S2 took Tue 20 and S1 Thu 22, days neither
+    // the full search (S1 Mon 19, S2 Wed 21) nor the old behavior (S1 Wed 21, S2 Thu 22) gives.
+    const days: Record<string, number[]> = {
+      s0: [1, 3, 4, 5], s1: [1, 2, 3, 4, 5], s2: [1, 2, 3, 4, 5], s3: [2, 3, 4, 5], s4: [1, 2, 4, 5], s5: [1, 2, 3], s6: [1, 2, 3, 5],
+    };
+    const half = new Map([["s0", "2025-05-14"], ["s1", "2025-05-12"], ["s2", "2025-05-12"]]);
+    const ids = Object.keys(days);
+    const base: Partial<AutoScheduleInput> = {
+      staff: ids.map((id) => staff(id, { availabilityRules: avail(days[id]) })),
+      existingAssignments: ids.flatMap((id) => W1.map((date) => {
+        const orl = half.get(id) === date;
+        return { staffId: id, date, shiftTypeId: orl ? "st-orl" : "st-or", code: orl ? "ORL" : "OR", isLocked: true, source: "manual" };
+      })),
+    };
+    const run = (o: Partial<AutoScheduleInput>) => autoSchedule(input(ORL_SPREAD, { ...base, ...o }));
+    const dayOf = (r: Result, id: string) => finishers(r).find((x) => x.endsWith(` ${id}`))?.split(" ")[0];
+    const full = run({});
+    const old = run({ skipPairableFinishForTest: true });
+    expect(finishers(full)).not.toEqual(finishers(old)); // the look-ahead matters here
+    for (let budget = 0; budget <= 200; budget++) {
+      const r = run({ lookAheadBudgetForTest: budget });
+      for (const id of half.keys()) expect([dayOf(full, id), dayOf(old, id)], `budget ${budget}, ${id}`).toContain(dayOf(r, id));
+    }
+    expect(finishers(run({ lookAheadBudgetForTest: 200 }))).toEqual(finishers(full));
+  });
+
   describe("a finish of more than one day (a 10 h shift against the 8 h fill: groups of four)", () => {
     // ICU is 10 h, so it goes in fours per pay period. HH holds two from week 1 (Mon 12, Tue 13),
     // so it finishes with two more; GH is the only other ICU person and works Mon-Thu only, so GH
