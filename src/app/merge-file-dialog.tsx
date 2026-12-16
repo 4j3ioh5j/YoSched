@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useEscape } from "@/lib/use-escape";
 import MergePairingsDialog from "./merge-pairings-dialog";
+import { PairSelect } from "./pair-select";
 import { browserExportEnv, startDownloads, type ExportOutcome } from "@/lib/save-export";
 import { MergeHistoryDialog } from "./merge-history";
 import type { ReviewPick } from "@/lib/merge-review";
@@ -22,7 +23,7 @@ import { changesWord } from "@/lib/merge-preview-text";
 import { MAX_RANGE_DAYS, chipMonths, clickChip, inSpan, monthLabel, parseYmList, sameYm, spanOf, spanRange, tooLong, wholeMonthsSpan, yearChoices, yearRange, ymKey, type Span, type Ym } from "@/lib/merge-months";
 import { afterStage, agreedRecorded, makeStageKeys, mayStage, moreMenuReads, mustAnswer, needText, needsAnswer } from "@/lib/merge-show-now";
 import { parseIdentity, resolveIdentity, type FileChoice, type IdentReply } from "@/lib/merge-file-name";
-import { chipDim, exportBox, fileBadge, importMeta, dateColumnLabels, pairSelectText, pairingsCountOf } from "@/lib/merge-dialog-look";
+import { chipDim, exportBox, fileBadge, importMeta, dateColumnLabels, pairingsCountOf } from "@/lib/merge-dialog-look";
 import { MergeMoreMenu, type MoreItem } from "./merge-more-menu";
 import { useSchedHref } from "./schedule-providers";
 import { useTimeZone } from "./time-zone-provider";
@@ -87,20 +88,6 @@ function FileIcon({ text, empty }: { text: string; empty?: boolean }) {
 }
 /** Card #1018 L2: one question of the M1b step (mockup .q): text left, the menu right. */
 const Q = "mt-2 flex flex-wrap items-center gap-x-[10px] gap-y-1 rounded-lg border border-[#334155] bg-[#0f172a] px-3 py-[10px] text-[13px] text-[#e2e8f0]";
-/** Card #1018 L2: a question's menu drawn as the mockup's .sel ("CALL ▾"); the real select lies over it,
- *  unseen, so the keyboard, screen readers and the browser's own list stay native. The drawn text is
- *  aria-hidden: the select itself is what is read out. */
-function PairSelect({ value, none, options, onChange }: { value: string; none: string; options: readonly { value: string; label: string }[]; onChange: (v: string) => void }) {
-  const text = pairSelectText(options, value, none);
-  return (
-    <span className="relative ml-auto inline-flex min-w-[150px] items-center rounded-md border border-[#475569] bg-[#1e293b] px-2 py-1 text-[#e2e8f0] focus-within:ring-2 focus-within:ring-blue-500">
-      <span aria-hidden="true" className={text === null ? "text-[#94a3b8]" : undefined}>{text ?? "Choose"} ▾</span>
-      <select data-pair-select className="absolute inset-0 h-full w-full cursor-pointer opacity-0" value={value} onChange={(e) => onChange(e.target.value)}>
-        {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-      </select>
-    </span>
-  );
-}
 /** Card #1018 L2: what the mockup leaves off the row (how many cells, which sheets), on hover instead. */
 function cellsTitle(cells: number | null, sheets: readonly string[]): string {
   const parts: string[] = [];

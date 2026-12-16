@@ -175,6 +175,7 @@ const EXCEPTIONS: { file: string; contains: string; why: string }[] = [
   { file: "src/app/schedule-grid.tsx", contains: "setCollapsedAlertSections(", why: "an Alerts section header: it opens and closes the section" },
   { file: "src/app/merge-file-dialog.tsx", contains: "setChanging(", why: "card #1018: the approved mockup draws the Export file box's Change as a link" },
   { file: "src/app/merge-more-menu.tsx", contains: "data-merge-more", why: "card #1018: the approved mockup draws the Merge dialog's More ▾ as a link" },
+  { file: "src/app/merge-pairings-dialog.tsx", contains: "text-[#fca5a5]", why: "card #1018 L3a: the approved mockup M1c draws a pairing's Remove as red text" },
 ];
 
 function appSources() {

@@ -126,6 +126,12 @@ describe("pairSelectText", () => {
   it("null for no choice (the none value)", () => {
     expect(pairSelectText(opts, "", "")).toBeNull();
   });
+  it("none null (card #1018 L3a, the Pairings list): no value is the placeholder; '' shows its own label", () => {
+    const p = [{ value: "", label: "—" }, { value: "st-1", label: "CALL" }];
+    expect(pairSelectText(p, "", null)).toBe("—");
+    expect(pairSelectText(p, "st-1", null)).toBe("CALL");
+    expect(pairSelectText(p, "st-gone", null)).toBeNull();
+  });
   it("null for a value no option has (a stale choice): never another option's label", () => {
     expect(pairSelectText(opts, "st-gone", "")).toBeNull();
     expect(pairSelectText([], "st-1", "")).toBeNull();

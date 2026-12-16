@@ -83,8 +83,9 @@ export function pairingsCountOf(ok: boolean, body: unknown): number | null {
 
 /** Card #1018 L2: the text a question's menu draws (mockup M1b "CALL ▾"): the chosen option's label;
  *  null, so the placeholder shows, for no choice (`none`) or a value no option has (a stale choice
- *  never borrows another option's label). Values are compared exactly ("0" is a date column). */
-export function pairSelectText(options: readonly { value: string; label: string }[], value: string, none: string): string | null {
+ *  never borrows another option's label). Values are compared exactly ("0" is a date column). L3a: `none`
+ *  null means no value is the placeholder (the Pairings list draws its own "—" option). */
+export function pairSelectText(options: readonly { value: string; label: string }[], value: string, none: string | null): string | null {
   if (value === none) return null;
   return options.find((o) => o.value === value)?.label ?? null;
 }

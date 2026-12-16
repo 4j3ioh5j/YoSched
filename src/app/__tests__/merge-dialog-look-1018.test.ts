@@ -176,11 +176,13 @@ describe("M1b: the questions", () => {
   });
 });
 
-describe("PairSelect", () => {
-  const ps = () => body("function PairSelect(", "\n}\n");
+describe("PairSelect (moved to pair-select.tsx in card #1018 L3a)", () => {
+  const shared = readFileSync(join(__dirname, "../pair-select.tsx"), "utf8");
+  const ps = () => { const i = shared.indexOf("export function PairSelect("); expect(i).toBeGreaterThan(-1); return shared.slice(i, shared.indexOf("\n}\n", i)); };
   it("the drawn .sel box, the native select laid over it (opacity-0), the drawn text aria-hidden (review #7260)", () => {
     const p = ps();
-    expect(p).toContain("relative ml-auto inline-flex min-w-[150px] items-center rounded-md border border-[#475569] bg-[#1e293b] px-2 py-1 text-[#e2e8f0] focus-within:ring-2 focus-within:ring-blue-500");
+    expect(p).toContain("minWidth = 150");
+    expect(p).toContain("relative ml-auto inline-flex items-center rounded-md border border-[#475569] bg-[#1e293b] px-2 py-1 text-[#e2e8f0] focus-within:ring-2 focus-within:ring-blue-500");
     expect(p).toContain('<span aria-hidden="true"');
     expect(p).toContain("absolute inset-0 h-full w-full cursor-pointer opacity-0");
     expect(p).toContain("pairSelectText(options, value, none)");

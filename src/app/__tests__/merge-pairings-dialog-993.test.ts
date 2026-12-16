@@ -15,22 +15,23 @@ const grid = src("schedule-grid.tsx");
 const body = (s: string, start: string, end: string) => { const i = s.indexOf(start); expect(i, start).toBeGreaterThan(-1); return s.slice(i, s.indexOf(end, i)); };
 
 describe("who and when under a row", () => {
-  const now = new Date(2026, 11, 16, 9, 30);
-  it("just now under a minute; Mon D this year; the year otherwise; — when not recorded", () => {
-    expect(whenText(new Date(2026, 11, 16, 9, 29, 30).toISOString(), now)).toBe("just now");
-    expect(whenText(new Date(2026, 11, 16, 9, 29).toISOString(), now)).toBe("Dec 16");
-    expect(whenText(new Date(2026, 0, 3, 8).toISOString(), now)).toBe("Jan 3");
-    expect(whenText(new Date(2025, 11, 31, 8).toISOString(), now)).toBe("Dec 31, 2025");
-    expect(whenText(null, now)).toBe("—");
-    expect(whenText("not a date", now)).toBe("—");
+  // Card #1018 L3a: in the app's zone (UTC here); new rows (the last 10 minutes) are tested in
+  // merge-pairings-look-1018.test.ts.
+  const now = new Date("2026-12-16T09:30:00Z");
+  it("Mon D this year; the year otherwise; — when not recorded", () => {
+    expect(whenText("2026-12-16T09:29:00Z", now, "UTC")).toBe("Dec 16");
+    expect(whenText("2026-01-03T08:00:00Z", now, "UTC")).toBe("Jan 3");
+    expect(whenText("2025-12-31T08:00:00Z", now, "UTC")).toBe("Dec 31, 2025");
+    expect(whenText(null, now, "UTC")).toBe("—");
+    expect(whenText("not a date", now, "UTC")).toBe("—");
     // A stamp ahead of this computer's clock is a date, not "just now".
-    expect(whenText(new Date(2026, 11, 16, 9, 31).toISOString(), now)).toBe("Dec 16");
+    expect(whenText("2026-12-16T09:31:00Z", now, "UTC")).toBe("Dec 16");
   });
   it("<who> · <when>; — alone when neither is recorded", () => {
-    expect(stampText({ createdBy: "Ann", createdAt: new Date(2026, 10, 2).toISOString() }, now)).toBe("Ann · Nov 2");
-    expect(stampText({ createdBy: null, createdAt: new Date(2026, 10, 2).toISOString() }, now)).toBe("— · Nov 2");
-    expect(stampText({ createdBy: "Ann", createdAt: null }, now)).toBe("Ann · —");
-    expect(stampText({ createdBy: null, createdAt: null }, now)).toBe("—");
+    expect(stampText({ createdBy: "Ann", createdAt: "2026-11-02T12:00:00Z" }, now, "UTC")).toBe("Ann · Nov 2");
+    expect(stampText({ createdBy: null, createdAt: "2026-11-02T12:00:00Z" }, now, "UTC")).toBe("— · Nov 2");
+    expect(stampText({ createdBy: "Ann", createdAt: null }, now, "UTC")).toBe("Ann · —");
+    expect(stampText({ createdBy: null, createdAt: null }, now, "UTC")).toBe("—");
   });
 });
 
@@ -42,11 +43,10 @@ describe("the select shows what is stored", () => {
     expect(pairingOptions(MERGE_SKIP, choices)).toEqual(choices);
     expect(pairingOptions(null, choices)).toEqual(choices);
   });
-  it("Don't import is the last choice; a row with no owner (two people) shows —", () => {
-    const sel = body(pairings, "<select", "</select>");
-    expect(sel).toMatch(/value=\{r\.to \?\? ""\}/);
-    expect(sel).toContain('{r.to === null ? <option value="">—</option> : null}');
-    expect(sel.trim().endsWith("<option value={MERGE_SKIP}>Don&apos;t import</option>")).toBe(true);
+  it("Don't import is the last choice; a row with no owner (two people) shows — (card #1018 L3a: as data, pairingMenu)", () => {
+    const sel = body(pairings, "<PairSelect ", "/>");
+    expect(sel).toMatch(/value=\{r\.to \?\? ""\} none=\{null\}/);
+    expect(sel).toContain("options={pairingMenu(r.to, ");
   });
 });
 
@@ -57,7 +57,7 @@ describe("the Pairings dialog", () => {
     expect(save()).toMatch(/fetch\("\/api\/settings\/file-merge\/pairing", \{\n\s*method: "PUT"/);
     expect(save()).toContain("body: JSON.stringify({ kind, text: r.text, to, expect: r.to })");
     expect(pairings).toMatch(/onClick=\{\(\) => void save\(kind, r, null\)\}>Remove<\/button>/);
-    expect(pairings).toMatch(/onChange=\{\(e\) => void save\(kind, r, e\.target\.value\)\}/);
+    expect(pairings).toMatch(/onChange=\{\(v\) => void save\(kind, r, v\)\}/);
   });
   it("409 → \"Changed meanwhile: reload the list.\" on the row, and the list reloads", () => {
     expect(save()).toMatch(/res\.status === 409 \? PAIRINGS_STALE/);
@@ -97,8 +97,7 @@ describe("the Pairings dialog", () => {
     expect(load()).toMatch(/if \(r\.status === 405\) \{ setError\(PAIRINGS_OLD_SERVER\); return; \}/);
     expect(pairings).toContain('export const PAIRINGS_OLD_SERVER = "This YoSched cannot list pairings yet.";');
   });
-  it("footer, and Escape closes it", () => {
-    expect(pairings).toContain('export const PAIRINGS_FOOTER = "Changes apply the next time a file is shown on the schedule.";');
+  it("Escape closes it (card #1018 L3a: no footer, as the mockup)", () => {
     expect(pairings).toContain("useEscape(close);");
   });
 });
