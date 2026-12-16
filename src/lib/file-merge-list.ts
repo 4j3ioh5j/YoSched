@@ -33,6 +33,9 @@ export const LIST_MAX = 500;
 const splitKey = (k: string) => { const i = k.lastIndexOf(":"); return { staffId: k.slice(0, i), date: k.slice(i + 1) }; };
 const pad = (n: number) => String(n).padStart(2, "0");
 
+/** The reason of a plain change (nothing to warn about): the List box leaves it out (mockup M3 rev 6). */
+export const PLAIN_REASON = "Changed in the file";
+
 function reasonOf(m: FileMark, now: string | null): string {
   if (m.kind === "files-disagree") return "The files disagree";
   if (m.kind === "conflict") return "The file disagrees with itself";
@@ -40,7 +43,7 @@ function reasonOf(m: FileMark, now: string | null): string {
   if (m.cells.some((x) => yoschedOnlyNow(x, now))) return "Only YoSched changed it";
   if (m.changedSince) return "Changed since shown";
   if (m.matchesNow) return "Already matches";
-  return "Changed in the file";
+  return PLAIN_REASON;
 }
 
 export function listRows(o: {
@@ -88,4 +91,9 @@ export function rowAction(r: ListRow, action: "approve" | "reject"): "decide" | 
 /** "X → CALL": what the cell holds now, then the mark's own "→ …". */
 export function rowChange(r: ListRow, codeOf: (id: string) => string): string {
   return `${r.now ? codeOf(r.now) : "blank"} ${r.mark.label}`;
+}
+
+/** Card #1018 L5: the same change in two parts, for the box's "<s>now</s> → <b>new</b>" (mockup M3). */
+export function rowParts(r: ListRow, codeOf: (id: string) => string): { now: string; next: string } {
+  return { now: r.now ? codeOf(r.now) : "blank", next: r.mark.label.replace(/^→\s*/, "") };
 }

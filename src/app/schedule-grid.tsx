@@ -4125,7 +4125,7 @@ export function ScheduleGrid({
   const fileBarEmpty = !!fileBar && barOnlyDone(fileBar, pendingReadState, !!pendingView?.truncated);
   // Card #993 P3c: the cells Don't import left unread, over the files shown (an older server: none).
   const fileNotImported = pendingNotImported(pendingView?.imports ?? []);
-  // Card #993 P5-2: the List panel under the bar. Its rows are the bar's own (listRows), so the
+  // Card #993 P5-2: the List of the bar (card #1018 L5: a floating box over the grid). Its rows are the bar's own (listRows), so the
   // counts can't disagree. It closes with the bar (Done, FM off, Live), on another month, and on Esc.
   const [fileListOpen, setFileListOpen] = useState(false);
   // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -5013,8 +5013,8 @@ export function ScheduleGrid({
           </button>
           {requestMenuOpen && (
             <>
-              <div className="fixed inset-0 z-10" onClick={() => setRequestMenuOpen(false)} />
-              <div className="absolute left-0 top-full mt-1 z-20 min-w-[150px] rounded border border-slate-600 bg-slate-800 py-1 shadow-lg" role="menu">
+              <div className="fixed inset-0 z-[35]" onClick={() => setRequestMenuOpen(false)} />
+              <div className="absolute left-0 top-full mt-1 z-40 min-w-[150px] rounded border border-slate-600 bg-slate-800 py-1 shadow-lg" role="menu">
                 {REQUEST_FILTERS.map((f) => (
                   <button
                     key={f.value}
@@ -5075,8 +5075,8 @@ export function ScheduleGrid({
           </button>
           {ioMenuOpen && (
             <>
-              <div className="fixed inset-0 z-10" onClick={() => setIoMenuOpen(false)} />
-              <div className="absolute left-0 top-full mt-1 z-20 min-w-[180px] rounded border border-slate-600 bg-slate-800 py-1 shadow-lg" role="menu" onClick={() => setIoMenuOpen(false)}>
+              <div className="fixed inset-0 z-[35]" onClick={() => setIoMenuOpen(false)} />
+              <div className="absolute left-0 top-full mt-1 z-40 min-w-[180px] rounded border border-slate-600 bg-slate-800 py-1 shadow-lg" role="menu" onClick={() => setIoMenuOpen(false)}>
                 <button
                   role="menuitem"
                   onClick={() => void printMonth()}
@@ -5288,6 +5288,7 @@ export function ScheduleGrid({
           truncated={!!pendingView?.truncated}
           busy={fileBusy}
           codeOf={(id) => shiftTypeMap.get(id)?.code ?? "?"}
+          initialsOf={(sid) => staffMap.get(sid)?.initials ?? "?"}
           nameOf={(sid) => staffMap.get(sid)?.name ?? "?"}
           // The bar's own decision for one cell; a cell that needs a choice opens it (review #7168 W2).
           onAct={(row, action) => { if (rowAction(row, action) === "choose") openFilePanel(row.key); else void fileDecideRef.current(action, [{ staffId: row.staffId, date: row.date }]); }}

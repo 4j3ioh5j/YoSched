@@ -38,7 +38,7 @@ describe("one Import/Export menu above the schedule (card #623)", () => {
   });
 
   it("choosing an item, clicking outside or Escape closes the menu", () => {
-    expect(menu).toMatch(/className="fixed inset-0 z-10" onClick=\{\(\) => setIoMenuOpen\(false\)\}/);
+    expect(menu).toMatch(/className="fixed inset-0 z-\[35\]" onClick=\{\(\) => setIoMenuOpen\(false\)\}/);
     expect(menu).toMatch(/role="menu" onClick=\{\(\) => setIoMenuOpen\(false\)\}/);
     const esc = grid.slice(grid.indexOf("if (!ioMenuOpen) return;"), grid.indexOf("}, [ioMenuOpen]);"));
     expect(esc).toMatch(/e\.key === "Escape"/);
