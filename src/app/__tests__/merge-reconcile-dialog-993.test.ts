@@ -18,18 +18,22 @@ describe("the reconcile list", () => {
       expect(dialog).not.toContain(gone);
     }
     expect(dialog).not.toMatch(/setRemember(Code|Name)?\(/);
-    expect(b).toMatch(/Pair \{isShift \? "shift" : "staff"\} &quot;\{row\.text\}&quot; with/);
-    expect(b).toContain("Pair column &quot;{row.text}&quot; with");
-    expect(b).toMatch(/Pair column\s*<select/);
-    expect(b).toContain("with Date (&quot;{row.text}&quot;)");
+    // Card #1018 L2: the mockup's form, "Pair shift "CALL*" with [menu]" (look pinned in merge-dialog-look-1018).
+    expect(b).toMatch(/<span>Pair \{isShift \? "shift" : "staff"\}<\/span>\s*<b [^\n]*?>&quot;\{row\.text\}&quot;<\/b>\s*<span>with<\/span>/);
+    expect(b).toMatch(/<span>Pair column<\/span>\s*<b [^\n]*?>&quot;\{row\.text\}&quot;<\/b>\s*<span>with<\/span>/);
+    expect(b).toMatch(/<span>Pair<\/span><b>Date<\/b>/);
   });
   it("Choose… first; Don't import last on shifts, staff and columns (MERGE_SKIP / ignore), never on the date", () => {
     const b = block();
-    expect(b.match(/<option value="">Choose…<\/option>/g)).toHaveLength(2);
-    expect(b).toContain('<option value={JSON.stringify("")}>Choose…</option>');
-    expect(b).toContain("<option value={MERGE_SKIP}>Don&apos;t import</option>");
-    expect(b).toContain('<option value={JSON.stringify({ kind: "ignore" })}>Don&apos;t import</option>');
-    expect(body(b, 'data-merge-row="date"', "</label>")).not.toContain("Don&apos;t import");
+    // Card #1018 L2: the options are data for PairSelect, in the same order.
+    expect(b.match(/\{ value: "", label: "Choose…" \}/g)).toHaveLength(2);
+    expect(b).toContain('{ value: none, label: "Choose…" }');
+    expect(b).toContain('const none = JSON.stringify("");');
+    expect(b).toMatch(/\{ value: MERGE_SKIP, label: "Don't import" \},\n\s*\];/);
+    expect(b).toMatch(/\{ value: JSON\.stringify\(\{ kind: "ignore" \}\), label: "Don't import" \},\n\s*\];/);
+    const date = body(b, "// Date row (card #1018 L2)", "</label>");
+    expect(date).not.toContain("Don't import");
+    expect(date).not.toContain("MERGE_SKIP");
   });
   it("rows come from the kept review; Show waits for a choice on each", () => {
     expect(dialog).toMatch(/const askRows = kept \? reconcileRows\(reconcileQ\(kept\), rstate\) : \[\];/);
@@ -107,7 +111,7 @@ describe("P3c: Don't import remembered, cells not imported, two columns on one t
   });
   it("#1011: a clashing column row says so in amber instead of its note", () => {
     const row = body(block(), 'data-merge-row="column"', "</label>");
-    expect(row).toContain("{row.conflict ? <span data-merge-conflict className=\"text-xs text-amber-300\">{conflictText(row.conflict)}</span> : note}");
+    expect(row).toContain("{row.conflict ? <span data-merge-conflict className=\"basis-full text-[12px] text-[#fbbf24]\">{conflictText(row.conflict)}</span> : note}");
   });
   it("W4: the cells not imported reach the schedule when Show closes the dialog (card #993 P5-3: Show always closes)", () => {
     const st = body(dialog, "async function stage(", "\n  }\n");

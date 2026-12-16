@@ -107,3 +107,83 @@ describe("More ▾", () => {
     expect(jsx).toContain("onLoaded={pairingsLoaded}");
   });
 });
+
+// Card #1018 L2: the questions step (mockup M1b, template.html 238-247; m1.png).
+describe("M1b: one short step", () => {
+  it("while questions are asked, Import file, Months and Export file are not drawn", () => {
+    expect(dialog).toContain("const asking = !!kept && askRows.length > 0;");
+    const hidden = body("{!asking && (", "{/* Notes, panels and the reconcile rows");
+    expect(hidden).toContain("data-merge-import");
+    expect(hidden).toContain("<legend className={LBL}>Months to compare</legend>");
+    expect(hidden).toContain("data-merge-identity");
+    // The bottom row, the notes and the questions stay.
+    const after = body("{/* Notes, panels and the reconcile rows", "{pairingsOpen && (");
+    expect(after).toContain("data-merge-reconcile");
+    expect(after).toContain("data-merge-show-now");
+    expect(after).toContain("<MergeMoreMenu");
+  });
+  it("focus moves to the first unanswered question when the step appears (review #7260)", () => {
+    const fx = body("// Card #1018 L2: focus the first unanswered question", "}, [asking, moreOpen]);");
+    expect(fx).toContain("asking && !wasAsking.current && !moreOpen");
+    // Review #7262 W1: a review the open More ▾ started may reveal the questions: the menu keeps focus.
+    expect(dialog).toContain("}, [asking, moreOpen]);");
+    expect(fx).toContain('[data-answered="false"] select');
+    expect(fx).toContain("wasAsking.current = asking;");
+  });
+});
+
+describe("M1b: the questions", () => {
+  const rec = () => body("<div data-merge-reconcile", "{kept && askRows.length === 0 && rememberNote");
+  it("the lead line is gray 13px, as the mockup's .lead", () => {
+    expect(rec()).toContain('<p className="mb-4 mt-[10px] text-[13px] text-[#94a3b8]">Reconcile the following discrepancies:</p>');
+    expect(rec()).not.toContain("text-amber-300\">Reconcile");
+  });
+  it("each question is its own .q box: text, bold quoted text, with, then the menu", () => {
+    expect(dialog).toContain('const Q = "mt-2 flex flex-wrap items-center gap-x-[10px] gap-y-1 rounded-lg border border-[#334155] bg-[#0f172a] px-3 py-[10px] text-[13px] text-[#e2e8f0]";');
+    const r = rec();
+    expect(r.match(/className=\{Q\}/g)?.length).toBe(3);
+    expect(r).toContain('<span>Pair {isShift ? "shift" : "staff"}</span>');
+    expect(r).toContain("<span>Pair column</span>");
+    expect(r).toContain("<span>Pair</span><b>Date</b>");
+    expect(r.match(/<span>with<\/span>/g)?.length).toBe(3);
+  });
+  it("no inline counts or sheet names: they are in the bold text's title", () => {
+    const r = rec();
+    expect(r).not.toMatch(/\(\{u\.cells\.length\}/);
+    expect(r).not.toContain("`${row.sheets.length} sheets`})</span>");
+    expect(r).toContain("title={cellsTitle(");
+  });
+  it("notes that apply sit inside the row's box on their own line", () => {
+    const r = rec();
+    expect(r).toContain('<span className="basis-full text-[12px] text-[#64748b]">{NOT_KEPT_TEXT[why]}</span>');
+    expect(r).toContain('<span data-merge-conflict className="basis-full text-[12px] text-[#fbbf24]">{conflictText(row.conflict)}</span>');
+  });
+  it("every question's menu is a PairSelect; the date row has no Don't import", () => {
+    const r = rec();
+    expect(r.match(/<PairSelect /g)?.length).toBe(3);
+    expect(r).not.toMatch(/<select /);
+    const date = body("// Date row (card #1018 L2)", "</label>");
+    expect(date).not.toContain("Don&apos;t import");
+    expect(date).not.toContain("MERGE_SKIP");
+  });
+  it("date choices are named by dateColumnLabels (review #7262 W2: duplicate headers keep the column number)", () => {
+    const date = body("// Date row (card #1018 L2)", "</label>");
+    expect(date).toContain("dateColumnLabels(h.headers, h.dateCols)");
+  });
+  it("the footer line shows only while a question is unanswered (the mockup's answered state has none)", () => {
+    expect(dialog).toContain("{file && (left > 0 || (need !== null && mustAnswer(need))) && (");
+    expect(dialog).not.toContain("{file && (askRows.length > 0 ||");
+  });
+});
+
+describe("PairSelect", () => {
+  const ps = () => body("function PairSelect(", "\n}\n");
+  it("the drawn .sel box, the native select laid over it (opacity-0), the drawn text aria-hidden (review #7260)", () => {
+    const p = ps();
+    expect(p).toContain("relative ml-auto inline-flex min-w-[150px] items-center rounded-md border border-[#475569] bg-[#1e293b] px-2 py-1 text-[#e2e8f0] focus-within:ring-2 focus-within:ring-blue-500");
+    expect(p).toContain('<span aria-hidden="true"');
+    expect(p).toContain("absolute inset-0 h-full w-full cursor-pointer opacity-0");
+    expect(p).toContain("pairSelectText(options, value, none)");
+    expect(p).toContain('{text ?? "Choose"} ▾');
+  });
+});

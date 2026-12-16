@@ -80,3 +80,30 @@ export function pairingsCountOf(ok: boolean, body: unknown): number | null {
   const b = body as { codes?: unknown; names?: unknown };
   return Array.isArray(b.codes) && Array.isArray(b.names) ? b.codes.length + b.names.length : null;
 }
+
+/** Card #1018 L2: the text a question's menu draws (mockup M1b "CALL ▾"): the chosen option's label;
+ *  null, so the placeholder shows, for no choice (`none`) or a value no option has (a stale choice
+ *  never borrows another option's label). Values are compared exactly ("0" is a date column). */
+export function pairSelectText(options: readonly { value: string; label: string }[], value: string, none: string): string | null {
+  if (value === none) return null;
+  return options.find((o) => o.value === value)?.label ?? null;
+}
+
+/** The matcher's header rule (merge-file-match normalizeHeader), copied so the dialog does not pull the
+ *  matcher into the browser bundle; a test keeps the two the same. */
+export function headerKey(s: string): string {
+  return s.normalize("NFC").trim().replace(/\s+/g, " ").toUpperCase();
+}
+
+/** Card #1018 L2 (review #7262 W2, #7265): the date question's choices, one per date column: its header
+ *  (spaces collapsed, as a select shows it), or "column N" when blank; a header two date columns share by
+ *  the matcher's rule (headerKey) keeps the column number ("DATE (column 3)"), so no two choices read the same. */
+export function dateColumnLabels(headers: readonly (string | undefined)[], dateCols: readonly number[]): string[] {
+  const text = (c: number) => (headers[c] ?? "").trim().replace(/\s+/g, " ");
+  const key = (c: number) => headerKey(headers[c] ?? "");
+  return dateCols.map((c) => {
+    const t = text(c);
+    if (!t) return `column ${c + 1}`;
+    return dateCols.some((d) => d !== c && key(d) === key(c)) ? `${t} (column ${c + 1})` : t;
+  });
+}

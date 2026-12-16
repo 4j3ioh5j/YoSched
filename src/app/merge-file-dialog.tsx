@@ -22,7 +22,7 @@ import { changesWord } from "@/lib/merge-preview-text";
 import { MAX_RANGE_DAYS, chipMonths, clickChip, inSpan, monthLabel, parseYmList, sameYm, spanOf, spanRange, tooLong, wholeMonthsSpan, yearChoices, yearRange, ymKey, type Span, type Ym } from "@/lib/merge-months";
 import { afterStage, agreedRecorded, makeStageKeys, mayStage, moreMenuReads, mustAnswer, needText, needsAnswer } from "@/lib/merge-show-now";
 import { parseIdentity, resolveIdentity, type FileChoice, type IdentReply } from "@/lib/merge-file-name";
-import { chipDim, exportBox, fileBadge, importMeta, pairingsCountOf } from "@/lib/merge-dialog-look";
+import { chipDim, exportBox, fileBadge, importMeta, dateColumnLabels, pairSelectText, pairingsCountOf } from "@/lib/merge-dialog-look";
 import { MergeMoreMenu, type MoreItem } from "./merge-more-menu";
 import { useSchedHref } from "./schedule-providers";
 import { useTimeZone } from "./time-zone-provider";
@@ -77,7 +77,6 @@ type Start = { range: { start: string; end: string } | null; files: { id: string
 type Person = { id: string; initials: string };
 type ShiftLite = { id: string; code: string; dedicatedColumn?: boolean };
 
-const INPUT = "bg-slate-800 border border-slate-600 rounded px-2 py-1 text-sm text-slate-100 disabled:opacity-50";
 /** Card #1018 L1: the approved mockup's look (template.html), exact hexes: Tailwind v4's names differ. */
 const SEL = "bg-[#1e293b] border border-[#475569] rounded-md px-2 py-1 text-[13px] text-[#e2e8f0] disabled:opacity-50";
 const LBL = "text-[12px] text-[#94a3b8] mb-1.5";
@@ -85,6 +84,29 @@ const DROP = "flex items-center gap-[14px] rounded-[10px] border-2 border-dashed
 /** The file box's icon: green when it holds a file, faint when not. */
 function FileIcon({ text, empty }: { text: string; empty?: boolean }) {
   return <div aria-hidden className={`flex h-[46px] w-[38px] shrink-0 items-end justify-center rounded-[5px] pb-[5px] text-[11px] font-bold ${empty ? "bg-[#334155] text-[#64748b]" : "bg-[#14532d] text-[#bbf7d0]"}`}>{text}</div>;
+}
+/** Card #1018 L2: one question of the M1b step (mockup .q): text left, the menu right. */
+const Q = "mt-2 flex flex-wrap items-center gap-x-[10px] gap-y-1 rounded-lg border border-[#334155] bg-[#0f172a] px-3 py-[10px] text-[13px] text-[#e2e8f0]";
+/** Card #1018 L2: a question's menu drawn as the mockup's .sel ("CALL ▾"); the real select lies over it,
+ *  unseen, so the keyboard, screen readers and the browser's own list stay native. The drawn text is
+ *  aria-hidden: the select itself is what is read out. */
+function PairSelect({ value, none, options, onChange }: { value: string; none: string; options: readonly { value: string; label: string }[]; onChange: (v: string) => void }) {
+  const text = pairSelectText(options, value, none);
+  return (
+    <span className="relative ml-auto inline-flex min-w-[150px] items-center rounded-md border border-[#475569] bg-[#1e293b] px-2 py-1 text-[#e2e8f0] focus-within:ring-2 focus-within:ring-blue-500">
+      <span aria-hidden="true" className={text === null ? "text-[#94a3b8]" : undefined}>{text ?? "Choose"} ▾</span>
+      <select data-pair-select className="absolute inset-0 h-full w-full cursor-pointer opacity-0" value={value} onChange={(e) => onChange(e.target.value)}>
+        {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+      </select>
+    </span>
+  );
+}
+/** Card #1018 L2: what the mockup leaves off the row (how many cells, which sheets), on hover instead. */
+function cellsTitle(cells: number | null, sheets: readonly string[]): string {
+  const parts: string[] = [];
+  if (cells !== null) parts.push(`${cells} ${cells === 1 ? "cell" : "cells"}`);
+  if (sheets.length > 0) parts.push(sheets.join(", "));
+  return parts.join(" · ");
 }
 const BTN = "px-3 py-1.5 text-xs rounded disabled:opacity-40";
 /** Card #993 P3b: what the file asks, from the dialog's kept copy of the last review. */
@@ -592,6 +614,22 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
   const rstate = { codes, names, columns, dateCols };
   const askRows = kept ? reconcileRows(reconcileQ(kept), rstate) : [];
   const left = rowsLeft(askRows);
+  /** Card #1018 L2: mockup M1b is "one short step": while the file asks something, only the questions
+   *  and the bottom row are drawn. The same askRows gate Show, so the two cannot disagree. */
+  const asking = !!kept && askRows.length > 0;
+  const reconcileRef = useRef<HTMLDivElement | null>(null);
+  const wasAsking = useRef(false);
+  // Card #1018 L2: focus the first unanswered question when the step appears (review #7260); the
+  // focused Show was in the part that stays, so nothing else would move it. A review the open More ▾
+  // started may reveal the questions: the menu keeps focus then (review #7262 W1).
+  useEffect(() => {
+    if (asking && !wasAsking.current && !moreOpen) {
+      const box = reconcileRef.current;
+      const el = box?.querySelector<HTMLSelectElement>('[data-answered="false"] select') ?? box?.querySelector<HTMLSelectElement>("select");
+      el?.focus();
+    }
+    wasAsking.current = asking;
+  }, [asking, moreOpen]);
   const showOff = !file || !idReady || !named || !range.start || !range.end || busy || staging || saving || long || left > 0;
   // Card #624: nothing compared yet (a date column to choose): no Download.
   const notCompared = review?.compared === false;
@@ -642,6 +680,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
           <button type="button" className="rounded-md bg-[#334155] px-2.5 py-1 text-[12px] font-medium text-[#cbd5e1] hover:bg-[#475569]" onClick={close}>Close</button>
         </div>
 
+        {!asking && (<>
         {/* Card #1018 L1: Import file (mockup .drop). The box is the file input's label, so a click or the
             keyboard (the input stays focusable, sr-only) opens the browser's picker; a drop runs the same pickFile. */}
         <div className="mt-[14px]" data-merge-import>
@@ -745,8 +784,9 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
             )}
           </div>
         )}
+        </>)}
 
-        {/* Notes, panels and the reconcile rows sit above the bottom row (L2 restyles the rows). */}
+        {/* Notes, panels and the reconcile rows sit above the bottom row. */}
         <div className="mt-4 space-y-3 empty:hidden">
         {error && <p className="text-sm text-red-400">{error}</p>}
         {notice && <p className="text-sm text-amber-300">{notice}</p>}
@@ -845,65 +885,73 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
             )}
           </div>
         )}
-        {kept && askRows.length > 0 && (
-          <div data-merge-reconcile className="text-sm text-slate-300 space-y-1">
-            <p className="text-amber-300">Reconcile the following discrepancies:</p>
+        {asking && kept && (
+          <div data-merge-reconcile ref={reconcileRef}>
+            <p className="mb-4 mt-[10px] text-[13px] text-[#94a3b8]">Reconcile the following discrepancies:</p>
             {askRows.map((row) => {
               const why = notKeptWhy(row, rstate, { mayRemember: !!kept.mayRemember, headers: kept.headers });
-              const note = why && why !== "no-permission" ? <span className="text-xs text-slate-500">{NOT_KEPT_TEXT[why]}</span> : null;
+              const note = why && why !== "no-permission" ? <span className="basis-full text-[12px] text-[#64748b]">{NOT_KEPT_TEXT[why]}</span> : null;
               if (row.kind === "shift" || row.kind === "staff") {
                 const isShift = row.kind === "shift";
                 const u = (isShift ? kept.unknownCodes : kept.unknownNames)?.find((x) => x.normalized === row.key);
                 const value = (isShift ? codes : names)[row.key] ?? "";
                 const set = isShift ? setCodes : setNames;
+                const options = [
+                  { value: "", label: "Choose…" },
+                  ...(isShift ? shiftTypes.map((t) => ({ value: t.id, label: t.code })) : staff.map((p) => ({ value: p.id, label: p.initials }))),
+                  { value: MERGE_SKIP, label: "Don't import" },
+                ];
                 return (
-                  <label key={`${row.kind}:${row.key}`} data-merge-row={row.kind} className="flex items-center gap-2">
-                    <span className="truncate" title={[...new Set((u?.cells ?? []).map((c) => c.sheet))].join(", ")}>Pair {isShift ? "shift" : "staff"} &quot;{row.text}&quot; with</span>
-                    <select className={INPUT} value={value} onChange={(e) => { const v = e.target.value; invalidate(); set((c) => { const n = { ...c }; if (v === "") delete n[row.key]; else n[row.key] = v; return n; }); }}>
-                      <option value="">Choose…</option>
-                      {isShift ? shiftTypes.map((t) => <option key={t.id} value={t.id}>{t.code}</option>) : staff.map((p) => <option key={p.id} value={p.id}>{p.initials}</option>)}
-                      <option value={MERGE_SKIP}>Don&apos;t import</option>
-                    </select>
-                    {u && <span className="text-xs text-slate-500">({u.cells.length} {u.cells.length === 1 ? "cell" : "cells"})</span>}
+                  <label key={`${row.kind}:${row.key}`} data-merge-row={row.kind} data-answered={row.answered} className={Q}>
+                    <span>Pair {isShift ? "shift" : "staff"}</span>
+                    <b title={cellsTitle(u ? u.cells.length : null, [...new Set((u?.cells ?? []).map((c) => c.sheet))])}>&quot;{row.text}&quot;</b>
+                    <span>with</span>
+                    <PairSelect value={value} none="" options={options} onChange={(v) => { invalidate(); set((c) => { const n = { ...c }; if (v === "") delete n[row.key]; else n[row.key] = v; return n; }); }} />
                     {note}
                   </label>
                 );
               }
               if (row.kind === "column") {
+                const none = JSON.stringify("");
+                const options = [
+                  { value: none, label: "Choose…" },
+                  ...staff.map((x) => ({ value: JSON.stringify({ kind: "staff", staffId: x.id }), label: x.initials })),
+                  ...shiftTypes.filter((x) => x.dedicatedColumn).map((x) => ({ value: JSON.stringify({ kind: "ded", shiftTypeId: x.id }), label: `${x.code} column` })),
+                  ...(kept.columnChoices?.lists ?? []).map((c) => ({ value: JSON.stringify({ kind: "agg", aggId: c.id }), label: `${c.label} list column` })),
+                  ...(kept.columnChoices?.counts ?? []).map((c) => ({ value: JSON.stringify({ kind: "count", countId: c.id }), label: `${c.label} count column` })),
+                  { value: JSON.stringify({ kind: "ignore" }), label: "Don't import" },
+                ];
                 return (
-                  <label key={`column:${row.key}`} data-merge-row="column" className="flex items-center gap-2">
-                    <span className="truncate" title={row.sheets.join(", ")}>Pair column &quot;{row.text}&quot; with</span>
-                    <select className={INPUT} value={JSON.stringify(columns[row.key] ?? "")} onChange={(e) => { const v = JSON.parse(e.target.value); invalidate(); setColumns((c) => { const n = { ...c }; if (v === "") delete n[row.key]; else n[row.key] = v; return n; }); }}>
-                      <option value={JSON.stringify("")}>Choose…</option>
-                      {staff.map((s) => <option key={s.id} value={JSON.stringify({ kind: "staff", staffId: s.id })}>{s.initials}</option>)}
-                      {shiftTypes.filter((s) => s.dedicatedColumn).map((s) => <option key={s.id} value={JSON.stringify({ kind: "ded", shiftTypeId: s.id })}>{s.code} column</option>)}
-                      {(kept.columnChoices?.lists ?? []).map((c) => <option key={`agg-${c.id}`} value={JSON.stringify({ kind: "agg", aggId: c.id })}>{c.label} list column</option>)}
-                      {(kept.columnChoices?.counts ?? []).map((c) => <option key={`count-${c.id}`} value={JSON.stringify({ kind: "count", countId: c.id })}>{c.label} count column</option>)}
-                      <option value={JSON.stringify({ kind: "ignore" })}>Don&apos;t import</option>
-                    </select>
-                    <span className="text-xs text-slate-500">({row.sheets.length === 1 ? row.sheets[0] : `${row.sheets.length} sheets`})</span>
-                    {row.conflict ? <span data-merge-conflict className="text-xs text-amber-300">{conflictText(row.conflict)}</span> : note}
+                  <label key={`column:${row.key}`} data-merge-row="column" data-answered={row.answered} className={Q}>
+                    <span>Pair column</span>
+                    <b title={cellsTitle(null, row.sheets)}>&quot;{row.text}&quot;</b>
+                    <span>with</span>
+                    <PairSelect value={JSON.stringify(columns[row.key] ?? "")} none={none} options={options} onChange={(s) => { const v = JSON.parse(s); invalidate(); setColumns((c) => { const n = { ...c }; if (v === "") delete n[row.key]; else n[row.key] = v; return n; }); }} />
+                    {row.conflict ? <span data-merge-conflict className="basis-full text-[12px] text-[#fbbf24]">{conflictText(row.conflict)}</span> : note}
                   </label>
                 );
               }
+              // Date row (card #1018 L2): "Pair Date with [column ▾]": which of the sheet's columns holds the dates.
               const h = kept.headers.find((x) => x.sheet === row.key);
+              const labels = h ? dateColumnLabels(h.headers, h.dateCols) : [];
+              const options = [
+                { value: "", label: "Choose…" },
+                ...(h?.dateCols ?? []).map((c, i) => ({ value: String(c), label: labels[i] })),
+              ];
               return (
-                <label key={`date:${row.key}`} data-merge-row="date" className="flex items-center gap-2">
-                  Pair column
-                  <select className={INPUT} value={dateCols[row.key] ?? ""} onChange={(e) => { const v = e.target.value; invalidate(); setDateCols((d) => { const n = { ...d }; if (v === "") delete n[row.key]; else n[row.key] = Number(v); return n; }); }}>
-                    <option value="">Choose…</option>
-                    {(h?.dateCols ?? []).map((c) => <option key={c} value={c}>column {c + 1} ({h!.headers[c]})</option>)}
-                  </select>
-                  with Date (&quot;{row.text}&quot;)
+                <label key={`date:${row.key}`} data-merge-row="date" data-answered={row.answered} className={Q}>
+                  <span>Pair</span><b>Date</b>{kept.headers.length > 1 && <span>on sheet &quot;{row.text}&quot;</span>}
+                  <span>with</span>
+                  <PairSelect value={dateCols[row.key] === undefined ? "" : String(dateCols[row.key])} none="" options={options} onChange={(v) => { invalidate(); setDateCols((d) => { const n = { ...d }; if (v === "") delete n[row.key]; else n[row.key] = Number(v); return n; }); }} />
                 </label>
               );
             })}
-            {rememberNote && <p className="text-xs text-amber-300">{rememberNote}</p>}
-            {!kept.mayRemember && <p className="text-xs text-slate-500">Your pairings apply to this merge only: remembering them needs permission to edit Settings.</p>}
+            {rememberNote && <p className="mt-2 text-[12px] text-[#fbbf24]">{rememberNote}</p>}
+            {!kept.mayRemember && <p className="mt-2 text-[12px] text-[#64748b]">Your pairings apply to this merge only: remembering them needs permission to edit Settings.</p>}
           </div>
         )}
         {kept && askRows.length === 0 && rememberNote && <p className="text-xs text-amber-300">{rememberNote}</p>}
-        {file && (askRows.length > 0 || (need !== null && mustAnswer(need))) && (
+        {file && (left > 0 || (need !== null && mustAnswer(need))) && (
           <p data-merge-asks className="text-[12px] text-[#64748b]">{need?.nothingCompared ? needText(need) : left > 0 ? footerText(askRows) : need && mustAnswer(need) ? needText(need) : ""}</p>
         )}
         </div>
