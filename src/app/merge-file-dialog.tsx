@@ -20,7 +20,7 @@ import { MAX_RANGE_DAYS, chipMonths, clickChip, inSpan, monthLabel, parseYmList,
 import { afterStage, makeStageKeys, mayStage, mustAnswer, needText, needsAnswer } from "@/lib/merge-show-now";
 import { identityLine, parseIdentity, resolveIdentity, type FileChoice, type IdentReply } from "@/lib/merge-file-name";
 import { keepPickedNames, listsOnlyText, noColumnText, type NoColumn, type OnlyInLists } from "@/lib/merge-dialog-text";
-import { NOT_KEPT_TEXT, conflictText, duplicateVerdicts, footerText, notKeptWhy, pairingsToRemember, reconcileRows, rowsLeft, type ReconcileInput } from "@/lib/merge-reconcile";
+import { NOT_KEPT_TEXT, conflictText, duplicateVerdicts, footerText, forgetChangedPairings, notKeptWhy, pairingsToRemember, reconcileRows, rowsLeft, type ChangedPairing, type ReconcileInput } from "@/lib/merge-reconcile";
 import { MERGE_SKIP, notImportedText } from "@/lib/merge-skip";
 
 type Warning = { kind: string; id: string; blocking: boolean; message: string };
@@ -245,6 +245,18 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
     setBusy(false);
     setReview(null);
   }, [dropPreview]);
+
+  /** Card #993 P3c-2 (review #7143 W1): the Pairings list changed these texts. This upload's own
+   *  choices for them would beat the new pairing, and the review's copy of what is remembered is stale:
+   *  forget exactly those (merge-reconcile forgetChangedPairings); Show compares again first. */
+  const forgetPairings = (changed: readonly ChangedPairing[]) => {
+    invalidate();
+    const r = forgetChangedPairings({ codes, names, columns }, kept, changed);
+    setCodes(r.codes);
+    setNames(r.names);
+    setColumns(r.columns);
+    setKept(r.kept);
+  };
 
   /** Card #993 P1: a month, mode, year or date choice. It drops a pending review first, as the
    *  date inputs always did, and is the user's own: a file's months never override it. */
@@ -1076,7 +1088,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
         )}
         {pairingsOpen && (
           <MergePairingsDialog staff={staff} shiftTypes={shiftTypes} onLoaded={setPairingsCount}
-            onClose={(changed) => { setPairingsOpen(false); if (changed) invalidate(); }} />
+            onClose={(changed) => { setPairingsOpen(false); if (changed.length) forgetPairings(changed); }} />
         )}
       </div>
     </div>

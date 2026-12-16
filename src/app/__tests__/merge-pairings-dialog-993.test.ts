@@ -1,9 +1,10 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { PAIRINGS_NOT_HERE, pairingOptions, stampText, whenText } from "../merge-pairings-dialog";
+import { PAIRINGS_NOT_HERE, changedTexts, pairingOptions, stampText, whenText } from "../merge-pairings-dialog";
 import { MERGE_SKIP } from "@/lib/merge-skip";
 import { gridModalOpen } from "@/lib/grid-modal-guard";
+import type { ChangedPairing } from "@/lib/merge-reconcile";
 
 // Card #993 P3c-2 (plan §4): the Pairings list. The GET is tested on a real database in
 // src/lib/__tests__/merge-pairing-db-993.test.ts; these test the dialog's helpers and pin its wiring.
@@ -70,11 +71,23 @@ describe("the Pairings dialog", () => {
     expect(save()).toMatch(/const my = \+\+seq\.current;/);
     expect(save()).toMatch(/if \(my !== seq\.current \|\| !mounted\.current\) return;/);
     // Close and unmount both move the sequence on.
-    expect(pairings).toMatch(/const close = \(\) => \{ seq\.current\+\+; onClose\(changed\.current\); \};/);
+    expect(pairings).toMatch(/const close = \(\) => \{ seq\.current\+\+; onClose\(changedTexts\(changed\.current, pending\.current\)\); \};/);
     expect(pairings).toMatch(/return \(\) => \{ mounted\.current = false; seq\.current\+\+; \};/);
   });
-  it("a change is reported on close only after the server took it", () => {
-    expect(save()).toMatch(/if \(res\.ok\) changed\.current = true;/);
+  it("close names every text a change may have reached: taken, unanswered, or still on its way (review #7143 W2)", () => {
+    const s = save();
+    // On its way from the send; settled (taken or refused) when the reply comes, even after close.
+    expect(s.indexOf("pending.current.set(k, text);")).toBeLessThan(s.indexOf("await fetch("));
+    const reply = s.slice(s.indexOf("await fetch("), s.indexOf("if (my !== seq.current || !mounted.current) return;"));
+    expect(reply).toContain("pending.current.delete(k);");
+    expect(reply).toContain("if (res.ok) changed.current.set(k, text);");
+    // No answer: it may have committed, and stays changed.
+    const caught = s.slice(s.indexOf("} catch (e) {"));
+    expect(caught.indexOf("changed.current.set(k, text);")).toBeLessThan(caught.indexOf("if (my === seq.current"));
+    const a: ChangedPairing = { kind: "code", normalized: "DAYS" };
+    const b: ChangedPairing = { kind: "name", normalized: "KIM" };
+    expect(changedTexts(new Map<string, ChangedPairing>([["code|DAYS", a]]), new Map<string, ChangedPairing>([["name|KIM", b], ["code|DAYS", a]]))).toEqual([a, b]);
+    expect(changedTexts(new Map(), new Map())).toEqual([]);
   });
   it("read-only without settings:edit; a two-person row is never editable; an old server says so", () => {
     expect(pairings).toContain('export const PAIRINGS_READ_ONLY = "Only people who can edit Settings can change pairings.";');
@@ -101,7 +114,12 @@ describe("opened from the merge dialog's More ▾", () => {
   it("the dialog ignores Escape while the list is open; closing after a change invalidates the review", () => {
     expect(dialog).toContain("useEscape(() => { if (!pairingsOpen) close(); });");
     expect(dialog).not.toMatch(/useEscape\(close\)/);
-    expect(dialog).toMatch(/<MergePairingsDialog staff=\{staff\} shiftTypes=\{shiftTypes\} onLoaded=\{setPairingsCount\}\n\s*onClose=\{\(changed\) => \{ setPairingsOpen\(false\); if \(changed\) invalidate\(\); \}\} \/>/);
+    expect(dialog).toMatch(/<MergePairingsDialog staff=\{staff\} shiftTypes=\{shiftTypes\} onLoaded=\{setPairingsCount\}\n\s*onClose=\{\(changed\) => \{ setPairingsOpen\(false\); if \(changed\.length\) forgetPairings\(changed\); \}\} \/>/);
+    // Review #7143 W1: the upload's own choices for those texts and the stale remembered copies go too.
+    const f = body(dialog, "const forgetPairings = ", "\n  };");
+    expect(f).toContain("invalidate();");
+    expect(f).toContain("forgetChangedPairings({ codes, names, columns }, kept, changed)");
+    for (const set of ["setCodes(r.codes)", "setNames(r.names)", "setColumns(r.columns)", "setKept(r.kept)"]) expect(f).toContain(set);
   });
 });
 

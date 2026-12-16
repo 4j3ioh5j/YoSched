@@ -167,3 +167,55 @@ export function pairingsToRemember(
   }
   return out;
 }
+
+/** Card #993 P3c-2: a text whose pairing the Pairings list may have changed (normalized as the matcher). */
+export type ChangedPairing = { kind: "code" | "name"; normalized: string };
+
+/**
+ * Card #993 P3c-2 (review #7143 W1): after the Pairings list changed some pairings, forget what the
+ * open "Merge with a file" holds about exactly those texts: this upload's own choice (it would beat
+ * the remembered pairing), its question (the server now reads the text, or asks again on the next
+ * compare: Show compares first), a column paired with a person by that name, and the review's copy
+ * of what is remembered (else remembering compares against a stale owner). Every other choice stays.
+ */
+export function forgetChangedPairings<
+  K extends {
+    unmatched: readonly Unmatched[];
+    unknownCodes?: readonly Asked[];
+    unknownNames?: readonly Asked[];
+    hiddenNames?: readonly Asked[];
+    codeAliases?: Readonly<Record<string, readonly string[]>>;
+    staffAliases?: Readonly<Record<string, readonly string[]>>;
+    skipTexts?: { codes: readonly string[]; names: readonly string[] };
+  },
+>(
+  s: { codes: Readonly<Record<string, string>>; names: Readonly<Record<string, string>>; columns: Readonly<Record<string, unknown>> },
+  kept: K | null,
+  changed: readonly ChangedPairing[],
+): { codes: Record<string, string>; names: Record<string, string>; columns: Record<string, unknown>; kept: K | null } {
+  if (changed.length === 0) return { codes: s.codes as Record<string, string>, names: s.names as Record<string, string>, columns: s.columns as Record<string, unknown>, kept };
+  const cs = new Set(changed.filter((c) => c.kind === "code").map((c) => norm(c.normalized)));
+  const ns = new Set(changed.filter((c) => c.kind === "name").map((c) => norm(c.normalized)));
+  const without = (r: Readonly<Record<string, string>>, gone: Set<string>) => Object.fromEntries(Object.entries(r).filter(([k]) => !gone.has(norm(k))));
+  const staffColumn = (h: string) => ns.has(norm(h)) && (s.columns[h] as { kind?: string } | undefined)?.kind === "staff";
+  const columns = Object.fromEntries(Object.entries(s.columns).filter(([h]) => !staffColumn(h)));
+  if (!kept) return { codes: without(s.codes, cs), names: without(s.names, ns), columns, kept };
+  const asked = <T extends Asked>(list: readonly T[] | undefined, gone: Set<string>) => list?.filter((u) => !gone.has(norm(u.normalized)));
+  const aliases = (m: Readonly<Record<string, readonly string[]>> | undefined, gone: Set<string>) =>
+    m && Object.fromEntries(Object.entries(m).map(([id, list]) => [id, list.filter((a) => !gone.has(norm(a)))]));
+  return {
+    codes: without(s.codes, cs),
+    names: without(s.names, ns),
+    columns,
+    kept: {
+      ...kept,
+      unmatched: kept.unmatched.filter((u) => !staffColumn(u.header)),
+      unknownCodes: asked(kept.unknownCodes, cs),
+      unknownNames: asked(kept.unknownNames, ns),
+      hiddenNames: asked(kept.hiddenNames, ns),
+      codeAliases: aliases(kept.codeAliases, cs),
+      staffAliases: aliases(kept.staffAliases, ns),
+      skipTexts: kept.skipTexts && { codes: kept.skipTexts.codes.filter((t) => !cs.has(norm(t))), names: kept.skipTexts.names.filter((t) => !ns.has(norm(t))) },
+    },
+  };
+}

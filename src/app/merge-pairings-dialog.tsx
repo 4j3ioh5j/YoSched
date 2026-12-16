@@ -5,12 +5,15 @@
  * text remembered as Don't import (P3c-1), with who remembered it and when. A change or Remove is one PUT
  * to the one-pairing route, naming the owner this list loaded (`expect`): a list changed meanwhile is
  * refused (409), never overwritten, and reloads. Each request carries a sequence: a reply for a closed
- * list or an older load is dropped.
+ * list or an older load is dropped. On close it names every text a change may have reached (review
+ * #7143 W2): those the server took, and those still on their way (a reply after close is dropped, but
+ * the PUT may still commit).
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useEscape } from "@/lib/use-escape";
 import { MERGE_SKIP } from "@/lib/merge-skip";
 import type { PairingRow } from "@/lib/merge-pairing";
+import type { ChangedPairing } from "@/lib/merge-reconcile";
 type List = { mayEdit: boolean; codes: PairingRow[]; names: PairingRow[] };
 type Kind = "code" | "name";
 
@@ -34,6 +37,11 @@ export function stampText(r: Pick<PairingRow, "createdAt" | "createdBy">, now = 
   return `${r.createdBy ?? "—"} · ${whenText(r.createdAt, now)}`;
 }
 
+/** Every text a change may have reached: taken, or still on its way (an unanswered PUT may commit). */
+export function changedTexts(taken: ReadonlyMap<string, ChangedPairing>, onTheWay: ReadonlyMap<string, ChangedPairing>): ChangedPairing[] {
+  return [...new Map([...taken, ...onTheWay]).values()];
+}
+
 export const PAIRINGS_FOOTER = "Changes apply the next time a file is shown on the schedule.";
 export const PAIRINGS_READ_ONLY = "Only people who can edit Settings can change pairings.";
 export const PAIRINGS_OLD_SERVER = "This YoSched cannot list pairings yet.";
@@ -53,8 +61,9 @@ export function pairingOptions(to: string | null, choices: readonly { id: string
 export default function MergePairingsDialog({ staff, shiftTypes, onClose, onLoaded }: {
   staff: readonly { id: string; initials: string }[];
   shiftTypes: readonly { id: string; code: string }[];
-  /** `changed`: a pairing was changed here (the merge dialog's review is stale). */
-  onClose: (changed: boolean) => void;
+  /** The texts whose pairing may have changed here (empty: none): the merge dialog forgets its own
+   *  choices for them and its review is stale. */
+  onClose: (changed: ChangedPairing[]) => void;
   /** How many texts the list holds, after each load. */
   onLoaded?: (count: number) => void;
 }) {
@@ -64,7 +73,9 @@ export default function MergePairingsDialog({ staff, shiftTypes, onClose, onLoad
   const [saving, setSaving] = useState<string | null>(null);
   const seq = useRef(0);
   const mounted = useRef(true);
-  const changed = useRef(false);
+  /** Texts the server took (or may have taken) a change for, and texts whose PUT is still on its way (keyed kind|normalized). */
+  const changed = useRef(new Map<string, ChangedPairing>());
+  const pending = useRef(new Map<string, ChangedPairing>());
   const onLoadedRef = useRef(onLoaded);
   useEffect(() => { onLoadedRef.current = onLoaded; });
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; seq.current++; }; }, []);
@@ -86,7 +97,7 @@ export default function MergePairingsDialog({ staff, shiftTypes, onClose, onLoad
   }, []);
   useEffect(() => { void load(); }, [load]);
 
-  const close = () => { seq.current++; onClose(changed.current); };
+  const close = () => { seq.current++; onClose(changedTexts(changed.current, pending.current)); };
   useEscape(close);
 
   const rowKey = (kind: Kind, r: PairingRow) => `${kind}|${r.normalized}`;
@@ -96,18 +107,26 @@ export default function MergePairingsDialog({ staff, shiftTypes, onClose, onLoad
     const my = ++seq.current;
     setSaving(k);
     setRowNote((n) => { const c = { ...n }; delete c[k]; return c; });
+    const text: ChangedPairing = { kind, normalized: r.normalized };
+    pending.current.set(k, text);
     try {
       const res = await fetch("/api/settings/file-merge/pairing", {
         method: "PUT", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ kind, text: r.text, to, expect: r.to }),
       });
+      // Settled whatever the list shows now: the server took it, or refused it (nothing changed).
+      pending.current.delete(k);
+      if (res.ok) changed.current.set(k, text);
       const b = await res.json().catch(() => null);
       if (my !== seq.current || !mounted.current) return;
-      if (res.ok) changed.current = true;
-      else setRowNote((n) => ({ ...n, [k]: res.status === 409 ? PAIRINGS_STALE : (b?.error ?? `The server answered ${res.status}.`) }));
+      if (!res.ok) setRowNote((n) => ({ ...n, [k]: res.status === 409 ? PAIRINGS_STALE : (b?.error ?? `The server answered ${res.status}.`) }));
       setSaving(null);
       await load(); // a 409 reloads too: the row then shows what it is now
     } catch (e) {
+      // No answer: the change may have reached the server. It counts as changed for good (a later
+      // refused retry of the same row must not clear it).
+      pending.current.delete(k);
+      changed.current.set(k, text);
       if (my === seq.current && mounted.current) {
         setSaving(null);
         setRowNote((n) => ({ ...n, [k]: e instanceof Error ? e.message : "The change failed." }));
