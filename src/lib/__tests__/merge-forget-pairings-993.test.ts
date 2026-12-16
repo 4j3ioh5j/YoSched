@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { forgetChangedPairings, pairingsToRemember, reconcileRows } from "@/lib/merge-reconcile";
+import { forgetChangedPairings, pairingsToRemember, reconcileRows, rowsLeft } from "@/lib/merge-reconcile";
 
 // Card #993 P3c-2, review #7143 W1: a pairing changed in the Pairings list while "Merge with a file"
 // is open. This upload's own choice for that text (explicit beats remembered) and the review's copy
@@ -92,5 +92,75 @@ describe("forgetChangedPairings (review #7143 W1)", () => {
     expect(reconcileRows(q, s).some((row) => row.key === "DAYS")).toBe(false);
     const again = pairingsToRemember(q, s, { mayRemember: true, headers: [], codeAliases: r.kept!.codeAliases, staffAliases: r.kept!.staffAliases, skipTexts: r.kept!.skipTexts });
     expect(again.some((p) => p.text === "Days")).toBe(false);
+  });
+});
+
+// Review #7150 W1: a name's pairing changed in the list resolves a "two columns on one person"
+// collision the server reported. The rows that collision left (no choice, or a person) rest on the
+// now-stale aliases: they must not keep Show disabled. The next compare re-asks what still holds.
+describe("forgetChangedPairings: column rows left by a stale verdict (review #7150 W1)", () => {
+  const dupKept = () => ({
+    ...kept(),
+    unmatched: [
+      { sheet: "Jan", col: 3, header: "AA", reason: "duplicate" },
+      { sheet: "Jan", col: 7, header: "Visitor", reason: "duplicate" },
+      { sheet: "Jan", col: 8, header: "Totals", reason: "unknown" },
+    ],
+    dupAt: { AA: "k-aa", Visitor: "k-visitor" },
+  });
+  const rows = (r: ReturnType<typeof forgetChangedPairings<ReturnType<typeof dupKept>>>) =>
+    reconcileRows(
+      { unknownCodes: [], unknownNames: [], unmatched: r.kept!.unmatched, dateSheets: [], dupAt: r.kept!.dupAt },
+      { codes: {}, names: {}, columns: r.columns, dateCols: {} },
+    );
+
+  it("AA and Visitor collided on one person, then Visitor's pairing moved: no row is left blocking Show", () => {
+    const columns = { Totals: { kind: "count", countId: "c1" } } as Record<string, unknown>;
+    const before = forgetChangedPairings({ codes: {}, names: {}, columns }, dupKept(), []);
+    expect(rowsLeft(rows(before))).toBe(2);
+    const r = forgetChangedPairings({ codes: {}, names: {}, columns }, dupKept(), [{ kind: "name", normalized: "VISITOR" }]);
+    expect(r.kept!.unmatched.map((u) => u.header)).toEqual(["Totals"]);
+    expect(r.kept!.dupAt).toEqual({});
+    expect(rowsLeft(rows(r))).toBe(0);
+    expect(r.columns).toEqual(columns);
+  });
+
+  it("a collided row paired with a person (not the changed name) keeps its choice; only the stale verdict goes", () => {
+    const columns = { AA: { kind: "staff", staffId: "s1" } } as Record<string, unknown>;
+    const r = forgetChangedPairings({ codes: {}, names: {}, columns }, dupKept(), [{ kind: "name", normalized: "VISITOR" }]);
+    expect(r.columns).toEqual(columns);
+    expect(r.kept!.unmatched.map((u) => u.header)).toEqual(["AA", "Totals"]);
+    expect(r.kept!.dupAt).toEqual({});
+    expect(rows(r).find((x) => x.key === "AA")).toMatchObject({ answered: true });
+    expect(rows(r).find((x) => x.key === "AA")).not.toHaveProperty("conflict");
+  });
+
+  it("rows with a choice other than a person stay as they were, verdict included", () => {
+    const columns = { AA: { kind: "ignore" }, Visitor: { kind: "count", countId: "c1" } } as Record<string, unknown>;
+    const r = forgetChangedPairings({ codes: {}, names: {}, columns }, dupKept(), [{ kind: "name", normalized: "VISITOR" }]);
+    expect(r.columns).toEqual(columns);
+    expect(r.kept!.unmatched.map((u) => u.header)).toEqual(["AA", "Visitor", "Totals"]);
+    expect(r.kept!.dupAt).toEqual({ AA: "k-aa", Visitor: "k-visitor" });
+  });
+
+  it("a code-only change leaves every column row and verdict alone", () => {
+    const columns = { AA: { kind: "staff", staffId: "s1" } } as Record<string, unknown>;
+    const r = forgetChangedPairings({ codes: {}, names: {}, columns }, dupKept(), [{ kind: "code", normalized: "DAYS" }]);
+    expect(r.columns).toEqual(columns);
+    expect(r.kept!.unmatched).toEqual(dupKept().unmatched);
+    expect(r.kept!.dupAt).toEqual(dupKept().dupAt);
+  });
+
+  it("a header that is the changed name, with no choice and not a collision, goes too (the server reads it or asks again)", () => {
+    const k = { ...dupKept(), unmatched: [{ sheet: "Jan", col: 2, header: "visitor ", reason: "unknown" }, ...dupKept().unmatched.slice(2)], dupAt: {} };
+    const r = forgetChangedPairings({ codes: {}, names: {}, columns: {} }, k, [{ kind: "name", normalized: "VISITOR" }]);
+    expect(r.kept!.unmatched.map((u) => u.header)).toEqual(["Totals"]);
+  });
+
+  it("a review without verdicts (older kept state) is handled", () => {
+    const k = { ...dupKept(), dupAt: undefined };
+    const r = forgetChangedPairings({ codes: {}, names: {}, columns: {} }, k, [{ kind: "name", normalized: "VISITOR" }]);
+    expect(r.kept!.dupAt).toBeUndefined();
+    expect(r.kept!.unmatched.map((u) => u.header)).toEqual(["Totals"]);
   });
 });

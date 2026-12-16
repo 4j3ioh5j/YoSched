@@ -187,6 +187,7 @@ export function forgetChangedPairings<
     codeAliases?: Readonly<Record<string, readonly string[]>>;
     staffAliases?: Readonly<Record<string, readonly string[]>>;
     skipTexts?: { codes: readonly string[]; names: readonly string[] };
+    dupAt?: Readonly<Record<string, string>>;
   },
 >(
   s: { codes: Readonly<Record<string, string>>; names: Readonly<Record<string, string>>; columns: Readonly<Record<string, unknown>> },
@@ -200,6 +201,17 @@ export function forgetChangedPairings<
   const staffColumn = (h: string) => ns.has(norm(h)) && (s.columns[h] as { kind?: string } | undefined)?.kind === "staff";
   const columns = Object.fromEntries(Object.entries(s.columns).filter(([h]) => !staffColumn(h)));
   if (!kept) return { codes: without(s.codes, cs), names: without(s.names, ns), columns, kept };
+  // Review #7150 W1: what a changed name leaves of the column rows (headers; a header may be on several sheets).
+  const choice = (h: string) => s.columns[h] as { kind?: string } | "" | undefined;
+  const otherChoice = (h: string) => { const c = choice(h); return c !== undefined && c !== "" && c.kind !== "staff"; };
+  const noChoice = (h: string) => { const c = choice(h); return c === undefined || c === ""; };
+  const goneRows = new Set<string>();
+  const staleVerdict = new Set<string>();
+  if (ns.size > 0) for (const u of kept.unmatched) {
+    if (otherChoice(u.header)) continue;
+    staleVerdict.add(u.header);
+    if (staffColumn(u.header) || (noChoice(u.header) && (ns.has(norm(u.header)) || u.reason === "duplicate"))) goneRows.add(u.header);
+  }
   const asked = <T extends Asked>(list: readonly T[] | undefined, gone: Set<string>) => list?.filter((u) => !gone.has(norm(u.normalized)));
   const aliases = (m: Readonly<Record<string, readonly string[]>> | undefined, gone: Set<string>) =>
     m && Object.fromEntries(Object.entries(m).map(([id, list]) => [id, list.filter((a) => !gone.has(norm(a)))]));
@@ -209,13 +221,14 @@ export function forgetChangedPairings<
     columns,
     kept: {
       ...kept,
-      unmatched: kept.unmatched.filter((u) => !staffColumn(u.header)),
+      unmatched: kept.unmatched.filter((u) => !goneRows.has(u.header)),
       unknownCodes: asked(kept.unknownCodes, cs),
       unknownNames: asked(kept.unknownNames, ns),
       hiddenNames: asked(kept.hiddenNames, ns),
       codeAliases: aliases(kept.codeAliases, cs),
       staffAliases: aliases(kept.staffAliases, ns),
       skipTexts: kept.skipTexts && { codes: kept.skipTexts.codes.filter((t) => !cs.has(norm(t))), names: kept.skipTexts.names.filter((t) => !ns.has(norm(t))) },
+      dupAt: kept.dupAt && Object.fromEntries(Object.entries(kept.dupAt).filter(([h]) => !staleVerdict.has(h))),
     },
   };
 }
