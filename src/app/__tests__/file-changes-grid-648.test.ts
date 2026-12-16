@@ -82,7 +82,8 @@ describe("renaming during Show on the schedule", () => {
       expect(s).toMatch(/const sentName = newName;/);
       // Review #3833: the server's name for the file first (a replay may be of an earlier name).
       expect(s).toMatch(/const name = typeof b\.fileLabel === "string" \? b\.fileLabel : sentName;/);
-      expect(s).toMatch(/files: \[\.\.\.s\.files, \{ id, name \}\]/);
+      // Review #7049: the file is listed under that name in the dialog's own list of files it made.
+      expect(s).toMatch(/\[\.\.\.m, \{ id, name \}\]/);
       expect(s).not.toMatch(/const name = newFileName\.trim\(\);/);
     }
   });

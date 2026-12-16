@@ -136,6 +136,9 @@ export function resolveIdentity(a: {
   ident: IdentReply;
   choice: FileChoice | null;
   start: { files: readonly { id: string; name: string }[]; fileNamePattern?: string } | null;
+  /** Files Show on the schedule / Apply made in this dialog (review #7049): listed under Change
+   *  whichever file is chosen, though a /start read before they were made lacks them. */
+  made?: readonly { id: string; name: string }[];
 }) {
   const files = a.start?.files ?? [];
   const autoName = a.uploadName === null ? "" : autoFileName(a.uploadName, a.start?.fileNamePattern ?? DEFAULT_FILE_NAME_PATTERN);
@@ -148,7 +151,9 @@ export function resolveIdentity(a: {
   const fileChoices = [...files];
   const add = (id: string, name: string) => { if (id !== "" && !fileChoices.some((f) => f.id === id)) fileChoices.push({ id, name }); };
   if (auto && auto.kind !== "new") add(auto.fileId, auto.name);
-  if (c) add(c.fileId, c.name);
+  for (const m of a.made ?? []) add(m.id, m.name);
+  // A file picked from the list carries no name (it is listed already); never list a nameless entry.
+  if (c && c.name.trim() !== "") add(c.fileId, c.name);
   const fileId = c ? c.fileId : auto && auto.kind !== "new" ? auto.fileId : "";
   /** The name a new file is made under: never empty once the file is known. */
   const newName = fileId !== "" ? "" : c ? c.name.trim() || autoName : auto?.kind === "new" ? auto.name : "";

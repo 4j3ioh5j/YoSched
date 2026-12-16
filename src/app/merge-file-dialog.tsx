@@ -110,8 +110,11 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
   // wins over `ident`, so a late reply never overrides it. Both are reset with the file.
   const [ident, setIdent] = useState<IdentReply>(null);
   const [choice, setChoice] = useState<FileChoice | null>(null);
+  // Review #7049: files a Show / Apply made here. They exist in YoSched, so they stay listed under
+  // Change (whatever is chosen, for any upload) though /start was read before they were made.
+  const [made, setMade] = useState<readonly { id: string; name: string }[]>([]);
   const [changing, setChanging] = useState(false);
-  const { autoName, auto, fileChoices, fileId, newName, ready: idReady } = resolveIdentity({ uploadName: file?.name ?? null, ident, choice, start });
+  const { autoName, auto, fileChoices, fileId, newName, ready: idReady } = resolveIdentity({ uploadName: file?.name ?? null, ident, choice, start, made });
   const [columns, setColumns] = useState<Record<string, unknown>>({});
   const [dateCols, setDateCols] = useState<Record<string, number>>({});
   const [review, setReview] = useState<Review | null>(null);
@@ -416,7 +419,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
           // The name the server keeps: a retry may replay a file made under an earlier name.
           const name = typeof b.fileLabel === "string" ? b.fileLabel : sentName;
           setChoice({ fileId: id, name, by: "made" });
-          setStart((s) => (s && !s.files.some((f) => f.id === id) ? { ...s, files: [...s.files, { id, name }] } : s));
+          setMade((m) => (m.some((f) => f.id === id) ? m : [...m, { id, name }]));
         }
         // No reload yet: the merged file can be downloaded first (the file and review stay here).
         setApplied(true);
@@ -475,7 +478,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
           // The name the server keeps: a retry may replay a file made under an earlier name.
           const name = typeof b.fileLabel === "string" ? b.fileLabel : sentName;
           setChoice({ fileId: id, name, by: "made" });
-          setStart((s) => (s && !s.files.some((f) => f.id === id) ? { ...s, files: [...s.files, { id, name }] } : s));
+          setMade((m) => (m.some((f) => f.id === id) ? m : [...m, { id, name }]));
         }
         setStageNote([
           `${n} change${n === 1 ? "" : "s"} shown on the schedule (FM).`,

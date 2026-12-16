@@ -18,7 +18,7 @@ const body = (start: string, end: string) => {
 
 describe("the file in YoSched", () => {
   it("comes from resolveIdentity, fed by the reply, the choice under Change and /start", () => {
-    expect(src).toMatch(/const \{ autoName, auto, fileChoices, fileId, newName, ready: idReady \} = resolveIdentity\(\{ uploadName: file\?\.name \?\? null, ident, choice, start \}\);/);
+    expect(src).toMatch(/const \{ autoName, auto, fileChoices, fileId, newName, ready: idReady \} = resolveIdentity\(\{ uploadName: file\?\.name \?\? null, ident, choice, start, made \}\);/);
     expect(src).not.toMatch(/useState\(""\);\s*\n\s*const \[columns/); // the old fileId state is gone
     expect(src).not.toMatch(/setFileId|setNewFileName/);
   });
@@ -76,6 +76,18 @@ describe("never blocked on a name", () => {
     for (const fn of ["async function stage(", "async function apply("]) {
       expect(body(fn, "\n  }\n")).toMatch(/setChoice\(\{ fileId: id, name, by: "made" \}\);/);
     }
+  });
+  // Review #7049 WARNING: a made file stays under Change after another file is chosen, though
+  // /start (read once, maybe before the file was made) does not list it.
+  it("a file made by Show or Apply joins the dialog's own list, kept for the dialog's life", () => {
+    expect(src).toMatch(/const \[made, setMade\] = useState<readonly \{ id: string; name: string \}\[\]>\(\[\]\);/);
+    for (const fn of ["async function stage(", "async function apply("]) {
+      const f = body(fn, "\n  }\n");
+      expect(f).toMatch(/setMade\(\(m\) => \(m\.some\(\(f\) => f\.id === id\) \? m : \[\.\.\.m, \{ id, name \}\]\)\);/);
+      expect(f).not.toMatch(/setStart\(/); // the made file no longer rides /start's list
+    }
+    // Choosing another upload keeps the list: those files exist in YoSched.
+    expect(body('<input type="file"', "/>")).not.toMatch(/setMade/);
   });
 });
 
