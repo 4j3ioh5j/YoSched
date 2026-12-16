@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
+import { withFrozenClock } from "./fixtures/frozen-clock";
 import { NextResponse } from "next/server";
 import { hashSync } from "bcryptjs";
 import { mkdtempSync, readdirSync } from "node:fs";
@@ -248,7 +249,7 @@ describe("card #753 D2: restoring a company in place", () => {
     expect((await q(`SELECT "sessionVersion" FROM yosched_dir.logins WHERE id = $1`, [co.staff])).rows[0].sessionVersion).toBeGreaterThan(svBefore);
     expect((await q(`SELECT "passwordHash" FROM yosched_dir.logins WHERE id = 'lshared'`)).rows[0].passwordHash).toBe(HASH.other);
     expect(out.unchanged).toEqual(expect.arrayContaining([expect.objectContaining({ email: "user-5@example.com" })]));
-    expect(await signIn(co.staffEmail, PW.staff, await totpNow(STAFF_TOTP))).toBeTruthy();
+    expect(await withFrozenClock(async () => signIn(co.staffEmail, PW.staff, await totpNow(STAFF_TOTP)))).toBeTruthy();
     // PLAN test 8: the next export after a restore passes the validator.
     await expect(exportOf(co)).resolves.toBeInstanceOf(Buffer);
     await q(`UPDATE yosched_dir.logins SET "passwordHash" = $1 WHERE id = 'lshared'`, [HASH.admin]);

@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
+import { withFrozenClock } from "./fixtures/frozen-clock";
 import { NextResponse } from "next/server";
 import { hashSync } from "bcryptjs";
 import { mkdtempSync, readdirSync } from "node:fs";
@@ -566,7 +567,7 @@ describe("card #753 E1: the server file", () => {
     const del = await import("@/lib/directory/delete");
     await del.restoreSchedule(await actor(), { scheduleId: W.C.id });
     expect(await hashSchema(W.C.schemaName)).toEqual(srcHashes[W.C.id]);
-    const user = await signIn("user-5@example.com", PW.only, await totpNow());
+    const user = await withFrozenClock(async () => signIn("user-5@example.com", PW.only, await totpNow()));
     expect(user).toBeTruthy();
     // Card #796: each company's backup key and settings came back (the key waiting to be checked did not), and
     // so did when the server's automatic backup was chosen; the next server file holds the same.

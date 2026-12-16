@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
+import { withFrozenClock } from "./fixtures/frozen-clock";
 import { NextResponse } from "next/server";
 import { hashSync } from "bcryptjs";
 import { startTestPg, type TestPg } from "./pg-harness";
@@ -260,7 +261,7 @@ describe("card #753 D1: moving a company in", () => {
     }
     expect(await login("user-3@example.com")).toEqual(caBefore); // left exactly as it was
     expect(await signIn("user-20@example.com", PW.staff)).toBeNull(); // 2FA is on: no code, no entry
-    const user = await signIn("user-20@example.com", PW.staff, await totpNow(STAFF_TOTP));
+    const user = await withFrozenClock(async () => signIn("user-20@example.com", PW.staff, await totpNow(STAFF_TOTP)));
     expect(user).toEqual(expect.objectContaining({ id: added.id, secondFactor: "totp" }));
   }, 180_000);
 

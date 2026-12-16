@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
+import { withFrozenClock } from "./fixtures/frozen-clock";
 import { NextResponse } from "next/server";
 import { hashSync } from "bcryptjs";
 import { mkdtempSync, readdirSync } from "node:fs";
@@ -262,7 +263,7 @@ describe("card #753 E2: the whole server from one file", () => {
     expect(copy.companies.find((c) => c.company.id === "cz")?.schedules.map((s) => s.id)).toEqual([z1.id]);
     expect(copy.directory.tables.logins.some((l) => (l as { id: string }).id === "l2")).toBe(true);
     // Signs in as the file says; the next server backup is good (PLAN test 9).
-    expect(await signIn("user-5@example.com", PW.only, await totpNow())).toBeTruthy();
+    expect(await withFrozenClock(async () => signIn("user-5@example.com", PW.only, await totpNow()))).toBeTruthy();
     await (await sb()).buildServerBackup();
   }, T);
 
@@ -445,7 +446,7 @@ describe("card #753 E2: the whole server from one file", () => {
     for (const s of [W.C, W.X, W.E]) expect((await statusOf(s.id))!.deleted).toBe(true);
     expect(await companyDeleted("cy")).toBe(true);
     expect(await svc.inFirstRun(async () => true)).toBeNull();
-    expect(await signIn("user-5@example.com", PW.only, await totpNow())).toBeTruthy();
+    expect(await withFrozenClock(async () => signIn("user-5@example.com", PW.only, await totpNow()))).toBeTruthy();
     // Part-way: stopped after the sign-ins, finished by Whole server.
     await fresh();
     let n = 0;

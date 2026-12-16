@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
+import { withFrozenClock } from "./fixtures/frozen-clock";
 import { NextResponse } from "next/server";
 import { hashSync } from "bcryptjs";
 import { startTestPg, type TestPg } from "./pg-harness";
@@ -159,7 +160,7 @@ describe("card #613 3b: carry or start fresh", () => {
     const added = (await login("user-32@example.com"))!;
     for (const s of made.schedules) expect(await n(`SELECT count(*)::int n FROM ${s.schemaName}.users WHERE "loginId" = $1 AND "isActive"`, [added.id])).toBe(1);
     // Nothing of the old sign-in works.
-    expect(await signIn("user-32@example.com", PW.staff, await totpNow(STAFF_TOTP))).toBeNull();
+    expect(await withFrozenClock(async () => signIn("user-32@example.com", PW.staff, await totpNow(STAFF_TOTP)))).toBeNull();
     // A person who signs in here already is untouched either way.
     expect(await login("user-3@example.com")).toEqual(before);
     expect(made.keptHere.map((k) => k.email).sort()).toEqual(["user-1@example.com", "user-3@example.com"]);
