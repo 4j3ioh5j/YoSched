@@ -50,7 +50,9 @@ describe("More ▾", () => {
     expect(body(m, "data-merge-download", "</button>")).toMatch(/onClick=\{\(\) => void downloadMerged\(\)\}/);
     expect(m).toMatch(/downloading \? "Making the file…" : preview \? `Download the merged file \(\$\{changesWord\(preview\.total\)\}\)` : "Download the merged file"/);
     const btn = body(m, "data-merge-download", "onClick");
-    for (const t of ["!file", "notCompared", "downloading", "saving", "long"]) expect(btn).toContain(t);
+    // Review #7192: while the file identity loads, a known file would download untracked (no Mark as saved).
+    for (const t of ["!file", "!idReady", "notCompared", "downloading", "saving", "long"]) expect(btn).toContain(t);
+    expect(body(dialog, "async function downloadMerged(", "\n  }\n")).toMatch(/if \(!file \|\| !idReady \|\| !range\.start \|\| !range\.end\) return;/);
   });
   it("the preview behind the count stays in the dialog: it never marks the schedule", () => {
     expect(body(dialog, "async function previewMerged(", "\n  }\n")).not.toMatch(/onPreview\?\.\(\{/);

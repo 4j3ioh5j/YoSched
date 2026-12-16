@@ -48,14 +48,14 @@ describe("wiring (card #842)", () => {
     expect(dialog).toMatch(/const invalidate = useCallback\(\(\) => \{[\s\S]*?dropPreview\(\);/);
     expect(dialog).toContain("`Download the merged file (${changesWord(preview.total)})`");
   });
-  it("review #5771: a new file or choice, Apply and Undo drop the preview in the panel AND on the schedule, pending answers included", () => {
+  it("review #5771: a new file or choice and an Undo drop the preview in the panel AND on the schedule, pending answers included", () => {
     // One place drops it: the panel's preview, its pending request, and the schedule's copy.
     expect(dialog).toMatch(/const dropPreview = useCallback\(\(\) => \{\s*pvSeq\.current\+\+;\s*pvAbort\.current\?\.abort\(\);\s*setPreviewing\(false\);\s*setPreview\(null\);\s*onPreviewRef\.current\?\.\(null\);\s*\}, \[\]\);/);
     expect(dialog).toMatch(/const invalidate = useCallback\(\(\) => \{[\s\S]*?dropPreview\(\);[\s\S]*?\}, \[dropPreview\]\);/);
-    // Apply and Undo change the schedule the download is built from: drop it before sending.
-    expect(dialog).toMatch(/async function apply\(\) \{[\s\S]*?dropPreview\(\);[\s\S]*?await fetch\("\/api\/schedule\/merge\/apply"/);
-    // Card #993 P5-2: Undo is the shared history list's; the dialog hands it dropPreview, called before the send.
-    expect(dialog).toContain("onBeforeUndo={dropPreview}");
+    // An Undo changes the schedule the download is built from: drop it before sending. Card #993 P5-3:
+    // Apply is gone; the dialog hands the shared history invalidate, which drops the preview (above).
+    expect(dialog).not.toMatch(/async function apply\(/);
+    expect(dialog).toContain("onBeforeUndo={invalidate}");
     expect(readFileSync(join(__dirname, "../../app/merge-history.tsx"), "utf8")).toMatch(/async function undo\(run: HistoryRun\) \{[\s\S]*?onBeforeUndo\?\.\(\);[\s\S]*?await fetch\(`\/api\/schedule\/merge\/runs\//);
     expect(dialog).toContain("onPreview?: (p: { preview: ExportPreview; rebuild: () => FormData } | null) => void;");
     // The schedule drops its marks, its pending refresh and its note on null.

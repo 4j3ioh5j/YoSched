@@ -489,7 +489,8 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
   }
 
   async function downloadMerged() {
-    if (!file || !range.start || !range.end) return;
+    // Review #7192: not while the file identity loads (a known file would download untracked).
+    if (!file || !idReady || !range.start || !range.end) return;
     const my = ++dlSeq.current;
     dlAbort.current?.abort();
     const ac = new AbortController();
@@ -631,7 +632,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
             <summary className={`${BTN} bg-slate-700 text-slate-200 cursor-pointer list-none`}>More ▾</summary>
             <div className="absolute z-10 mt-1 flex flex-col gap-1 rounded border border-slate-600 bg-slate-800 p-1" onClick={() => { if (moreRef.current) moreRef.current.open = false; }}>
               <button type="button" data-merge-pairings className={`${BTN} bg-slate-700 text-slate-200 hover:bg-slate-600 whitespace-nowrap text-left`} onClick={() => setPairingsOpen(true)}>{pairingsCount === null ? "Pairings…" : `Pairings… (${pairingsCount})`}</button>
-              <button type="button" data-merge-download className={`${BTN} bg-slate-700 text-slate-200 hover:bg-slate-600 whitespace-nowrap text-left`} disabled={!file || !range.start || !range.end || long || notCompared || downloading || saving}
+              <button type="button" data-merge-download className={`${BTN} bg-slate-700 text-slate-200 hover:bg-slate-600 whitespace-nowrap text-left`} disabled={!file || !idReady || !range.start || !range.end || long || notCompared || downloading || saving}
                 title={notCompared ? "Nothing was compared yet: choose the date column, or other months." : undefined} onClick={() => void downloadMerged()}>
                 {downloading ? "Making the file…" : preview ? `Download the merged file (${changesWord(preview.total)})` : "Download the merged file"}
               </button>
