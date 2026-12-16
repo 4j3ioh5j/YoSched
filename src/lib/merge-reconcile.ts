@@ -55,10 +55,11 @@ export function sheetChoicesKey(unmatched: readonly Unmatched[], header: string,
 }
 
 /** Card #1011: after a compare, the headers the server refused as "duplicate", each with the key of
- *  its sheets' column choices as sent to that compare. */
-export function duplicateVerdicts(unmatched: readonly Unmatched[], sentColumns: Readonly<Record<string, unknown>>): Record<string, string> {
+ *  its sheets' column choices as sent to that compare. Only `fresh` (this compare's own rows) carries
+ *  verdicts: a kept row's reason is from an older compare (review #7123). The key covers `all` rows. */
+export function duplicateVerdicts(fresh: readonly Unmatched[], all: readonly Unmatched[], sentColumns: Readonly<Record<string, unknown>>): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const u of unmatched) if (u.reason === "duplicate" && !(u.header in out)) out[u.header] = sheetChoicesKey(unmatched, u.header, sentColumns);
+  for (const u of fresh) if (u.reason === "duplicate" && !(u.header in out)) out[u.header] = sheetChoicesKey(all, u.header, sentColumns);
   return out;
 }
 

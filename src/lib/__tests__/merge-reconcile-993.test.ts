@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { reconcileRows, rowsLeft, leftText, notKeptWhy, pairingsToRemember, footerText, conflictText, duplicateVerdicts, NOT_KEPT_TEXT, type ReconcileInput, type ReconcileState } from "../merge-reconcile";
+import { reconcileRows, rowsLeft, leftText, notKeptWhy, pairingsToRemember, footerText, conflictText, duplicateVerdicts, sheetChoicesKey, NOT_KEPT_TEXT, type ReconcileInput, type ReconcileState } from "../merge-reconcile";
 import { MERGE_SKIP } from "../merge-skip";
 
 // Card #993 P3b (mockup M1b): one row per question, every row needs a choice, every pairing is
@@ -114,7 +114,7 @@ describe("card #1011: two columns paired with one target", () => {
   it("the server's duplicate verdict holds while the sheet's choices are unchanged (it clashed with a header-matched column)", () => {
     const after: ReconcileInput = { ...C, unmatched: [...C.unmatched.map((u) => (u.header === "First" ? { ...u, reason: "duplicate" } : u)), { sheet: "JAN", col: 5, header: "AA", reason: "duplicate" }] };
     const sent = { First: aa, Second: { kind: "ignore" }, Third: { kind: "ignore" } };
-    const q = { ...after, dupAt: duplicateVerdicts(after.unmatched, sent) };
+    const q = { ...after, dupAt: duplicateVerdicts(after.unmatched, after.unmatched, sent) };
     const rows = reconcileRows(q, st(sent));
     expect(rows.find((r) => r.key === "First")).toMatchObject({ answered: false, conflict: "staff" });
     expect(footerText(rows)).toBe("Two columns are paired with the same thing (marked above).");
@@ -124,12 +124,28 @@ describe("card #1011: two columns paired with one target", () => {
   it("review #7115 W2: fixing the OTHER column of that sheet clears the first one's verdict too", () => {
     const after: ReconcileInput = { ...C, unmatched: C.unmatched.map((u) => (u.sheet === "JAN" ? { ...u, reason: "duplicate" } : u)) };
     const sent = { First: aa, Second: aa, Third: { kind: "ignore" } };
-    const q = { ...after, dupAt: duplicateVerdicts(after.unmatched, sent) };
+    const q = { ...after, dupAt: duplicateVerdicts(after.unmatched, after.unmatched, sent) };
     expect(rowsLeft(reconcileRows(q, st(sent)))).toBe(2);
     const fixed = reconcileRows(q, st({ ...sent, Second: { kind: "staff", staffId: "bb" } }));
     expect(fixed.filter((r) => r.kind === "column").map((r) => r.answered)).toEqual([true, true, true]);
     // A change on ANOTHER sheet keeps it.
     expect(rowsLeft(reconcileRows(q, st({ ...sent, Third: aa })))).toBe(2);
+  });
+  it("review #7123 W: compare → fix → compare: kept rows' old duplicate reason is no fresh verdict", () => {
+    // First compare: First and Second (JAN) both on AA, the server refuses both as duplicate.
+    const first = C.unmatched.map((u) => (u.sheet === "JAN" ? { ...u, reason: "duplicate" } : u));
+    // The fix: Second → BB. The second compare matches both, so the server no longer lists them;
+    // the dialog keeps their rows (with their OLD reason) so the choices can still change.
+    const fixed = { First: aa, Second: { kind: "staff", staffId: "bb" }, Third: { kind: "ignore" } };
+    const fresh = first.filter((u) => u.sheet !== "JAN");
+    const kept = [...fresh, ...first.filter((u) => u.sheet === "JAN")];
+    expect(duplicateVerdicts(fresh, kept, fixed)).toEqual({});
+    const q = { ...C, unmatched: kept, dupAt: duplicateVerdicts(fresh, kept, fixed) };
+    expect(rowsLeft(reconcileRows(q, st(fixed)))).toBe(0);
+    // A fresh duplicate is still keyed on every column row of its sheet, kept ones included.
+    const again = [{ ...first[0] }];
+    expect(Object.keys(duplicateVerdicts(again, kept, fixed))).toEqual(["First"]);
+    expect(duplicateVerdicts(again, kept, fixed).First).toBe(sheetChoicesKey(kept, "First", fixed));
   });
   it("a clashing column is never remembered", () => {
     expect(pairingsToRemember(C, st({ First: aa, Second: aa, Third: { kind: "ignore" } }), O)).toEqual([]);

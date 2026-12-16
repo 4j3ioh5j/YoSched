@@ -340,7 +340,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
       const unmatched = [...rv.unmatched, ...stillChosenCols];
       // Card #1011 (review #7115 W2): the server's "two columns on one target" verdict, keyed on the
       // column choices this compare was sent: it holds until one of them changes.
-      setKept({ unmatched, columnChoices: rv.columnChoices, staffAliases: rv.staffAliases, mayRemember: rv.mayRemember, headers: rv.headers, unknownCodes, codeAliases: rv.codeAliases, unknownNames: shownNames.shown, hiddenNames: shownNames.hidden, skipTexts: rv.skipTexts, dupAt: duplicateVerdicts(unmatched, columns) });
+      setKept({ unmatched, columnChoices: rv.columnChoices, staffAliases: rv.staffAliases, mayRemember: rv.mayRemember, headers: rv.headers, unknownCodes, codeAliases: rv.codeAliases, unknownNames: shownNames.shown, hiddenNames: shownNames.hidden, skipTexts: rv.skipTexts, dupAt: duplicateVerdicts(rv.unmatched, unmatched, columns) });
       setPicks(next);
       setCheckedPicks(JSON.stringify(next));
       applyKey.current = crypto.randomUUID();

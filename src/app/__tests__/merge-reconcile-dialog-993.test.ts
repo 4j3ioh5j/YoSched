@@ -99,9 +99,10 @@ describe("P3c: Don't import remembered, cells not imported, two columns on one t
     expect(p).toMatch(/skipTexts: kept\.skipTexts,\n\s*\}\) : \[\];/);
     expect(p).toMatch(/setKept\(\{ unmatched, [^\n]*skipTexts: rv\.skipTexts,/);
   });
-  it("#1011 W2: the server's duplicate verdict is keyed on the columns this compare was sent", () => {
+  it("#1011 W2: the server's duplicate verdict is keyed on the columns this compare was sent, from its own rows only", () => {
     const p = body(dialog, "async function post(", "\n  }\n");
-    expect(p).toMatch(/dupAt: duplicateVerdicts\(unmatched, columns\) \}\);/);
+    // Review #7123: verdicts come from this compare's own rows (rv.unmatched), never kept ones.
+    expect(p).toMatch(/dupAt: duplicateVerdicts\(rv\.unmatched, unmatched, columns\) \}\);/);
     expect(dialog).toMatch(/dateSheets: k\.headers\.filter\(\(h\) => h\.dateCols\.length > 1\), dupAt: k\.dupAt \};/);
   });
   it("#1011: a clashing column row says so in amber instead of its note", () => {
