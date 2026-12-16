@@ -36,12 +36,14 @@ describe("the reconcile list", () => {
     expect(dialog).toMatch(/const left = rowsLeft\(askRows\);/);
     expect(body(dialog, "const showOff =", ";")).toContain("left > 0");
     expect(body(dialog, "async function showNow(", "\n  }\n")).toMatch(/\|\| left > 0\) return;/);
-    expect(body(dialog, "data-merge-asks", "</div>")).toMatch(/left > 0 \? leftText\(left\)/);
+    // P3c (#1011): the line says a clash first, else how many are left.
+    expect(body(dialog, "data-merge-asks", "</div>")).toMatch(/left > 0 \? footerText\(askRows\)/);
   });
   it("a chosen column stays listed after the compare (the server matches it)", () => {
     const p = body(dialog, "async function post(", "\n  }\n");
     expect(p).toMatch(/const stillChosenCols = \(kept\?\.unmatched \?\? \[\]\)\.filter\(\(u\) => columns\[u\.header\] !== undefined && !rv\.unmatched\.some/);
-    expect(p).toMatch(/setKept\(\{ unmatched: \[\.\.\.rv\.unmatched, \.\.\.stillChosenCols\],/);
+    expect(p).toMatch(/const unmatched = \[\.\.\.rv\.unmatched, \.\.\.stillChosenCols\];/);
+    expect(p).toMatch(/setKept\(\{ unmatched, /);
   });
   it("without permission to edit Settings: one gray line, nothing remembered", () => {
     expect(block()).toContain("Your pairings apply to this merge only: remembering them needs permission to edit Settings.");
@@ -71,7 +73,7 @@ describe("remembering", () => {
   it("review #7102: the note reaches the schedule's bar when Show closes the dialog, and stays until dismissed", () => {
     const st = body(dialog, "async function stage(", "\n  }\n");
     expect(st).toMatch(/\.\.\.\(o\.close && notRememberedRef\.current \? \{ notRemembered: notRememberedRef\.current \} : \{\}\)/);
-    expect(grid).toMatch(/if \(r\.notRemembered\) setMergeNote\(r\.notRemembered\);/);
+    expect(grid).toMatch(/const note = stagedMergeNote\(r\); if \(note\) setMergeNote\(note\);/);
     const bar = body(grid, "{mergeNote && (", "</span>");
     expect(bar).toContain("data-merge-note");
     expect(bar).toMatch(/aria-label="Dismiss" title="Dismiss" onClick=\{\(\) => setMergeNote\(null\)\}/);
@@ -88,5 +90,38 @@ describe("the compare and stage forms are unchanged (an old server reads them as
         expect(f).toContain(`if (Object.keys(${k}).length) form.set("${k}", JSON.stringify(${k}));`);
       }
     }
+  });
+});
+
+describe("P3c: Don't import remembered, cells not imported, two columns on one target", () => {
+  it("the remembered Don't import texts ride the kept review into the pairings sent (expect \"!skip\")", () => {
+    const p = body(dialog, "async function post(", "\n  }\n");
+    expect(p).toMatch(/skipTexts: kept\.skipTexts,\n\s*\}\) : \[\];/);
+    expect(p).toMatch(/setKept\(\{ unmatched, [^\n]*skipTexts: rv\.skipTexts,/);
+  });
+  it("#1011 W2: the server's duplicate verdict is keyed on the columns this compare was sent", () => {
+    const p = body(dialog, "async function post(", "\n  }\n");
+    expect(p).toMatch(/dupAt: duplicateVerdicts\(unmatched, columns\) \}\);/);
+    expect(dialog).toMatch(/dateSheets: k\.headers\.filter\(\(h\) => h\.dateCols\.length > 1\), dupAt: k\.dupAt \};/);
+  });
+  it("#1011: a clashing column row says so in amber instead of its note", () => {
+    const row = body(block(), 'data-merge-row="column"', "</label>");
+    expect(row).toContain("{row.conflict ? <span data-merge-conflict className=\"text-xs text-amber-300\">{conflictText(row.conflict)}</span> : note}");
+  });
+  it("W4: the cells not imported reach the schedule when Show closes the dialog, and the stay note says them", () => {
+    const st = body(dialog, "async function stage(", "\n  }\n");
+    expect(st).toMatch(/notImported = Number\(b\?\.notImported \?\? 0\) \|\| 0;/);
+    expect(st).toMatch(/\.\.\.\(o\.close && notImported > 0 \? \{ notImported \} : \{\}\)/);
+    expect(st).toMatch(/notImported > 0 \? notImportedText\(notImported\) : "",/);
+    // The schedule keeps one note for both (dismissed by its ×).
+    expect(grid).toMatch(/const note = stagedMergeNote\(r\); if \(note\) setMergeNote\(note\);/);
+    expect(grid).not.toMatch(/if \(r\.notRemembered\) setMergeNote\(r\.notRemembered\);/);
+  });
+  it("the FM bar adds the open imports' cells not imported, in gray, only on a good read", () => {
+    expect(grid).toMatch(/const fileNotImported = pendingNotImported\(pendingView\?\.imports \?\? \[\]\);/);
+    const bar = body(grid, "{pendingReadState === \"ok\" && fileNotImported > 0 && (", ")}");
+    expect(bar).toContain("data-not-imported");
+    expect(bar).toContain("text-slate-400");
+    expect(bar).toMatch(/· \{fileNotImported === 1 \? "1 cell" : `\$\{fileNotImported\} cells`\} not imported/);
   });
 });

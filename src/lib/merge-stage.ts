@@ -30,19 +30,21 @@ export type StageArgs = ReviewArgs & {
 };
 /** Card #993 P3a: `first`, the earliest change still waiting (date, then person id): the grid goes there. */
 export type FirstPending = { date: string; staffId: string };
-export type StageOk = { ok: true; replay: boolean; importId: string | null; fileId: string; pending: number; notes: number; rejectedEarlier: number; first: FirstPending | null };
+export type StageOk = { ok: true; replay: boolean; importId: string | null; fileId: string; pending: number; notes: number; rejectedEarlier: number; first: FirstPending | null;
+  /** Card #993 P3c: cells of the file not read because their text is "Don't import". */
+  notImported: number };
 
 export const NAME_FIRST = "Changes shown on the schedule are remembered per file. Give this file a name first.";
 const asDate = (s: string) => new Date(`${s}T00:00:00Z`);
 
 async function replayOf(client: Pick<typeof prisma, "mergeImport" | "mergePendingCell">, stageKey: string): Promise<StageOk | null> {
-  const imp = await client.mergeImport.findUnique({ where: { stageKey }, select: { id: true, fileId: true, _count: { select: { cells: true, notes: true } } } });
+  const imp = await client.mergeImport.findUnique({ where: { stageKey }, select: { id: true, fileId: true, notImported: true, _count: { select: { cells: true, notes: true } } } });
   if (!imp) return null;
   const empty = imp._count.cells + imp._count.notes === 0;
   // A replay's first change: its earliest cell still waiting (cells decided or superseded since are not).
   const f = await client.mergePendingCell.findFirst({ where: { importId: imp.id, status: "pending" }, orderBy: [{ date: "asc" }, { staffId: "asc" }], select: { date: true, staffId: true } });
   const first = f ? { date: f.date.toISOString().slice(0, 10), staffId: f.staffId } : null;
-  return { ok: true, replay: true, importId: empty ? null : imp.id, fileId: imp.fileId, pending: imp._count.cells, notes: imp._count.notes, rejectedEarlier: 0, first };
+  return { ok: true, replay: true, importId: empty ? null : imp.id, fileId: imp.fileId, pending: imp._count.cells, notes: imp._count.notes, rejectedEarlier: 0, first, notImported: imp.notImported };
 }
 
 /** The earliest of the cells just staged (date, then person id), as a replay reads it. */
@@ -127,12 +129,13 @@ export async function stageMerge(a: StageArgs): Promise<StageOk | ApplyFail> {
           fileId, fileName: a.fileName.slice(0, 200), fileHash, importKey: c.importKey, rangeStart: asDate(a.range.start), rangeEnd: asDate(a.range.end),
           userId: a.user.id, userName: a.user.name, generation: importGeneration, stageKey: a.stageKey,
           closedAt: empty ? new Date() : null,
+          notImported: c.match.notImported,
         },
         select: { id: true },
       });
       if (cells.length) await tx.mergePendingCell.createMany({ data: cells.map((x) => ({ ...x, importId: imp.id })) });
       if (notes.length) await tx.mergePendingNote.createMany({ data: notes.map((x) => ({ ...x, importId: imp.id })) });
-      return { ok: true as const, replay: false, importId: empty ? null : imp.id, fileId, pending: cells.length, notes: notes.length, rejectedEarlier, first: firstOf(cells) };
+      return { ok: true as const, replay: false, importId: empty ? null : imp.id, fileId, pending: cells.length, notes: notes.length, rejectedEarlier, first: firstOf(cells), notImported: c.match.notImported };
     }, DAY_CAP_TX);
   } catch (e) {
     if (e instanceof MergeRefused) return e.fail;

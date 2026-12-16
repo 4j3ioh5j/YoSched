@@ -6,3 +6,29 @@
  * instead of reading the cells.
  */
 export const MERGE_SKIP = "!skip";
+
+/** Card #993 P3c: the most texts of one kind (codes, names) remembered as "Don't import" (a bound on
+ *  what every merge loads). */
+export const SKIP_TEXTS_MAX = 500;
+
+/** Card #993 P3c: what the cells Don't import left unread are called. */
+export function notImportedText(n: number): string {
+  return `${n} ${n === 1 ? "cell" : "cells"} not imported: set to Don't import.`;
+}
+
+/** Card #993 P3c: the cells not imported over the open imports (an older server sends none: 0). */
+export function pendingNotImported(imports: readonly { notImported?: number }[]): number {
+  let n = 0;
+  for (const i of imports) if (typeof i.notImported === "number" && Number.isInteger(i.notImported) && i.notImported > 0) n += i.notImported;
+  return n;
+}
+
+/** Card #993 P3c (review #7115 W4): the note the schedule keeps after Show closes the dialog. An upload
+ *  with nothing to show is stored closed, so the bar's count (open imports) never has its cells: the
+ *  note says them. */
+export function stagedMergeNote(r: { pending: number; notes: number; notRemembered?: string; notImported?: number }): string | null {
+  const parts: string[] = [];
+  if (r.notRemembered) parts.push(r.notRemembered);
+  if (r.pending === 0 && r.notes === 0 && (r.notImported ?? 0) > 0) parts.push(`Nothing to show from the file. ${notImportedText(r.notImported!)}`);
+  return parts.length ? parts.join(" · ") : null;
+}

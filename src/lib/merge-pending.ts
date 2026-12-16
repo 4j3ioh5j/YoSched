@@ -37,7 +37,7 @@ type Client = Pick<Prisma.TransactionClient, "mergeImport" | "mergePendingCell" 
 export async function currentImports(tx: Pick<Prisma.TransactionClient, "mergeImport">) {
   const open = await tx.mergeImport.findMany({
     where: { closedAt: null },
-    select: { id: true, fileId: true, generation: true, fileName: true, createdAt: true, userName: true, file: { select: { name: true, importGeneration: true } } },
+    select: { id: true, fileId: true, generation: true, fileName: true, createdAt: true, userName: true, notImported: true, file: { select: { name: true, importGeneration: true } } },
   });
   return open
     .filter((i) => i.generation === i.file.importGeneration)
@@ -72,7 +72,7 @@ export async function loadPending(tx: Client, range: { start: string; end: strin
   const liveBy = new Map(live.map((a) => [`${a.staffId}|${day(a.date)}`, a]));
 
   return {
-    imports: current.map((i) => ({ id: i.id, fileId: i.fileId, fileLabel: i.file.name, fileName: i.fileName, stagedAt: i.createdAt.toISOString(), stagedBy: i.userName })),
+    imports: current.map((i) => ({ id: i.id, fileId: i.fileId, fileLabel: i.file.name, fileName: i.fileName, stagedAt: i.createdAt.toISOString(), stagedBy: i.userName, notImported: i.notImported })),
     cells: keptCells.map((c) => {
       const d = day(c.date);
       const now = liveBy.get(`${c.staffId}|${d}`);

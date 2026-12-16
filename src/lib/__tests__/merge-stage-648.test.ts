@@ -12,7 +12,7 @@ const h = vi.hoisted(() => ({
   log: [] as string[], rows: [] as unknown[], file: null as unknown, datesSeen: ["2026-12-05"] as string[],
   open: [] as { id: string }[], imports: [] as Row[], cells: [] as Row[], notes: [] as Row[], generation: 3,
   live: new Map<string, unknown>(), importKey: "v2:k", rejectedEarlier: 0, firstArgs: [] as unknown[], firstRow: null as { date: Date; staffId: string } | null,
-  shown: { listDiffs: [] as Row[], staffShown: [] as Row[], dedShown: [] as Row[] },
+  shown: { listDiffs: [] as Row[], staffShown: [] as Row[], dedShown: [] as Row[] }, notImported: undefined as number | undefined,
 }));
 vi.mock("../merge-file-read", async (orig) => ({ ...(await orig<typeof import("../merge-file-read")>()), readScheduleFile: async () => ({ ok: true, sheets: [] }) }));
 vi.mock("../pay-periods-server", () => ({ getPayPeriods: async () => [] }));
@@ -23,7 +23,7 @@ vi.mock("../day-cap-db", async (orig) => ({
 vi.mock("../merge-review-run", async (orig) => ({
   ...(await orig<typeof import("../merge-review-run")>()),
   loadMergeData: async () => { h.log.push("read"); return { file: h.file }; },
-  computeReview: () => ({ ok: true, review: { rejectedEarlier: h.rejectedEarlier }, rows: h.rows, picks: new Map(), warnings: new Map(), live: h.live, equal: [], match: { datesSeen: h.datesSeen }, importKey: h.importKey, shown: h.shown }),
+  computeReview: () => ({ ok: true, review: { rejectedEarlier: h.rejectedEarlier }, rows: h.rows, picks: new Map(), warnings: new Map(), live: h.live, equal: [], match: { datesSeen: h.datesSeen, notImported: h.notImported }, importKey: h.importKey, shown: h.shown }),
 }));
 vi.mock("../prisma", () => {
   const tx = {
@@ -34,7 +34,7 @@ vi.mock("../prisma", () => {
     mergeImport: {
       findUnique: async (a: { where: { stageKey: string } }) => {
         const i = h.imports.find((x) => x.stageKey === a.where.stageKey);
-        return i ? { id: i.id, fileId: i.fileId, _count: (i._count as { cells: number; notes: number }) ?? { cells: 2, notes: 1 } } : null;
+        return i ? { id: i.id, fileId: i.fileId, notImported: i.notImported, _count: (i._count as { cells: number; notes: number }) ?? { cells: 2, notes: 1 } } : null;
       },
       update: async (a: { where: { id: string }; data: Row }) => { h.log.push(`close:${a.where.id}`); return {}; },
       create: async (a: { data: Row }) => { h.log.push("import"); const i = { id: `imp${h.imports.length + 1}`, ...a.data }; h.imports.push(i); return { id: i.id }; },
@@ -66,7 +66,7 @@ const args = (over: Partial<StageArgs> = {}): StageArgs => ({
 beforeEach(() => {
   h.log = []; h.file = { id: "f1", name: "Shared" }; h.datesSeen = ["2026-12-05"]; h.open = []; h.imports = []; h.cells = []; h.notes = [];
   h.generation = 3; h.live = new Map(); h.importKey = "v2:k"; h.rejectedEarlier = 0; h.firstArgs = []; h.firstRow = null;
-  h.shown = { listDiffs: [], staffShown: [], dedShown: [] };
+  h.shown = { listDiffs: [], staffShown: [], dedShown: [] }; h.notImported = undefined;
   h.rows = [
     row("a", "2026-12-05", { class: "conflict", yosched: "call", baseline: "x", file: { kind: "shift", shiftTypeId: "or" }, dedIds: ["icu"] }),
     row("b", "2026-12-06", { class: "yosched-only", yosched: "call", baseline: null, file: { kind: "none" } }),
@@ -77,6 +77,18 @@ beforeEach(() => {
 });
 
 describe("stageMerge", () => {
+  it("card #993 P3c: stores and returns the cells not imported (Don't import), and a replay returns them", async () => {
+    h.notImported = 4;
+    expect(await stageMerge(args())).toMatchObject({ ok: true, replay: false, notImported: 4 });
+    expect(h.imports[0]).toMatchObject({ stageKey: "s1", notImported: 4 });
+    expect(await stageMerge(args())).toMatchObject({ ok: true, replay: true, notImported: 4 });
+  });
+  it("card #993 P3c: an upload whose only effect is skipped cells is stored closed and still says how many", async () => {
+    h.rows = [];
+    h.notImported = 2;
+    expect(await stageMerge(args())).toMatchObject({ ok: true, importId: null, pending: 0, notes: 0, notImported: 2 });
+    expect(h.imports[0]).toMatchObject({ closedAt: expect.any(Date), notImported: 2 });
+  });
   it("an unnamed file is told to name it; nothing is read or written", async () => {
     expect(await stageMerge(args({ fileId: null }))).toEqual({ ok: false, status: 400, error: NAME_FIRST });
     expect(h.log).toEqual([]);

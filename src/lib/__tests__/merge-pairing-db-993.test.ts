@@ -32,6 +32,11 @@ async function codeList(body: unknown) {
   const { PUT } = await import("@/app/api/settings/file-merge/code-aliases/route");
   return inSchedule(() => PUT(req(body)));
 }
+async function nameList(body: unknown) {
+  const { PUT } = await import("@/app/api/settings/file-merge/aliases/route");
+  return inSchedule(() => PUT(req(body)));
+}
+const skips = async () => (await q(`SELECT kind, alias, normalized FROM public.merge_skip_texts ORDER BY kind, normalized`)).rows.map((r) => [r.kind, r.alias, r.normalized]);
 const codes = async () => (await q(`SELECT "shiftTypeId", alias, normalized FROM public.merge_code_aliases ORDER BY "shiftTypeId", normalized`)).rows.map((r) => [r.shiftTypeId, r.alias, r.normalized]);
 const names = async () => (await q(`SELECT "staffId", alias, normalized FROM public.merge_staff_aliases ORDER BY "staffId", normalized`)).rows.map((r) => [r.staffId, r.alias, r.normalized]);
 /** Hold one of the merge locks on another connection, exactly as advisoryXactLock takes it. */
@@ -67,6 +72,7 @@ beforeEach(async () => {
   st.perms = ["settings:view", "settings:edit"];
   await q(`DELETE FROM public.merge_code_aliases`);
   await q(`DELETE FROM public.merge_staff_aliases`);
+  await q(`DELETE FROM public.merge_skip_texts`);
 });
 
 describe("card #993 P3b: PUT /api/settings/file-merge/pairing on a real database", () => {
@@ -136,6 +142,102 @@ describe("card #993 P3b: PUT /api/settings/file-merge/pairing on a real database
   it("needs settings:edit", async () => {
     st.perms = ["settings:view"];
     expect((await pairing({ kind: "code", text: "Preop", to: "d", expect: null })).status).toBe(403);
+    expect(await codes()).toEqual([]);
+  }, 60_000);
+});
+
+describe("card #993 P3c: Don't import remembered, and who/when, on a real database", () => {
+  it("a code goes to Don't import and back; the skip owns the text meanwhile", async () => {
+    expect((await pairing({ kind: "code", text: "Preop", to: "d", expect: null })).status).toBe(200);
+    expect((await pairing({ kind: "code", text: "PREOP", to: "!skip", expect: "d" })).status).toBe(200);
+    expect(await codes()).toEqual([]);
+    expect(await skips()).toEqual([["code", "PREOP", "PREOP"]]);
+    // A cached P3b page names no one for it: refused, never overwritten.
+    expect((await pairing({ kind: "code", text: "preop", to: "e", expect: null })).status).toBe(409);
+    expect(await skips()).toEqual([["code", "PREOP", "PREOP"]]);
+    expect((await pairing({ kind: "code", text: "preop", to: "e", expect: "!skip" })).status).toBe(200);
+    expect(await skips()).toEqual([]);
+    expect(await codes()).toEqual([["e", "preop", "PREOP"]]);
+    expect((await pairing({ kind: "code", text: "x", to: "!skip", expect: null })).status).toBe(200);
+    expect((await pairing({ kind: "code", text: "X", to: null, expect: "!skip" })).status).toBe(200);
+    expect(await skips()).toEqual([]);
+  }, 60_000);
+
+  it("refuses Don't import for a real code, a person's initials or name, and over the limit", async () => {
+    expect((await pairing({ kind: "code", text: "d", to: "!skip", expect: null })).status).toBe(400);
+    expect((await pairing({ kind: "name", text: "ab", to: "!skip", expect: null })).status).toBe(400);
+    expect((await pairing({ kind: "name", text: "Cy  Dunn", to: "!skip", expect: null })).status).toBe(400);
+    expect(await skips()).toEqual([]);
+    const { SKIP_TEXTS_MAX } = await import("@/lib/merge-pairing");
+    await q(`INSERT INTO merge_skip_texts (id, kind, alias, normalized) SELECT 'k' || g, 'name', 'N' || g, 'N' || g FROM generate_series(1, ${SKIP_TEXTS_MAX}) g`);
+    expect((await pairing({ kind: "name", text: "One more", to: "!skip", expect: null })).status).toBe(400);
+    expect((await pairing({ kind: "code", text: "One more", to: "!skip", expect: null })).status).toBe(200); // per kind
+  }, 60_000);
+
+  it("a name remembered as Don't import moves to a person and back", async () => {
+    expect((await pairing({ kind: "name", text: "Locum", to: "!skip", expect: null })).status).toBe(200);
+    expect((await pairing({ kind: "name", text: "Locum", to: "s1", expect: null })).status).toBe(409);
+    expect((await pairing({ kind: "name", text: "Locum", to: "s1", expect: "!skip" })).status).toBe(200);
+    expect(await names()).toEqual([["s1", "Locum", "LOCUM"]]);
+    expect(await skips()).toEqual([]);
+    expect((await pairing({ kind: "name", text: "Locum", to: "!skip", expect: "s1" })).status).toBe(200);
+    expect(await names()).toEqual([]);
+    expect(await skips()).toEqual([["name", "Locum", "LOCUM"]]);
+  }, 60_000);
+
+  it("stamps who and when on a new or moved pairing; a no-op keeps them", async () => {
+    expect((await pairing({ kind: "code", text: "Preop", to: "d", expect: null })).status).toBe(200);
+    const one = (await q(`SELECT "createdAt", "createdBy", "createdById" FROM merge_code_aliases`)).rows[0];
+    expect(one.createdAt).toBeInstanceOf(Date);
+    expect(one.createdBy).toBe("A user");
+    expect(one.createdById).toBe("u");
+    await q(`UPDATE merge_code_aliases SET "createdAt" = '2020-01-01'`);
+    expect((await pairing({ kind: "code", text: "Preop", to: "d", expect: "d" })).status).toBe(200);
+    expect((await q(`SELECT "createdAt" FROM merge_code_aliases`)).rows[0].createdAt.toISOString()).toBe("2020-01-01T00:00:00.000Z");
+    expect((await pairing({ kind: "code", text: "Preop", to: "!skip", expect: "d" })).status).toBe(200);
+    expect((await q(`SELECT "createdBy", "createdById" FROM merge_skip_texts`)).rows[0]).toEqual({ createdBy: "A user", createdById: "u" });
+  }, 60_000);
+
+  it("a Settings list save keeps the stamps of unchanged texts, stamps new ones, and frees the skips it assigns", async () => {
+    await q(`INSERT INTO merge_code_aliases (id, "shiftTypeId", alias, normalized, "createdAt", "createdBy") VALUES ('a1', 'd', 'Preop', 'PREOP', '2020-01-01', 'Old')`);
+    await q(`INSERT INTO merge_code_aliases (id, "shiftTypeId", alias, normalized) VALUES ('a2', 'd', 'Was', 'WAS')`);
+    await q(`INSERT INTO merge_skip_texts (id, kind, alias, normalized) VALUES ('k1', 'code', 'NEW', 'NEW'), ('k2', 'code', 'Other', 'OTHER'), ('k3', 'name', 'New', 'NEW')`);
+    expect((await codeList({ shiftTypeId: "d", aliases: ["Preop", "New"], aliasesAtLoad: ["Preop", "Was"] })).status).toBe(200);
+    const rows = (await q(`SELECT alias, "createdAt", "createdBy" FROM merge_code_aliases ORDER BY alias`)).rows;
+    expect(rows.map((r) => [r.alias, r.createdBy])).toEqual([["New", "A user"], ["Preop", "Old"]]);
+    expect(rows[1].createdAt.toISOString()).toBe("2020-01-01T00:00:00.000Z");
+    // Only the code skip of the text it assigns goes; another code's and the name's stay.
+    expect(await skips()).toEqual([["code", "Other", "OTHER"], ["name", "New", "NEW"]]);
+    expect((await nameList({ staffId: "s1", aliases: ["New"], aliasesAtLoad: [] })).status).toBe(200);
+    expect(await skips()).toEqual([["code", "Other", "OTHER"]]);
+    expect((await q(`SELECT "createdBy" FROM merge_staff_aliases`)).rows[0].createdBy).toBe("A user");
+  }, 60_000);
+
+  it("Don't import and a Settings list save of the same text at once: never both forms", async () => {
+    for (let i = 0; i < 3; i++) {
+      await q(`DELETE FROM merge_code_aliases`);
+      await q(`DELETE FROM merge_skip_texts`);
+      const [a, b] = await Promise.all([
+        pairing({ kind: "code", text: "Preop", to: "!skip", expect: null }),
+        codeList({ shiftTypeId: "e", aliases: ["PREOP"], aliasesAtLoad: [] }),
+      ]);
+      expect([200, 409]).toContain(a.status);
+      expect(b.status).toBe(200);
+      expect((await codes()).length + (await skips()).length).toBe(1);
+    }
+  }, 60_000);
+
+  it("waits for the code lock and reads a skip saved meanwhile (409 for a page that loaded none)", async () => {
+    const held = await holdLock("merge-code-aliases");
+    const p = pairing({ kind: "code", text: "Preop", to: "d", expect: null });
+    try {
+      expect(await settle(p, 800)).toBe("waiting");
+      await held.query(`INSERT INTO merge_skip_texts (id, kind, alias, normalized) VALUES ('k9', 'code', 'PREOP', 'PREOP')`);
+      await held.query("COMMIT");
+    } finally {
+      await held.end();
+    }
+    expect((await p).status).toBe(409);
     expect(await codes()).toEqual([]);
   }, 60_000);
 });

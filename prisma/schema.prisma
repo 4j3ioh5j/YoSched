@@ -1178,10 +1178,14 @@ model MergeRunCell {
 // Card #611: another header name a person's column may carry ("Dr Baker"). No foreign key, for
 // the same reason as merge_baselines; `normalized` is the matcher's form of `alias`.
 model MergeStaffAlias {
-  id         String @id @default(cuid())
-  staffId    String
-  alias      String
-  normalized String
+  id          String    @id @default(cuid())
+  staffId     String
+  alias       String
+  normalized  String
+  /// Card #993 P3c: when and by whom it was remembered (null: before P3c, "not recorded").
+  createdAt   DateTime?
+  createdBy   String?
+  createdById String?
 
   @@unique([staffId, normalized])
   @@map("merge_staff_aliases")
@@ -1190,13 +1194,35 @@ model MergeStaffAlias {
 // Card #629 slice 2: another code a file may write for a shift type ("PREOP" for PRE). One text
 // means one shift type everywhere; a row whose shift type was deleted is reclaimed by the next save.
 model MergeCodeAlias {
-  id          String @id @default(cuid())
+  id          String    @id @default(cuid())
   shiftTypeId String
   alias       String
-  normalized  String @unique
+  normalized  String    @unique
+  /// Card #993 P3c: when and by whom it was remembered (null: before P3c, "not recorded").
+  createdAt   DateTime?
+  createdBy   String?
+  createdById String?
 
   @@index([shiftTypeId])
   @@map("merge_code_aliases")
+}
+
+// Card #993 P3c: a code or a name remembered as "Don't import": the next merge reads no cell of it
+// and does not ask. A table of its own (not a null owner on the alias tables), so an older server
+// never sees these rows and asks again. One meaning per text: a text is either here or an alias of a
+// live owner, written under the same lock as that kind's aliases (src/lib/merge-pairing.ts).
+model MergeSkipText {
+  id          String   @id @default(cuid())
+  /// "code" or "name".
+  kind        String
+  alias       String
+  normalized  String
+  createdAt   DateTime @default(now())
+  createdBy   String?
+  createdById String?
+
+  @@unique([kind, normalized])
+  @@map("merge_skip_texts")
 }
 
 // Card #611 slice 6a: each agreed value a merge wrote, with what was there before, for Undo.
@@ -1274,6 +1300,8 @@ model MergeImport {
   closedAt      DateTime?
   /// The merge run whose decision closed it (Undo reopens it only while this still matches).
   closedByRunId String?
+  /// Card #993 P3c: cells of the file not read because their text is "Don't import".
+  notImported   Int                 @default(0)
   cells         MergePendingCell[]
   notes         MergePendingNote[]
 

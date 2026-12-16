@@ -29,6 +29,7 @@ import { aggregateColumnProps, printRuleProps, printStaffProps } from "./schedul
 import { listMembersForMonth, printedStaffIdsForMonth } from "./print-month-model";
 import { readTuning } from "./scheduler-tuning";
 import { resolveZone } from "./time-zone";
+import { SKIP_TEXTS_MAX } from "./merge-skip";
 
 export type ReviewArgs = {
   fileName: string;
@@ -79,7 +80,7 @@ export async function loadMergeData(tx: Prisma.TransactionClient, a: Pick<Review
     tx.printColumnRule.findMany({ orderBy: { sortOrder: "asc" } }),
     tx.printAggregateColumn.findMany({ orderBy: { sortOrder: "asc" } }),
   ]);
-  const [prefs, staff, aliases, shiftTypes, aggColumns, countColumns, layouts, baselines, file, cells, codeAliases] = await Promise.all([
+  const [prefs, staff, aliases, shiftTypes, aggColumns, countColumns, layouts, baselines, file, cells, codeAliases, skips] = await Promise.all([
     tx.schedulingPreferences.findFirst(),
     tx.staff.findMany({ select: { id: true, initials: true, name: true, isActive: true }, orderBy: { initials: "asc" } }),
     tx.mergeStaffAlias.findMany({ select: { staffId: true, alias: true } }),
@@ -96,6 +97,8 @@ export async function loadMergeData(tx: Prisma.TransactionClient, a: Pick<Review
       select: { id: true, staffId: true, date: true, shiftTypeId: true, isLocked: true, source: true, autoMonth: true, autoShiftTypeId: true, notes: true, updatedBy: true, updatedAt: true },
     }),
     tx.mergeCodeAlias.findMany({ select: { shiftTypeId: true, alias: true }, orderBy: { alias: "asc" } }),
+    // Card #993 P3c: texts remembered as Don't import (bounded per kind by SKIP_TEXTS_MAX).
+    tx.mergeSkipText.findMany({ select: { kind: true, normalized: true }, orderBy: [{ kind: "asc" }, { normalized: "asc" }], take: 2 * SKIP_TEXTS_MAX }),
   ]);
   // Card #611 slice 6b-2b: this file's downloads not yet confirmed as saved in place of the file.
   const exports = a.fileId
@@ -121,7 +124,7 @@ export async function loadMergeData(tx: Prisma.TransactionClient, a: Pick<Review
     : [];
   const auto = await buildAutoScheduleInput(a.range.start, a.range.end, { client: tx, payPeriods });
   const caps = await loadDayCaps(datesIn(a.range.start, a.range.end), tx);
-  return { prefs, staff, aliases, shiftTypes, aggColumns, countColumns, layouts, baselines, file, cells, auto, caps, printStaff, printRules, printAggs, exports, codeAliases, rejections };
+  return { prefs, staff, aliases, shiftTypes, aggColumns, countColumns, layouts, baselines, file, cells, auto, caps, printStaff, printRules, printAggs, exports, codeAliases, rejections, skips };
 }
 export type MergeData = Awaited<ReturnType<typeof loadMergeData>>;
 export type LiveRow = MergeData["cells"][number];
@@ -245,12 +248,17 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
   const now = new Date();
   // The months loadMergeData always loads whole (pay periods only widen it further).
   const span = liveSpan(a.range, []);
+  // Card #993 P3c: texts remembered as Don't import (an older snapshot shape has none).
+  const skipOf = (kind: string) => (snap.skips ?? []).filter((x) => x.kind === kind).map((x) => x.normalized).sort();
+  const skipTexts = { codes: skipOf("code"), names: skipOf("name") };
   const matchCtx: Parameters<typeof matchScheduleFile>[1] = {
     expectedFor: reviewExpectedFor(snap, span, now),
     staff: staffWithAliases(snap.staff, snap.aliases).map((s) => ({ ...s, expected: (s as { isActive?: boolean }).isActive !== false || worksInRange.has(s.id) })),
     shiftTypes: snap.shiftTypes.map((s) => ({ ...s, aliases: codeAliases[s.id] ?? [] })),
     codes: a.codes,
     names: a.names,
+    skipCodes: new Set(skipTexts.codes),
+    skipNames: new Set(skipTexts.names),
     aggColumns: snap.aggColumns,
     countColumns: snap.countColumns,
     settings: matchSettings,
@@ -349,6 +357,10 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
     // Card #640: the picked names still asked about (the window keeps only these listed).
     pickedNames: match.pickedNames,
     codeAliases,
+    // Card #993 P3c: texts remembered as Don't import (the dialog names them as what it loaded when it
+    // changes one), and the cells in the range not read because of Don't import.
+    skipTexts,
+    notImported: match.notImported,
     // Card #627: the count and list columns an unmatched header can be matched to.
     columnChoices: { counts: snap.countColumns.map((c) => ({ id: c.id, label: c.label })), lists: snap.aggColumns.map((c) => ({ id: c.id, label: c.label })) },
     unmatched,

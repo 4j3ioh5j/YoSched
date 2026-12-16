@@ -19,8 +19,8 @@ import { MAX_RANGE_DAYS, chipMonths, clickChip, inSpan, monthLabel, parseYmList,
 import { afterStage, makeStageKeys, mayStage, mustAnswer, needText, needsAnswer } from "@/lib/merge-show-now";
 import { identityLine, parseIdentity, resolveIdentity, type FileChoice, type IdentReply } from "@/lib/merge-file-name";
 import { keepPickedNames, listsOnlyText, noColumnText, type NoColumn, type OnlyInLists } from "@/lib/merge-dialog-text";
-import { NOT_KEPT_TEXT, leftText, notKeptWhy, pairingsToRemember, reconcileRows, rowsLeft, type ReconcileInput } from "@/lib/merge-reconcile";
-import { MERGE_SKIP } from "@/lib/merge-skip";
+import { NOT_KEPT_TEXT, conflictText, duplicateVerdicts, footerText, notKeptWhy, pairingsToRemember, reconcileRows, rowsLeft, type ReconcileInput } from "@/lib/merge-reconcile";
+import { MERGE_SKIP, notImportedText } from "@/lib/merge-skip";
 
 type Warning = { kind: string; id: string; blocking: boolean; message: string };
 type UnknownCode = { text: string; normalized: string; cells: { sheet: string; row: number; col: number }[] };
@@ -52,6 +52,10 @@ type Review = {
   importKey?: string;
   /** Card #629 slice 2: texts no shift code matched, and each shift type's other codes. */
   unknownCodes?: UnknownCode[];
+  /** Card #993 P3c: texts remembered as Don't import (normalized), and the cells in the range they
+   *  left unread (older servers omit both). */
+  skipTexts?: { codes: string[]; names: string[] };
+  notImported?: number;
   codeAliases?: Record<string, string[]>;
   /** Card #628: names in dedicated or list cells that are no one's (older servers omit it). */
   unknownNames?: UnknownCode[];
@@ -78,8 +82,8 @@ const INPUT = "bg-slate-800 border border-slate-600 rounded px-2 py-1 text-sm te
 const BTN = "px-3 py-1.5 text-xs rounded disabled:opacity-40";
 const pickId = (p: ReviewPick) => (typeof p === "object" ? `option:${p.option}` : p);
 /** Card #993 P3b: what the file asks, from the dialog's kept copy of the last review. */
-function reconcileQ(k: Pick<Review, "unknownCodes" | "unknownNames" | "unmatched" | "headers">): ReconcileInput {
-  return { unknownCodes: k.unknownCodes ?? [], unknownNames: k.unknownNames ?? [], unmatched: k.unmatched, dateSheets: k.headers.filter((h) => h.dateCols.length > 1) };
+function reconcileQ(k: Pick<Review, "unknownCodes" | "unknownNames" | "unmatched" | "headers"> & { dupAt?: Record<string, string> }): ReconcileInput {
+  return { unknownCodes: k.unknownCodes ?? [], unknownNames: k.unknownNames ?? [], unmatched: k.unmatched, dateSheets: k.headers.filter((h) => h.dateCols.length > 1), dupAt: k.dupAt };
 }
 const pickFrom = (v: string): ReviewPick => (v.startsWith("option:") ? { option: Number(v.slice(7)) } : (v as ReviewPick));
 
@@ -92,7 +96,9 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
   /** Card #993 P3a: `first`, the change to go to (null for a stale reply or an older server). */
   /** Card #993 P3b (review #7102): `notRemembered`, the pairings this merge could not remember, sent
    *  when the dialog closes so the schedule still shows it. */
-  onStaged?: (r: { pending: number; notes: number; rejectedEarlier: number; first: { date: string; staffId: string } | null; notRemembered?: string }) => void;
+  /** Card #993 P3c (review #7115 W4): `notImported`, the cells Don't import left unread (0 or absent
+   *  from an older server), so the schedule says so even when nothing else was stored. */
+  onStaged?: (r: { pending: number; notes: number; rejectedEarlier: number; first: { date: string; staffId: string } | null; notRemembered?: string; notImported?: number }) => void;
   staff: readonly Person[];
   shiftTypes: readonly ShiftLite[];
 }) {
@@ -130,7 +136,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
   const [review, setReview] = useState<Review | null>(null);
   // Card #629 (review #3703): the column picker outlives a cleared review, so choosing a column
   // never hides the picker or its "Remember" boxes. It is reset with the file.
-  const [kept, setKept] = useState<Pick<Review, "unmatched" | "columnChoices" | "staffAliases" | "mayRemember" | "headers" | "unknownCodes" | "codeAliases" | "unknownNames"> & { hiddenNames?: UnknownCode[] } | null>(null);
+  const [kept, setKept] = useState<Pick<Review, "unmatched" | "columnChoices" | "staffAliases" | "mayRemember" | "headers" | "unknownCodes" | "codeAliases" | "unknownNames" | "skipTexts"> & { hiddenNames?: UnknownCode[]; dupAt?: Record<string, string> } | null>(null);
   // Card #629 slice 2: this upload's reading of codes YoSched could not read (normalized text →
   // shift type id), and which of them to remember in Settings. Reset with the file.
   const [codes, setCodes] = useState<Record<string, string>>({});
@@ -297,7 +303,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
       // Card #993 P3b: every pairing chosen above is remembered first, one call each (no checkbox),
       // except what cannot be (merge-reconcile). A refused one still applies to this merge.
       const toRemember = kept ? pairingsToRemember(reconcileQ(kept), { codes, names, columns, dateCols }, {
-        mayRemember: !!kept.mayRemember, headers: kept.headers, codeAliases: kept.codeAliases, staffAliases: kept.staffAliases,
+        mayRemember: !!kept.mayRemember, headers: kept.headers, codeAliases: kept.codeAliases, staffAliases: kept.staffAliases, skipTexts: kept.skipTexts,
       }) : [];
       const refused: string[] = [];
       for (const p of toRemember) {
@@ -331,7 +337,10 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
       const shownNames = keepPickedNames({ shown: kept?.unknownNames ?? [], hidden: kept?.hiddenNames ?? [] }, names, rv);
       // Card #993 P3b: a chosen column is matched (no longer unmatched); keep its row so the choice can change.
       const stillChosenCols = (kept?.unmatched ?? []).filter((u) => columns[u.header] !== undefined && !rv.unmatched.some((x) => x.header === u.header));
-      setKept({ unmatched: [...rv.unmatched, ...stillChosenCols], columnChoices: rv.columnChoices, staffAliases: rv.staffAliases, mayRemember: rv.mayRemember, headers: rv.headers, unknownCodes, codeAliases: rv.codeAliases, unknownNames: shownNames.shown, hiddenNames: shownNames.hidden });
+      const unmatched = [...rv.unmatched, ...stillChosenCols];
+      // Card #1011 (review #7115 W2): the server's "two columns on one target" verdict, keyed on the
+      // column choices this compare was sent: it holds until one of them changes.
+      setKept({ unmatched, columnChoices: rv.columnChoices, staffAliases: rv.staffAliases, mayRemember: rv.mayRemember, headers: rv.headers, unknownCodes, codeAliases: rv.codeAliases, unknownNames: shownNames.shown, hiddenNames: shownNames.hidden, skipTexts: rv.skipTexts, dupAt: duplicateVerdicts(unmatched, columns) });
       setPicks(next);
       setCheckedPicks(JSON.stringify(next));
       applyKey.current = crypto.randomUUID();
@@ -474,9 +483,9 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
       // Review #7064: acted on (jump, close, the key) only while no input changed since it was sent.
       const current = my === stageSeq.current;
       const o = afterStage(r.ok ? { kind: "ok", body: b } : { kind: "refused", status: r.status }, current, then);
-      const n = Number(b?.pending ?? 0), notes = Number(b?.notes ?? 0), earlier = Number(b?.rejectedEarlier ?? 0);
+      const n = Number(b?.pending ?? 0), notes = Number(b?.notes ?? 0), earlier = Number(b?.rejectedEarlier ?? 0), notImported = Number(b?.notImported ?? 0) || 0;
       // The changes are stored whatever happened since: the schedule reads them again.
-      if (o.refresh) onStaged?.({ pending: n, notes, rejectedEarlier: earlier, first: o.first, ...(o.close && notRememberedRef.current ? { notRemembered: notRememberedRef.current } : {}) });
+      if (o.refresh) onStaged?.({ pending: n, notes, rejectedEarlier: earlier, first: o.first, ...(o.close && notRememberedRef.current ? { notRemembered: notRememberedRef.current } : {}), ...(o.close && notImported > 0 ? { notImported } : {}) });
       if (o.spendKey) stageKeys.current.reset();
       if (!current) return; // the file, its name or the review changed meanwhile
       if (!r.ok) {
@@ -498,6 +507,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
         `${n} change${n === 1 ? "" : "s"} shown on the schedule (FM).`,
         notes > 0 ? `${notes} other difference${notes === 1 ? "" : "s"} shown only.` : "",
         earlier > 0 ? `${earlier} rejected earlier, not shown again.` : "",
+        notImported > 0 ? notImportedText(notImported) : "",
         "Any earlier changes from this file were replaced.",
       ].filter(Boolean).join(" "));
     } catch {
@@ -853,7 +863,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
                       <option value={JSON.stringify({ kind: "ignore" })}>Don&apos;t import</option>
                     </select>
                     <span className="text-xs text-slate-500">({row.sheets.length === 1 ? row.sheets[0] : `${row.sheets.length} sheets`})</span>
-                    {note}
+                    {row.conflict ? <span data-merge-conflict className="text-xs text-amber-300">{conflictText(row.conflict)}</span> : note}
                   </label>
                 );
               }
@@ -880,7 +890,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
         {file && !detail && (askRows.length > 0 || (need !== null && mustAnswer(need))) && (
           <div data-merge-asks className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-800">
             <button type="button" className={`${BTN} bg-orange-700 text-orange-50`} disabled={showOff} onClick={() => void showNow()}>{staging ? "Storing…" : "Show on schedule"}</button>
-            <span className="text-xs text-slate-400">{need?.nothingCompared ? needText(need) : left > 0 ? leftText(left) : need && mustAnswer(need) ? needText(need) : ""}</span>
+            <span className="text-xs text-slate-400">{need?.nothingCompared ? needText(need) : left > 0 ? footerText(askRows) : need && mustAnswer(need) ? needText(need) : ""}</span>
           </div>
         )}
 

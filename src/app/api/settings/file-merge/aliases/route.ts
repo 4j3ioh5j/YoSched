@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { advisoryXactLock } from "@/lib/advisory-lock";
 import { getSession } from "@/lib/auth-guard";
 import { gated } from "@/lib/write-gate";
+import { actorName, keptStamps } from "@/lib/merge-pairing";
 import { prisma } from "@/lib/prisma";
-import { normalizeHeader } from "@/lib/merge-file-match";
 import { parseAliases } from "@/lib/merge-layouts";
 import { MERGE_ALIAS_LOCK_KEY, bad, readBody, stale } from "@/lib/merge-store";
 import { nameAliasContext } from "@/lib/merge-alias-context";
@@ -30,8 +30,9 @@ class Refused extends Error {}
 class Stale extends Error {}
 
 async function handlePUT(req: NextRequest) {
-  const { error } = await getSession("settings:edit");
-  if (error) return error;
+  const sess = await getSession("settings:edit");
+  if (sess.error) return sess.error;
+  const actor = { id: String(sess.userId ?? ""), name: actorName(sess.session) };
   const body = await readBody(req);
   if (!body || typeof body.staffId !== "string") return bad("Choose a person.");
   if (!Array.isArray(body.aliases)) return bad("Send a list of names.");
@@ -49,9 +50,13 @@ async function handlePUT(req: NextRequest) {
       const people = staff.map((s) => ({ ...s, aliases: existing.filter((a) => a.staffId === s.id).map((a) => a.alias) }));
       const parsed = parseAliases(staffId, aliases, people, headers);
       if (!parsed.ok) throw new Refused(parsed.error);
+      // Card #993 P3c: an unchanged text keeps who remembered it and when; a text this list now
+      // assigns is no longer remembered as Don't import (one meaning per text, same lock).
+      const rows = keptStamps(existing.filter((a) => a.staffId === staffId), parsed.value, actor);
       await tx.mergeStaffAlias.deleteMany({ where: { staffId } });
-      if (parsed.value.length) {
-        await tx.mergeStaffAlias.createMany({ data: parsed.value.map((alias) => ({ staffId, alias, normalized: normalizeHeader(alias) })) });
+      if (rows.length) {
+        await tx.mergeStaffAlias.createMany({ data: rows.map((r) => ({ staffId, ...r })) });
+        await tx.mergeSkipText.deleteMany({ where: { kind: "name", normalized: { in: rows.map((r) => r.normalized) } } });
       }
       return parsed.value;
     }, { timeout: 15_000, maxWait: 15_000 });

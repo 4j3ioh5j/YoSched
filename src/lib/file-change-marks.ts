@@ -9,7 +9,9 @@
 import type { Proposal } from "./merge-proposal";
 
 export type PendingView = {
-  imports: { id: string; fileId: string; fileLabel: string; fileName: string; stagedAt: string; stagedBy: string }[];
+  imports: { id: string; fileId: string; fileLabel: string; fileName: string; stagedAt: string; stagedBy: string;
+    /** Card #993 P3c: cells not read because of Don't import (absent from an older server). */
+    notImported?: number }[];
   cells: {
     id: string; importId: string; staffId: string; date: string; class: string; proposal: Proposal; proposalKey: string;
     baselineKnown: boolean; baseline: string | null; yoschedAtStage: string | null; dedIds: string[]; revision: string;

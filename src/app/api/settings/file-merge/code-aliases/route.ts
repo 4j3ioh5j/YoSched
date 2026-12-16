@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { advisoryXactLock } from "@/lib/advisory-lock";
 import { getSession } from "@/lib/auth-guard";
 import { gated } from "@/lib/write-gate";
+import { actorName, keptStamps } from "@/lib/merge-pairing";
 import { prisma } from "@/lib/prisma";
-import { normalizeHeader } from "@/lib/merge-file-match";
 import { parseCodeAliases } from "@/lib/merge-layouts";
 import { MERGE_CODE_ALIAS_LOCK_KEY, bad, readBody, stale } from "@/lib/merge-store";
 import { codeAliasContext } from "@/lib/merge-alias-context";
@@ -35,8 +35,9 @@ class Refused extends Error {}
 class Stale extends Error {}
 
 async function handlePUT(req: NextRequest) {
-  const { error } = await getSession("settings:edit");
-  if (error) return error;
+  const sess = await getSession("settings:edit");
+  if (sess.error) return sess.error;
+  const actor = { id: String(sess.userId ?? ""), name: actorName(sess.session) };
   const body = await readBody(req);
   if (!body || typeof body.shiftTypeId !== "string") return bad("Choose a shift type.");
   if (!Array.isArray(body.aliases)) return bad("Send a list of codes.");
@@ -54,9 +55,13 @@ async function handlePUT(req: NextRequest) {
       const withAliases = types.map((t) => ({ ...t, aliases: existing.filter((a) => a.shiftTypeId === t.id).map((a) => a.alias) }));
       const parsed = parseCodeAliases(shiftTypeId, aliases, withAliases);
       if (!parsed.ok) throw new Refused(parsed.error);
+      // Card #993 P3c: an unchanged text keeps who remembered it and when; a text this list now
+      // assigns is no longer remembered as Don't import (one meaning per text, same lock).
+      const rows = keptStamps(existing.filter((a) => a.shiftTypeId === shiftTypeId), parsed.value, actor);
       await tx.mergeCodeAlias.deleteMany({ where: { shiftTypeId } });
-      if (parsed.value.length) {
-        await tx.mergeCodeAlias.createMany({ data: parsed.value.map((alias) => ({ shiftTypeId, alias, normalized: normalizeHeader(alias) })) });
+      if (rows.length) {
+        await tx.mergeCodeAlias.createMany({ data: rows.map((r) => ({ shiftTypeId, ...r })) });
+        await tx.mergeSkipText.deleteMany({ where: { kind: "code", normalized: { in: rows.map((r) => r.normalized) } } });
       }
       return parsed.value;
     }, { timeout: 15_000, maxWait: 15_000 });

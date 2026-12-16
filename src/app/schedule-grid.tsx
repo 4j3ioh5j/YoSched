@@ -124,6 +124,7 @@ import { decidedText, planFileDecisions, targetCells } from "@/lib/file-change-d
 import { barModeOf, monthParam, monthToRestore, plusBangTarget, requestsBeyondCells, type BarMode } from "@/lib/approval-bar";
 import { jumpStep, planJump, type PendingJump } from "@/lib/file-change-jump";
 import type { FirstChange } from "@/lib/merge-show-now";
+import { pendingNotImported, stagedMergeNote } from "@/lib/merge-skip";
 import { ConfirmGate, type ConfirmAsk } from "@/lib/confirm-gate";
 import { ConfirmDialog } from "./confirm-dialog";
 import { sendFileBatches, type SendDeps } from "@/lib/file-change-send";
@@ -4040,6 +4041,8 @@ export function ScheduleGrid({
   const fileBarActs = fileBar ? barActions(fileBar, pendingReadState, !!pendingView?.truncated, fileBusy) : { approve: false, reject: false };
   // An empty month offers only Done, unless a selected shown day outside the month holds a change.
   const fileBarEmpty = !!fileBar && barOnlyDone(fileBar, pendingReadState, !!pendingView?.truncated);
+  // Card #993 P3c: the cells Don't import left unread, over the files shown (an older server: none).
+  const fileNotImported = pendingNotImported(pendingView?.imports ?? []);
   // Card #993 P6: the violet RQ bar. Its buttons act on the selection's pending requests, else on
   // the month's in the shown columns; counts are requests (a request is decided as a whole). It
   // shows while something is pending (or the selection holds a pending request) and stays up while
@@ -5139,6 +5142,9 @@ export function ScheduleGrid({
               : fileBar.changes === 0 && fileBar.hidden === 0 ? `No file changes waiting in ${fileBar.month}.`
               : fileBar.scope === "all" && fileBar.changes > 0 ? "The buttons act on the columns shown." : null}
             {pendingReadState === "ok" && fileBar.hidden > 0 && <span className="ml-2">+{fileBar.hidden} in hidden columns (not included)</span>}
+            {pendingReadState === "ok" && fileNotImported > 0 && (
+              <span data-not-imported className="ml-2 text-slate-400" title="Cells of the files shown whose code or name is set to Don't import: YoSched did not read them.">· {fileNotImported === 1 ? "1 cell" : `${fileNotImported} cells`} not imported</span>
+            )}
             {/* Card #842: how many cells "Download the merged file" will change (teal "code →" marks). */}
             {(outbound || outboundNote) && (
               <span data-out-summary className="ml-2 text-teal-300" title={outbound ? previewSummary(outbound.preview) : undefined}>
@@ -6288,7 +6294,7 @@ export function ScheduleGrid({
       {showMerge && !liveMode && (
         <MergeFileDialog
           onClose={() => setShowMerge(false)}
-          onStaged={(r) => { setFileChangesShown(true); setFileRefresh((n) => n + 1); if (r.first) goToFileChange(r.first); if (r.notRemembered) setMergeNote(r.notRemembered); }}
+          onStaged={(r) => { setFileChangesShown(true); setFileRefresh((n) => n + 1); if (r.first) goToFileChange(r.first); const note = stagedMergeNote(r); if (note) setMergeNote(note); }}
           onPreview={(p) => { outboundSeq.current++; outboundAsked.current = p ? assignmentMap : null; setOutbound(p); setOutboundNote(null); if (p) setFileChangesShown(true); }}
           staff={staff}
           shiftTypes={shiftTypes}

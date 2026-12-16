@@ -46,6 +46,10 @@ export type MatchContext = {
   /** Card #628: this upload's reading of a name in a list cell that is no one's initials
    *  (normalizeHeader text → staff id). Used before a remembered other name. */
   names?: Readonly<Record<string, string>>;
+  /** Card #993 P3c: codes and names remembered as "Don't import" (normalized). Used after this
+   *  upload's choice and a remembered pairing: such a text is not read and not asked about. */
+  skipCodes?: ReadonlySet<string>;
+  skipNames?: ReadonlySet<string>;
   aggColumns: readonly { id: string; label: string }[];
   countColumns: readonly { id: string; label: string }[];
   settings: MatchSettings;
@@ -145,6 +149,9 @@ export type MatchResult = {
   /** Card #852: rows not read because their date is outside the range, with the sheet's read
    *  columns (people, dedicated, list and count). The merge preview counts the text they hold. */
   outsideRows: { sheet: string; row: number; cols: number[] }[];
+  /** Card #993 P3c: schedule cells (person-days, column-days) in the range not read because a text
+   *  in them is "Don't import", chosen in this upload or remembered. */
+  notImported: number;
   flags: MergeFlag[];
 };
 
@@ -534,6 +541,7 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
     staffOnlyInLists: [],
     unknownCodes: [],
     unknownNames: [],
+    notImported: 0,
     pickedNames: [],
     outsideRows: [],
     flags,
@@ -555,6 +563,10 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
   const byAlias = new Map<string, (typeof ctx.shiftTypes)[number]>();
   for (const s of ctx.shiftTypes) for (const a of s.aliases ?? []) byAlias.set(normalizeHeader(a), s);
   const unknownCodes = new Map<string, { text: string; normalized: string; cells: CellPos[] }>();
+  // Card #993 P3c: the cells not read because of Don't import (one per person-day or column-day).
+  const skippedCells = new Set<string>();
+  /** Don't import remembered, and nothing of this upload or a remembered pairing reads the text. */
+  const rememberedSkip = (set: ReadonlySet<string> | undefined, chosen: string | undefined, norm: string) => chosen === undefined && set?.has(norm) === true;
   // Card #628: a name that is no one's initials: this upload's pick, then a remembered other name.
   const entryById = new Map(entryStaff.map((s) => [s.id, s]));
   const staffByAlias = new Map<string, (typeof entryStaff)[number]>();
@@ -739,10 +751,19 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
               // Card #993 P3b (review #7102): Don't import is never read, not even as remembered.
               st = chosen === MERGE_SKIP ? undefined : (chosen !== undefined ? shiftById.get(chosen) : undefined) ?? byAlias.get(norm);
             }
+            const norm = normalizeHeader(text);
             if (st) value = { kind: "code", shiftTypeId: st.id, text };
-            else {
+            else if (ctx.codes?.[norm] === MERGE_SKIP || rememberedSkip(ctx.skipCodes, ctx.codes?.[norm], norm)) {
+              // Card #993 P3c: not read (the diff skips an unknown code). Chosen now: still listed, so
+              // the choice can change; remembered: not asked again.
               value = { kind: "unknown-code", text };
-              const norm = normalizeHeader(text);
+              skippedCells.add(`staff|${t.staffId}|${iso}`);
+              if (ctx.codes?.[norm] === MERGE_SKIP) {
+                (unknownCodes.get(norm) ?? unknownCodes.set(norm, { text, normalized: norm, cells: [] }).get(norm)!).cells.push(where);
+                flags.push({ code: "unknown-code", sheet: sheet.name, ...at, date: iso, staffId: t.staffId, message: `"${text}" in ${at.cell} on "${sheet.name}" is not a shift code.` });
+              }
+            } else {
+              value = { kind: "unknown-code", text };
               const u = unknownCodes.get(norm) ?? unknownCodes.set(norm, { text, normalized: norm, cells: [] }).get(norm)!;
               u.cells.push(where);
               flags.push({ code: "unknown-code", sheet: sheet.name, ...at, date: iso, staffId: t.staffId, message: `"${text}" in ${at.cell} on "${sheet.name}" is not a shift code.` });
@@ -759,13 +780,20 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
           if (nobody) res.unknown = [];
           // Card #640: a list column not asked about keeps its unknowns on the cell (the review
           // shows them with its differences) but adds no question and no line to look at.
-          if (askingNow) for (const u of res.unknown) {
+          // Card #993 P3c (review #7115 W3): a name remembered as Don't import stays unknown ON THE CELL
+          // (so the cell is never read as "nobody else": no removal is inferred from it), but it is not
+          // asked about again. Chosen now (MERGE_SKIP), it stays asked, so the choice can change.
+          const asked = askingNow ? res.unknown.filter((u) => { const n = normalizeHeader(u); return !rememberedSkip(ctx.skipNames, ctx.names?.[n], n); }) : [];
+          if (askingNow && res.unknown.some((u) => { const n = normalizeHeader(u); return ctx.names?.[n] === MERGE_SKIP || rememberedSkip(ctx.skipNames, ctx.names?.[n], n); })) {
+            skippedCells.add(`${t.kind}|${t.kind === "ded" ? t.shiftTypeId : t.aggId}|${iso}`);
+          }
+          for (const u of asked) {
             const norm = normalizeHeader(u);
             (unknownNames.get(norm) ?? unknownNames.set(norm, { text: u, normalized: norm, cells: [] }).get(norm)!).cells.push(where);
           }
           const staffIds = res.resolved.map((s) => s.id);
           for (const id of staffIds) (named.get(id) ?? named.set(id, new Set()).get(id)!).add(c.col);
-          if (askingNow && res.unknown.length > 0) flags.push({ code: "unknown-initials", sheet: sheet.name, ...at, date: iso, message: `${res.unknown.join(", ")} in ${at.cell} on "${sheet.name}" ${res.unknown.length === 1 ? "is" : "are"} no one's initials.` });
+          if (asked.length > 0) flags.push({ code: "unknown-initials", sheet: sheet.name, ...at, date: iso, message: `${asked.join(", ")} in ${at.cell} on "${sheet.name}" ${asked.length === 1 ? "is" : "are"} no one's initials.` });
           // Blank (no information) and nobody ("X") are different copies (review #3691).
           const canon = text.trim() === "" ? "blank" : nobody ? "nobody" : [...staffIds].sort().join(",") + "|" + res.unknown.map((u) => u.toUpperCase()).sort().join(",");
           const id = t.kind === "ded" ? t.shiftTypeId : t.aggId;
@@ -807,6 +835,7 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
   out.unknownCodes = [...unknownCodes.values()].sort((p, q) => p.normalized.localeCompare(q.normalized));
   out.unknownNames = [...unknownNames.values()].sort((p, q) => p.normalized.localeCompare(q.normalized));
   out.pickedNames = [...pickedNames].sort();
+  out.notImported = skippedCells.size;
 
   // Missing dates and months.
   const rangeDates: string[] = [];

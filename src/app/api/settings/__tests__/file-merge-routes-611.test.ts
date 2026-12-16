@@ -88,6 +88,8 @@ vi.mock("@/lib/prisma", () => {
     mergeFile: delegate("merge_files"),
     mergeStaffAlias: delegate("merge_staff_aliases"),
     mergeCodeAlias: delegate("merge_code_aliases"),
+    // Card #993 P3c: a list save frees the texts it assigns from Don't import.
+    mergeSkipText: delegate("merge_skip_texts"),
     staff: delegate("staff"),
     shiftType: delegate("shift_types"),
     printAggregateColumn: delegate("print_aggregate_columns"),

@@ -47,7 +47,7 @@ describe("the merge window's Show on schedule", () => {
     const s = body(dialog, "async function stage(", "\n  }\n");
     expect(s).toMatch(/const current = my === stageSeq\.current;/);
     expect(s).toMatch(/afterStage\(/);
-    expect(s).toMatch(/if \(o\.refresh\) onStaged\?\.\(\{[^}]*first: o\.first, \.\.\.\(o\.close && notRememberedRef\.current \? \{ notRemembered: notRememberedRef\.current \} : \{\}\) \}\);/);
+    expect(s).toMatch(/if \(o\.refresh\) onStaged\?\.\(\{[^}]*first: o\.first, \.\.\.\(o\.close && notRememberedRef\.current \? \{ notRemembered: notRememberedRef\.current \} : \{\}\), \.\.\.\(o\.close && notImported > 0 \? \{ notImported \} : \{\}\) \}\);/);
     expect(s.indexOf("if (!current) return;")).toBeGreaterThan(s.indexOf("onStaged?.("));
     expect(s.indexOf("if (!current) return;")).toBeLessThan(s.indexOf('setChoice({ fileId: id, name, by: "made" })'));
     expect(s).toMatch(/if \(o\.close\) \{ close\(\); return; \}/);
@@ -78,7 +78,7 @@ describe("the merge window's Show on schedule", () => {
 
 describe("the grid after Show on schedule", () => {
   it("turns FM on, reads the changes again, and goes to the first change", () => {
-    expect(grid).toMatch(/onStaged=\{\(r\) => \{ setFileChangesShown\(true\); setFileRefresh\(\(n\) => n \+ 1\); if \(r\.first\) goToFileChange\(r\.first\); if \(r\.notRemembered\) setMergeNote\(r\.notRemembered\); \}\}/);
+    expect(grid).toMatch(/onStaged=\{\(r\) => \{ setFileChangesShown\(true\); setFileRefresh\(\(n\) => n \+ 1\); if \(r\.first\) goToFileChange\(r\.first\); const note = stagedMergeNote\(r\); if \(note\) setMergeNote\(note\); \}\}/);
     const go = body(grid, "function goToFileChange(", "\n  }\n");
     expect(go).toMatch(/planJump\(first, viewKey\)/);
     expect(go).toMatch(/pendingJump\.current = null;/);

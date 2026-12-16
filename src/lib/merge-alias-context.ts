@@ -13,7 +13,7 @@ type Tx = Prisma.TransactionClient;
 export async function codeAliasContext(tx: Tx) {
   const types = await tx.shiftType.findMany({ select: { id: true, code: true } });
   await tx.mergeCodeAlias.deleteMany({ where: { shiftTypeId: { notIn: types.map((t) => t.id) } } });
-  const existing = await tx.mergeCodeAlias.findMany({ select: { id: true, shiftTypeId: true, alias: true, normalized: true } });
+  const existing = await tx.mergeCodeAlias.findMany({ select: { id: true, shiftTypeId: true, alias: true, normalized: true, createdAt: true, createdBy: true, createdById: true } });
   return { types, existing };
 }
 
@@ -22,7 +22,7 @@ export async function codeAliasContext(tx: Tx) {
 export async function nameAliasContext(tx: Tx) {
   const [staff, existing, ded, aggs, counts, settingsRow] = await Promise.all([
     tx.staff.findMany({ select: { id: true, initials: true, name: true } }),
-    tx.mergeStaffAlias.findMany({ select: { id: true, staffId: true, alias: true, normalized: true } }),
+    tx.mergeStaffAlias.findMany({ select: { id: true, staffId: true, alias: true, normalized: true, createdAt: true, createdBy: true, createdById: true } }),
     tx.shiftType.findMany({ where: { dedicatedColumn: true }, select: { code: true } }),
     tx.printAggregateColumn.findMany({ select: { label: true } }),
     tx.countColumn.findMany({ select: { label: true } }),

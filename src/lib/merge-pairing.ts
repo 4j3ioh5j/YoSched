@@ -1,0 +1,126 @@
+/**
+ * Card #993: one pairing of "Merge with a file", remembered, moved or forgotten in one step (P3b), and
+ * "Don't import" remembered (P3c). One meaning per text: a code or name text is either an other code /
+ * other name of one live owner, or a remembered skip (merge_skip_texts), or nothing. Every writer of a
+ * text takes that kind's lock (codes: MERGE_CODE_ALIAS_LOCK_KEY, names: MERGE_ALIAS_LOCK_KEY) and reads
+ * the owner inside it; the page names the owner it loaded (`expect`), and anything else is refused
+ * (Stale → 409), never overwritten. Same checks as the Settings list of that kind.
+ */
+import type { Prisma } from "@/generated/prisma/client";
+import { advisoryXactLock } from "@/lib/advisory-lock";
+import { normalizeHeader } from "@/lib/merge-file-match";
+import { ALIAS_MAX, parseAliases, parseCodeAliases } from "@/lib/merge-layouts";
+import { MERGE_ALIAS_LOCK_KEY, MERGE_CODE_ALIAS_LOCK_KEY } from "@/lib/merge-store";
+import { codeAliasContext, nameAliasContext } from "@/lib/merge-alias-context";
+import { MERGE_SKIP, SKIP_TEXTS_MAX } from "@/lib/merge-skip";
+
+type Tx = Prisma.TransactionClient;
+export type PairingKind = "code" | "name";
+/** A shift type id (codes), a staff id (names), MERGE_SKIP, or null for no one. */
+export type PairingOwner = string | null;
+export type Actor = { id: string; name: string };
+
+
+export { SKIP_TEXTS_MAX };
+
+export class PairingRefused extends Error {}
+export class PairingStale extends Error {}
+
+/** Who remembered it, as merge uploads record who staged them (merge-form userName). */
+export function actorName(session: unknown): string {
+  const user = (session as { user?: { name?: string | null; email?: string | null } } | null)?.user;
+  return (user?.name || user?.email || "A user").slice(0, 120);
+}
+
+export const stampOf = (actor: Actor, now = new Date()) => ({ createdAt: now, createdBy: actor.name.slice(0, 120), createdById: actor.id });
+
+/** Normalize a pairing's text as the matcher reads it ("" when there is none). */
+export const pairingText = (v: unknown) => (typeof v === "string" ? v.trim().replace(/\s+/g, " ") : "");
+
+async function skipRoom(tx: Tx, kind: PairingKind, key: string) {
+  const n = await tx.mergeSkipText.count({ where: { kind, normalized: { not: key } } });
+  if (n >= SKIP_TEXTS_MAX) throw new PairingRefused(`At most ${SKIP_TEXTS_MAX} ${kind === "code" ? "codes" : "names"} can be remembered as Don't import. Remove some first.`);
+}
+
+/**
+ * Remember `text` as `to` (an owner, MERGE_SKIP, or null to forget it), when it is remembered as
+ * `expect` now. Takes the kind's lock itself; call inside a transaction.
+ */
+export async function setPairing(tx: Tx, a: { kind: PairingKind; text: string; to: PairingOwner; expect: PairingOwner; actor: Actor }): Promise<void> {
+  const { kind, text, to, expect, actor } = a;
+  const key = normalizeHeader(text);
+  if (text.length > ALIAS_MAX) throw new PairingRefused(`Use at most ${ALIAS_MAX} characters.`);
+  if (kind === "code") {
+    await advisoryXactLock(tx, MERGE_CODE_ALIAS_LOCK_KEY);
+    const { types, existing } = await codeAliasContext(tx); // a deleted shift type's codes are free again
+    const skip = await tx.mergeSkipText.findUnique({ where: { kind_normalized: { kind, normalized: key } }, select: { id: true } });
+    const aliasOwner = existing.find((x) => x.normalized === key)?.shiftTypeId ?? null;
+    // Both forms (an older list save during a rollback): the alias wins, as readers take it.
+    const owner = aliasOwner ?? (skip ? MERGE_SKIP : null);
+    if (owner !== expect) throw new PairingStale();
+    if (owner === to) {
+      if (aliasOwner && skip) await tx.mergeSkipText.deleteMany({ where: { kind, normalized: key } });
+      return;
+    }
+    if (to === MERGE_SKIP) {
+      const real = types.find((t) => normalizeHeader(t.code) === key);
+      if (real) throw new PairingRefused(`"${text}" is the shift code ${real.code} itself, which is always read as ${real.code}.`);
+      await skipRoom(tx, kind, key);
+    } else if (to !== null) {
+      const rest = existing.filter((x) => x.normalized !== key);
+      const withAliases = types.map((t) => ({ ...t, aliases: rest.filter((x) => x.shiftTypeId === t.id).map((x) => x.alias) }));
+      const mine = withAliases.find((t) => t.id === to)?.aliases ?? [];
+      const parsed = parseCodeAliases(to, [...mine, text], withAliases);
+      if (!parsed.ok) throw new PairingRefused(parsed.error);
+    }
+    await tx.mergeCodeAlias.deleteMany({ where: { normalized: key } });
+    await tx.mergeSkipText.deleteMany({ where: { kind, normalized: key } });
+    if (to === MERGE_SKIP) await tx.mergeSkipText.create({ data: { kind, alias: text, normalized: key, ...stampOf(actor) } });
+    else if (to !== null) await tx.mergeCodeAlias.create({ data: { shiftTypeId: to, alias: text, normalized: key, ...stampOf(actor) } });
+    return;
+  }
+  await advisoryXactLock(tx, MERGE_ALIAS_LOCK_KEY);
+  const { staff, existing, headers } = await nameAliasContext(tx);
+  const skip = await tx.mergeSkipText.findUnique({ where: { kind_normalized: { kind, normalized: key } }, select: { id: true } });
+  const live = new Set(staff.map((s) => s.id));
+  const owners = [...new Set(existing.filter((x) => x.normalized === key && live.has(x.staffId)).map((x) => x.staffId))];
+  if (owners.length > 1) throw new PairingRefused(`"${text}" is remembered for more than one person. Fix it in Settings › File merge.`);
+  const owner = owners[0] ?? (skip ? MERGE_SKIP : null);
+  if (owner !== expect) throw new PairingStale();
+  if (owner === to) {
+    if (owners[0] && skip) await tx.mergeSkipText.deleteMany({ where: { kind, normalized: key } });
+    return;
+  }
+  const rest = existing.filter((x) => x.normalized !== key);
+  const people = staff.map((s) => ({ ...s, aliases: rest.filter((x) => x.staffId === s.id).map((x) => x.alias) }));
+  if (to === MERGE_SKIP) {
+    if (headers.some((h) => normalizeHeader(h) === key)) throw new PairingRefused(`"${text}" is the name of a column in the file, so it is read as that column.`);
+    const p = people.find((x) => [x.initials, x.name, ...x.aliases].some((n) => normalizeHeader(n) === key));
+    if (p) throw new PairingRefused(`"${text}" already matches ${p.initials}, so it is always read as ${p.initials}.`);
+    await skipRoom(tx, kind, key);
+  } else if (to !== null) {
+    const mine = people.find((x) => x.id === to)?.aliases ?? [];
+    const parsed = parseAliases(to, [...mine, text], people, headers);
+    if (!parsed.ok) throw new PairingRefused(parsed.error);
+  }
+  // Also drops the text from someone no longer on the staff list: it was not theirs to keep.
+  await tx.mergeStaffAlias.deleteMany({ where: { normalized: key } });
+  await tx.mergeSkipText.deleteMany({ where: { kind, normalized: key } });
+  if (to === MERGE_SKIP) await tx.mergeSkipText.create({ data: { kind, alias: text, normalized: key, ...stampOf(actor) } });
+  else if (to !== null) await tx.mergeStaffAlias.create({ data: { staffId: to, alias: text, normalized: key, ...stampOf(actor) } });
+}
+
+/**
+ * Card #993 P3c: a Settings list save replaces one owner's texts. A row whose text is unchanged keeps
+ * when and by whom it was remembered; a new or changed one gets now and this person. Texts the list now
+ * assigns are no longer remembered as Don't import (same lock, same transaction); other skips stay.
+ */
+export function keptStamps<R extends { alias: string; normalized: string; createdAt: Date | null; createdBy: string | null; createdById: string | null }>(
+  before: readonly R[], aliases: readonly string[], actor: Actor, now = new Date(),
+) {
+  return aliases.map((alias) => {
+    const normalized = normalizeHeader(alias);
+    const old = before.find((b) => b.normalized === normalized && b.alias === alias);
+    return { alias, normalized, ...(old ? { createdAt: old.createdAt, createdBy: old.createdBy, createdById: old.createdById } : stampOf(actor, now)) };
+  });
+}

@@ -22,7 +22,8 @@ const cell = (o: Partial<Record<string, unknown>>) => ({
   baselineKnown: true, baseline: "D", yoschedAtStage: "D", yoschedVersion: "2026-12-01T10:00:00.000Z", dedIds: [], status: "pending", revision: "r1", ...o,
 });
 const client = {
-  mergeImport: { findMany: async () => h.imports.filter((i) => i.closedAt === null).map((i) => ({ ...i, fileName: "MD.xlsx", createdAt: new Date(7), userName: "The owner" })) },
+  // Returns only the selected fields, as Prisma does (card #993 P3c: notImported must be selected).
+  mergeImport: { findMany: async (a: { select: Record<string, unknown> }) => h.imports.filter((i) => i.closedAt === null).map((i) => Object.fromEntries(Object.entries({ ...i, fileName: "MD.xlsx", createdAt: new Date(7), userName: "The owner", notImported: 5 }).filter(([k]) => k in a.select))) },
   mergePendingCell: { findMany: async (a: { where: unknown; take: number }) => { h.cellWhere = a.where; h.take = a.take; return h.cells.slice(0, a.take); } },
   mergePendingNote: { findMany: async (a: { where: unknown; take: number }) => { h.noteWhere = a.where; return h.notes.slice(0, a.take); } },
   assignment: { findMany: async () => { h.liveCalls++; return h.live; } },
@@ -49,6 +50,10 @@ describe("loadPending", () => {
     expect(h.cellWhere).toEqual({ importId: { in: ["i1"] }, status: "pending", date: { gte: D("2026-12-01"), lte: D("2026-12-31") } });
     expect(h.noteWhere).toMatchObject({ importId: { in: ["i1"] }, date: { gte: D("2026-12-01"), lte: D("2026-12-31") } });
     expect(v.imports[0]).toMatchObject({ fileId: "f1", fileLabel: "MD file", fileName: "MD.xlsx", stagedBy: "The owner" });
+  });
+  it("card #993 P3c: each import says how many cells were not imported (Don't import)", async () => {
+    const v = await loadPending(client as never, range);
+    expect(v.imports[0].notImported).toBe(5);
   });
   it("gives each cell the LIVE value and version, and whether YoSched changed since the upload", async () => {
     let v = await loadPending(client as never, range);
