@@ -5,8 +5,8 @@ import { gated } from "@/lib/write-gate";
 import { prisma } from "@/lib/prisma";
 import { normalizeHeader } from "@/lib/merge-file-match";
 import { parseAliases } from "@/lib/merge-layouts";
-import { columnHeadersFrom, mergeSettingsFromRow } from "@/lib/merge-settings";
 import { MERGE_ALIAS_LOCK_KEY, bad, readBody, stale } from "@/lib/merge-store";
+import { nameAliasContext } from "@/lib/merge-alias-context";
 
 // Card #611 slice 3: the other header names a person's column may carry ("Dr Baker"). A save
 // replaces one person's list, and names the list the page loaded (a stale page gets 409).
@@ -42,18 +42,8 @@ async function handlePUT(req: NextRequest) {
   try {
     const saved = await prisma.$transaction(async (tx) => {
       await advisoryXactLock(tx, MERGE_ALIAS_LOCK_KEY);
-      const [staff, existing, ded, aggs, counts, settingsRow] = await Promise.all([
-        tx.staff.findMany({ select: { id: true, initials: true, name: true } }),
-        tx.mergeStaffAlias.findMany({ select: { staffId: true, alias: true } }),
-        tx.shiftType.findMany({ where: { dedicatedColumn: true }, select: { code: true } }),
-        tx.printAggregateColumn.findMany({ select: { label: true } }),
-        tx.countColumn.findMany({ select: { label: true } }),
-        tx.mergeSettings.findUnique({ where: { id: "default" } }),
-      ]);
       // Card #628: an other name may not equal one of the file's column headers (review #3753).
-      const headers = columnHeadersFrom(mergeSettingsFromRow(settingsRow as Record<string, unknown> | null), {
-        dedicatedCodes: ded.map((d) => d.code), aggLabels: aggs.map((a) => a.label), countLabels: counts.map((c) => c.label),
-      });
+      const { staff, existing, headers } = await nameAliasContext(tx);
       const now = existing.filter((a) => a.staffId === staffId).map((a) => a.alias).sort();
       if (JSON.stringify(now) !== JSON.stringify([...(atLoad as string[])].sort())) throw new Stale();
       const people = staff.map((s) => ({ ...s, aliases: existing.filter((a) => a.staffId === s.id).map((a) => a.alias) }));

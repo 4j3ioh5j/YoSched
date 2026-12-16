@@ -640,6 +640,8 @@ export function ScheduleGrid({
     // eslint-disable-next-line react-hooks/set-state-in-effect
     try { if (schedGet(localStorage, "yosched:showFileChanges") === "true") setShowFileChanges(true); } catch { /* private mode */ }
   }, []);
+  // Card #993 P3b (review #7102): "Not remembered: …" from the merge window that Show closed, kept until dismissed.
+  const [mergeNote, setMergeNote] = useState<string | null>(null);
   const setFileChangesShown = useCallback((on: boolean) => {
     setShowFileChanges(on);
     try { schedSet(localStorage, "yosched:showFileChanges", String(on)); } catch { /* private mode / quota */ }
@@ -5143,6 +5145,12 @@ export function ScheduleGrid({
                 {outboundNote ?? `File: ${changesWord(outbound!.preview.total)}${outbound!.preview.truncated ? " (not all marked)" : ""}`}
               </span>
             )}
+            {mergeNote && (
+              <span data-merge-note className="ml-2 text-amber-300">
+                {mergeNote}
+                <button type="button" className={`ml-1 ${buttonClass("secondary", "icon")}`} aria-label="Dismiss" title="Dismiss" onClick={() => setMergeNote(null)}>×</button>
+              </span>
+            )}
           </>}
           // An empty month (a good, whole read with nothing in the shown columns) offers only Done.
           approve={fileBarEmpty ? undefined : {
@@ -6280,7 +6288,7 @@ export function ScheduleGrid({
       {showMerge && !liveMode && (
         <MergeFileDialog
           onClose={() => setShowMerge(false)}
-          onStaged={(r) => { setFileChangesShown(true); setFileRefresh((n) => n + 1); if (r.first) goToFileChange(r.first); }}
+          onStaged={(r) => { setFileChangesShown(true); setFileRefresh((n) => n + 1); if (r.first) goToFileChange(r.first); if (r.notRemembered) setMergeNote(r.notRemembered); }}
           onPreview={(p) => { outboundSeq.current++; outboundAsked.current = p ? assignmentMap : null; setOutbound(p); setOutboundNote(null); if (p) setFileChangesShown(true); }}
           staff={staff}
           shiftTypes={shiftTypes}

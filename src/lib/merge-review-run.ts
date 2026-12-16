@@ -6,6 +6,7 @@
  *
  * List columns are compared with who print lists in them (slice 6a); they are never merged.
  */
+import { MERGE_SKIP } from "@/lib/merge-skip";
 import { createHash } from "node:crypto";
 import type { Prisma } from "@/generated/prisma/client";
 import { getPayPeriods } from "./pay-periods-server";
@@ -209,12 +210,12 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
   const headers = findHeaders(sheets, matchSettings);
   // Card #629 slice 2: a chosen code names a shift type that exists now.
   const typeIds = new Set(snap.shiftTypes.map((s) => s.id));
-  if (a.codes && Object.values(a.codes).some((id) => !typeIds.has(id))) {
+  if (a.codes && Object.values(a.codes).some((id) => id !== MERGE_SKIP && !typeIds.has(id))) {
     return { ok: false, status: 400, error: "A shift chosen for a code no longer exists. Choose it again, then compare again." };
   }
   // Card #628: a name picked for this upload names someone on the staff list now.
   const staffIds = new Set(snap.staff.map((s) => s.id));
-  if (a.names && Object.values(a.names).some((id) => !staffIds.has(id))) {
+  if (a.names && Object.values(a.names).some((id) => id !== MERGE_SKIP && !staffIds.has(id))) {
     return { ok: false, status: 400, error: "A person chosen for a name is no longer on the staff list. Choose again, then compare again." };
   }
   // Other codes remembered in Settings (a deleted shift type's are never used).

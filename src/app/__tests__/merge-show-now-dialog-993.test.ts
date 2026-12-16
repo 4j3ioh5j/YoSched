@@ -24,9 +24,9 @@ describe("the merge window's Show on schedule", () => {
   });
   it("compares, then stages only its own reply, and only when nothing must be answered", () => {
     const s = body(dialog, "async function showNow(", "\n  }\n");
-    expect(s).toMatch(/const rv = leave && review \? review : await post\(false\);/);
+    expect(s).toMatch(/const rv = await post\(false\);/);
     expect(s).toMatch(/if \(!rv \|\| !mounted\.current \|\| stageAt !== stageSeq\.current\) return;/);
-    expect(s).toMatch(/if \(!mayStage\(needsAnswer\(rv, \{ codes, names, dateCols \}\), leave\)\) return;/);
+    expect(s).toMatch(/if \(!mayStage\(needsAnswer\(rv, \{ codes, names, dateCols \}\), false\)\) return;/);
     expect(s).toMatch(/await stage\(rv, "close"\);/);
     // post() hands back its own review, or null when stale, refused or lost.
     const p = body(dialog, "async function post(", "\n  }\n");
@@ -47,7 +47,7 @@ describe("the merge window's Show on schedule", () => {
     const s = body(dialog, "async function stage(", "\n  }\n");
     expect(s).toMatch(/const current = my === stageSeq\.current;/);
     expect(s).toMatch(/afterStage\(/);
-    expect(s).toMatch(/if \(o\.refresh\) onStaged\?\.\(\{[^}]*first: o\.first \}\);/);
+    expect(s).toMatch(/if \(o\.refresh\) onStaged\?\.\(\{[^}]*first: o\.first, \.\.\.\(o\.close && notRememberedRef\.current \? \{ notRemembered: notRememberedRef\.current \} : \{\}\) \}\);/);
     expect(s.indexOf("if (!current) return;")).toBeGreaterThan(s.indexOf("onStaged?.("));
     expect(s.indexOf("if (!current) return;")).toBeLessThan(s.indexOf('setChoice({ fileId: id, name, by: "made" })'));
     expect(s).toMatch(/if \(o\.close\) \{ close\(\); return; \}/);
@@ -62,16 +62,13 @@ describe("the merge window's Show on schedule", () => {
     // A lost reply keeps the key: the catch never resets it.
     expect(body(s, "} catch {", "} finally")).not.toMatch(/reset\(\)/);
   });
-  it("review #7064: an unread column, code or name may be left out on purpose", () => {
-    const leave = body(dialog, "data-merge-show-without", "</button>");
-    expect(leave).toMatch(/onClick=\{\(\) => void showNow\(true\)\}/);
-    expect(leave).toContain("Show on schedule without these");
-    const row = dialog.slice(dialog.indexOf("data-merge-asks"), dialog.indexOf("data-merge-show-without"));
-    expect(row).toMatch(/!mustAnswer\(need\) && mayLeave\(need\) > 0/);
+  it("card #993 P3b: Don't import on a row replaces Show on schedule without these", () => {
+    expect(dialog).not.toContain("data-merge-show-without");
+    expect(dialog).not.toMatch(/showNow\(true\)/);
   });
-  it("the date column choice is asked outside the review table and survives a choice", () => {
-    expect(dialog).toMatch(/const twoDateSheets = \(review \?\? kept\)\?\.headers\.filter\(\(h\) => h\.dateCols\.length > 1\) \?\? \[\];/);
-    expect(dialog.indexOf("twoDateSheets.map(")).toBeLessThan(dialog.indexOf("{review && detail && ("));
+  it("the date column choice is a row of the reconcile list, outside the review table", () => {
+    expect(dialog.indexOf('data-merge-row="date"')).toBeGreaterThan(dialog.indexOf("data-merge-reconcile"));
+    expect(dialog.indexOf('data-merge-row="date"')).toBeLessThan(dialog.indexOf("{review && detail && ("));
   });
   it("the review table, Apply and the old Show row only under Compare here first; that row stays open", () => {
     expect(dialog).toContain("{review && detail && (");
@@ -81,7 +78,7 @@ describe("the merge window's Show on schedule", () => {
 
 describe("the grid after Show on schedule", () => {
   it("turns FM on, reads the changes again, and goes to the first change", () => {
-    expect(grid).toMatch(/onStaged=\{\(r\) => \{ setFileChangesShown\(true\); setFileRefresh\(\(n\) => n \+ 1\); if \(r\.first\) goToFileChange\(r\.first\); \}\}/);
+    expect(grid).toMatch(/onStaged=\{\(r\) => \{ setFileChangesShown\(true\); setFileRefresh\(\(n\) => n \+ 1\); if \(r\.first\) goToFileChange\(r\.first\); if \(r\.notRemembered\) setMergeNote\(r\.notRemembered\); \}\}/);
     const go = body(grid, "function goToFileChange(", "\n  }\n");
     expect(go).toMatch(/planJump\(first, viewKey\)/);
     expect(go).toMatch(/pendingJump\.current = null;/);

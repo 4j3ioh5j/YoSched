@@ -6,6 +6,7 @@
  * Positions in the result (`at`) are 0-based; positions in flags are 1-based with a cell
  * reference ("C1"), the way a person finds them in Excel.
  */
+import { MERGE_SKIP } from "@/lib/merge-skip";
 import { XLSX_DATE_HEADER, XLSX_DAY_HEADER } from "./export-xlsx";
 import { resolveInitials } from "./dedicated-column-entry";
 import type { DateColumnFormat } from "./print-layout";
@@ -567,6 +568,7 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
     byText: (upper: string) => {
       const norm = normalizeHeader(upper);
       const picked = ctx.names?.[norm];
+      if (picked === MERGE_SKIP) return undefined; // card #993 P3b: Don't import, not even as remembered
       const byPick = picked !== undefined ? entryById.get(picked) : undefined;
       if (byPick && askingNow) pickedNames.add(norm);
       return byPick ?? staffByAlias.get(norm);
@@ -734,7 +736,8 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
             if (!st) {
               const norm = normalizeHeader(text);
               const chosen = ctx.codes?.[norm];
-              st = (chosen !== undefined ? shiftById.get(chosen) : undefined) ?? byAlias.get(norm);
+              // Card #993 P3b (review #7102): Don't import is never read, not even as remembered.
+              st = chosen === MERGE_SKIP ? undefined : (chosen !== undefined ? shiftById.get(chosen) : undefined) ?? byAlias.get(norm);
             }
             if (st) value = { kind: "code", shiftTypeId: st.id, text };
             else {

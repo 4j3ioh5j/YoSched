@@ -105,6 +105,7 @@ import * as filesRoute from "../file-merge/files/route";
 import * as fileRoute from "../file-merge/files/[id]/route";
 import * as aliasesRoute from "../file-merge/aliases/route";
 import * as codeAliasesRoute from "../file-merge/code-aliases/route";
+import * as pairingRoute from "../file-merge/pairing/route";
 
 const req = (body?: unknown) => ({ json: async () => (body === undefined ? Promise.reject(new Error("no body")) : body) }) as unknown as NextRequest;
 const ctx = (id: string) => ({ params: Promise.resolve({ id }) });
@@ -410,5 +411,104 @@ describe("/api/settings/file-merge/code-aliases (card #629 slice 2)", () => {
     expect((await codeAliasesRoute.GET()).status).toBe(403);
     db.perms = ["settings:view"];
     expect((await put({ shiftTypeId: "d", aliases: [], aliasesAtLoad: [] })).status).toBe(403);
+  });
+});
+
+// Card #993 P3b: "Merge with a file" remembers one pairing at a time, and moves a remembered one.
+describe("/api/settings/file-merge/pairing (card #993 P3b)", () => {
+  const put = (body: unknown) => pairingRoute.PUT(req(body));
+  const codes = () => (db.t.merge_code_aliases ?? []).map((a) => [a.shiftTypeId, a.alias, a.normalized]);
+  const names = () => (db.t.merge_staff_aliases ?? []).map((a) => [a.staffId, a.alias, a.normalized]);
+  it("remembers a new code under the code lock; the Settings list then shows it", async () => {
+    const r = await put({ kind: "code", text: " Pre  op ", to: "d", expect: null });
+    expect(r.status).toBe(200);
+    expect(codes()).toEqual([["d", "Pre op", "PRE OP"]]);
+    expect(db.locks.some((l) => /pg_advisory_xact_lock/.test(l) && l.includes("merge-code-aliases"))).toBe(true);
+    expect((await json(await codeAliasesRoute.GET())).aliases).toEqual({ d: ["Pre op"] });
+  });
+  it("moves a remembered code to another shift: one row, the new shift, the old one keeps its others", async () => {
+    db.t.shift_types.push({ id: "e", code: "E", dedicatedColumn: false });
+    db.t.merge_code_aliases = [
+      { id: "c0", shiftTypeId: "d", alias: "PREOP", normalized: "PREOP" },
+      { id: "c1", shiftTypeId: "d", alias: "Day", normalized: "DAY" },
+    ];
+    expect((await put({ kind: "code", text: "preop", to: "e", expect: "d" })).status).toBe(200);
+    expect(codes()).toEqual([["d", "Day", "DAY"], ["e", "preop", "PREOP"]]);
+  });
+  it("forgets a remembered code (to: null)", async () => {
+    db.t.merge_code_aliases = [{ id: "c0", shiftTypeId: "d", alias: "PREOP", normalized: "PREOP" }];
+    expect((await put({ kind: "code", text: "PREOP", to: null, expect: "d" })).status).toBe(200);
+    expect(codes()).toEqual([]);
+  });
+  it("a page that expected another owner is refused (409) and nothing changes", async () => {
+    db.t.merge_code_aliases = [{ id: "c0", shiftTypeId: "d", alias: "PREOP", normalized: "PREOP" }];
+    expect((await put({ kind: "code", text: "PREOP", to: "card", expect: null })).status).toBe(409);
+    expect((await put({ kind: "code", text: "PREOP", to: "card", expect: "card" })).status).toBe(409);
+    expect((await put({ kind: "code", text: "NEW", to: "d", expect: "card" })).status).toBe(409);
+    expect(codes()).toEqual([["d", "PREOP", "PREOP"]]);
+  });
+  it("the same pairing again changes nothing", async () => {
+    db.t.merge_code_aliases = [{ id: "c0", shiftTypeId: "d", alias: "PREOP", normalized: "PREOP" }];
+    expect((await put({ kind: "code", text: "preop", to: "d", expect: "d" })).status).toBe(200);
+    expect(codes()).toEqual([["d", "PREOP", "PREOP"]]);
+  });
+  it("a shift's own code, a text over the limit, or an unknown shift is refused (400), nothing written", async () => {
+    db.t.merge_code_aliases = [{ id: "c0", shiftTypeId: "d", alias: "PREOP", normalized: "PREOP" }];
+    expect((await put({ kind: "code", text: "card", to: "d", expect: null })).status).toBe(400);
+    expect((await put({ kind: "code", text: "X".repeat(200), to: "d", expect: null })).status).toBe(400);
+    expect((await put({ kind: "code", text: "PREOP", to: "nope", expect: "d" })).status).toBe(400);
+    expect(codes()).toEqual([["d", "PREOP", "PREOP"]]);
+  });
+  it("a deleted shift type's code is free: expect null takes it", async () => {
+    db.t.merge_code_aliases = [{ id: "c0", shiftTypeId: "gone", alias: "PREOP", normalized: "PREOP" }];
+    expect((await put({ kind: "code", text: "PREOP", to: "d", expect: null })).status).toBe(200);
+    expect(codes()).toEqual([["d", "PREOP", "PREOP"]]);
+  });
+  it("remembers and moves a name under the name lock", async () => {
+    expect((await put({ kind: "name", text: "Dr Baker", to: "s1", expect: null })).status).toBe(200);
+    expect(db.locks.some((l) => /pg_advisory_xact_lock/.test(l) && l.includes("merge-aliases"))).toBe(true);
+    expect(names()).toEqual([["s1", "Dr Baker", "DR BAKER"]]);
+    expect((await put({ kind: "name", text: "dr baker", to: "s2", expect: "s1" })).status).toBe(200);
+    expect(names()).toEqual([["s2", "dr baker", "DR BAKER"]]);
+    expect((await put({ kind: "name", text: "DR BAKER", to: null, expect: "s2" })).status).toBe(200);
+    expect(names()).toEqual([]);
+  });
+  it("a name that is another person's initials or name, or a header of the file, is refused (400)", async () => {
+    for (const text of ["CD", "cy dunn", "CARD", "OTHER", "#"]) {
+      expect((await put({ kind: "name", text, to: "s1", expect: null })).status, text).toBe(400);
+    }
+    expect(names()).toEqual([]);
+  });
+  it("a name remembered for two people (older data) is refused, nothing changes", async () => {
+    db.t.merge_staff_aliases = [
+      { id: "a0", staffId: "s1", alias: "Doc", normalized: "DOC" },
+      { id: "a1", staffId: "s2", alias: "Doc", normalized: "DOC" },
+    ];
+    const r = await put({ kind: "name", text: "Doc", to: "s1", expect: "s1" });
+    expect(r.status).toBe(400);
+    expect((await json(r)).error).toMatch(/more than one person/);
+    expect(names()).toHaveLength(2);
+  });
+  it("a name kept for someone no longer on the staff list is free, and dropped when taken", async () => {
+    db.t.merge_staff_aliases = [{ id: "a0", staffId: "gone", alias: "Doc", normalized: "DOC" }];
+    expect((await put({ kind: "name", text: "Doc", to: "s1", expect: null })).status).toBe(200);
+    expect(names()).toEqual([["s1", "Doc", "DOC"]]);
+  });
+  it("a malformed body is refused (400); expect must be sent", async () => {
+    for (const b of [
+      { kind: "other", text: "A", to: "d", expect: null },
+      { kind: "code", text: "", to: "d", expect: null },
+      { kind: "code", text: 5, to: "d", expect: null },
+      { kind: "code", text: "A", to: 5, expect: null },
+      { kind: "code", text: "A", to: "", expect: null },
+      { kind: "code", text: "A", to: "d" },
+      { kind: "code", text: "A", to: "d", expect: 5 },
+    ]) expect((await put(b)).status, JSON.stringify(b)).toBe(400);
+    expect(codes()).toEqual([]);
+  });
+  it("needs settings:edit", async () => {
+    db.perms = ["settings:view"];
+    expect((await put({ kind: "code", text: "PREOP", to: "d", expect: null })).status).toBe(403);
+    expect(codes()).toEqual([]);
   });
 });

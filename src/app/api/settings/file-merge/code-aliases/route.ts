@@ -6,6 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { normalizeHeader } from "@/lib/merge-file-match";
 import { parseCodeAliases } from "@/lib/merge-layouts";
 import { MERGE_CODE_ALIAS_LOCK_KEY, bad, readBody, stale } from "@/lib/merge-store";
+import { codeAliasContext } from "@/lib/merge-alias-context";
 
 // Card #629 slice 2: other codes a file may write for a shift type ("PREOP" for PRE). A save
 // replaces one shift type's list and names the list the page loaded (a stale page gets 409).
@@ -46,10 +47,8 @@ async function handlePUT(req: NextRequest) {
   try {
     const saved = await prisma.$transaction(async (tx) => {
       await advisoryXactLock(tx, MERGE_CODE_ALIAS_LOCK_KEY);
-      const types = await tx.shiftType.findMany({ select: { id: true, code: true } });
-      // Release the other codes of shift types that no longer exist.
-      await tx.mergeCodeAlias.deleteMany({ where: { shiftTypeId: { notIn: types.map((t) => t.id) } } });
-      const existing = await tx.mergeCodeAlias.findMany({ select: { shiftTypeId: true, alias: true } });
+      // Releases the other codes of shift types that no longer exist first.
+      const { types, existing } = await codeAliasContext(tx);
       const now = existing.filter((a) => a.shiftTypeId === shiftTypeId).map((a) => a.alias).sort();
       if (JSON.stringify(now) !== JSON.stringify([...(atLoad as string[])].sort())) throw new Stale();
       const withAliases = types.map((t) => ({ ...t, aliases: existing.filter((a) => a.shiftTypeId === t.id).map((a) => a.alias) }));
