@@ -94,3 +94,11 @@ describe("after a batch (card #998)", () => {
     expect(h).not.toContain("this month");
   });
 });
+
+// Card #998 review warning (#6997): the PATCH answer's own status reaches the batch.
+describe("patchRequestStatus passes the server's status on", () => {
+  it("returns the answer's status when it is a request status", () => {
+    const p = body(grid, "async function patchRequestStatus(", "async function handleUndo");
+    expect(p).toContain("status: isRequestStatus(body?.status) ? body.status : undefined,");
+  });
+});

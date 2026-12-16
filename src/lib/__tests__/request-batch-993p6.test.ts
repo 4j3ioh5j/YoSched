@@ -142,3 +142,51 @@ describe("runRequestStatusBatch: what a failed request goes back to (card #998)"
     expect(back).toEqual(["pending"]);
   });
 });
+
+// Card #998 review warning (#6997): a flagged approval is new server evidence. The route writes the
+// request back to pending (with the reason) and sends that status and the affected window; the
+// request goes back to what the server just said, not to an earlier co-approval.
+describe("runRequestStatusBatch: a flagged answer is the latest word (card #998 follow-up)", () => {
+  it("co-approved by an earlier approval, then flagged on its own: back to pending, as the server wrote it", async () => {
+    const { calls, patch } = deferredPatch();
+    const back: [string, string, S][] = [];
+    const run = runRequestStatusBatch<S>({ ids: ["r1", "r2"], target: "approved", preStatus: pre, fallback: "pending", patch, staffOf: () => "a",
+      onResult: (id, o, _r, restoreTo) => back.push([id, o, restoreTo]) });
+    await tick();
+    calls[0].resolve({ ok: true, affected: { requests: [{ id: "r2", status: "approved" }] } }); // r1 co-approves r2
+    await tick();
+    calls[1].resolve({ ok: true, flagged: true, flaggedReason: "Over the maximum", status: "pending", affected: { requests: [{ id: "r2", status: "pending" }, { id: "n1", status: "approved" }] } });
+    const res = await run;
+    expect(back).toEqual([["r1", "ok", "approved"], ["r2", "flagged", "pending"]]);
+    // A flagged answer applied nothing: Undo still holds only r1 and its co-approval.
+    expect(res.ops).toEqual([{ id: "r1", from: "pending", to: "approved" }, { id: "r2", from: "pending", to: "approved" }]);
+  });
+
+  it("the answer's own status counts even when the window does not list the request", async () => {
+    const { calls, patch } = deferredPatch();
+    const back: S[] = [];
+    const run = runRequestStatusBatch<S>({ ids: ["r1", "r2"], target: "approved", preStatus: pre, fallback: "pending", patch, staffOf: () => "a",
+      onResult: (_id, _o, _r, restoreTo) => back.push(restoreTo) });
+    await tick();
+    calls[0].resolve({ ok: true, affected: { requests: [{ id: "r2", status: "approved" }] } });
+    await tick();
+    calls[1].resolve({ ok: true, flagged: true, status: "pending" });
+    await run;
+    expect(back).toEqual(["approved", "pending"]);
+  });
+
+  it("a flagged answer's window also updates later restores in the batch", async () => {
+    const { calls, patch } = deferredPatch();
+    const back: [string, S][] = [];
+    const run = runRequestStatusBatch<S>({ ids: ["r1", "r2", "r3"], target: "approved", preStatus: pre, fallback: "pending", patch, staffOf: () => "a",
+      onResult: (id, _o, _r, restoreTo) => back.push([id, restoreTo]) });
+    await tick();
+    calls[0].resolve({ ok: true, affected: { requests: [{ id: "r3", status: "approved" }] } });
+    await tick();
+    calls[1].resolve({ ok: true, flagged: true, status: "pending", affected: { requests: [{ id: "r3", status: "pending" }] } });
+    await tick();
+    calls[2].resolve({ ok: false, refusal: "other" });
+    await run;
+    expect(back).toEqual([["r1", "approved"], ["r2", "pending"], ["r3", "pending"]]);
+  });
+});

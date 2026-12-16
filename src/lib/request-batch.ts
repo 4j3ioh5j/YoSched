@@ -13,7 +13,9 @@
  * Card #998: each answer comes with the request's latest CONFIRMED status (restoreTo): the
  * pre-batch status, then whatever the server said since (this batch's own changes and their
  * cascades). A failed or flagged request goes back to that, not to its pre-batch status: an
- * earlier PATCH may have co-approved it.
+ * earlier PATCH may have co-approved it. A flagged answer is server evidence too (the route wrote
+ * the request back to pending): its window and its own status count for restoreTo, but nothing of
+ * it is recorded for Undo, since nothing was applied.
  */
 import { StatusOpRecorder, type StatusOp } from "./request-undo-ops";
 
@@ -21,6 +23,8 @@ export type BatchPatchResult<S extends string> = {
   ok: boolean;
   refusal?: string;
   refusalText?: string;
+  /** The request's status in the answer, when the server sent one (a flagged approval: pending). */
+  status?: S;
   affected?: { requests?: { id: string; status: S }[] };
   stillScheduled?: { date: string; code: string }[];
   flagged?: boolean;
@@ -68,6 +72,8 @@ export async function runRequestStatusBatch<S extends string>(o: {
       // stayed pending on the server.
       out.flagged++;
       out.flaggedReason ??= r.flaggedReason ?? undefined;
+      for (const ar of r.affected?.requests ?? []) confirmed.set(ar.id, ar.status);
+      if (r.status !== undefined) confirmed.set(id, r.status);
       o.onResult?.(id, "flagged", r, confirmedOf(id));
     } else if (r.ok) {
       recorder.record(id, o.target);

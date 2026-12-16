@@ -108,6 +108,7 @@ const REQUEST_FILTER_STATUSES: Record<RequestFilter, RequestStatus[]> = {
 // EVERY request status — the cell tooltip surfaces all of them regardless of the
 // RQ visibility toggle or the status filter (which only shape the on-grid pills).
 const ALL_REQUEST_STATUSES: RequestStatus[] = ["pending", "approved", "declined", "withdrawn", "fulfilled"];
+const isRequestStatus = (v: unknown): v is RequestStatus => typeof v === "string" && (ALL_REQUEST_STATUSES as string[]).includes(v);
 import { useEscape } from "@/lib/use-escape";
 import { buttonClass } from "@/components/ui/button";
 import { gridModalOpen } from "@/lib/grid-modal-guard";
@@ -2721,7 +2722,7 @@ export function ScheduleGrid({
   // rule — the request stayed PENDING with `flaggedReason`, and nothing was placed.
   // `undoApproval` (card #70): this PATCH is the Undo of an approval — the server also puts back
   // the other staff the approval moved, if nothing changed since and no rule would break.
-  async function patchRequestStatus(id: string, status: RequestStatus, opts: { undoApproval?: boolean } = {}): Promise<{ ok: boolean; httpStatus: number; refusal?: RequestRefusal; refusalText?: string; affected?: AffectedDelta; stillScheduled?: { date: string; code: string }[]; flagged?: boolean; flaggedReason?: string | null; rippleRestored?: boolean; rippleReason?: string | null }> {
+  async function patchRequestStatus(id: string, status: RequestStatus, opts: { undoApproval?: boolean } = {}): Promise<{ ok: boolean; httpStatus: number; refusal?: RequestRefusal; refusalText?: string; status?: RequestStatus; affected?: AffectedDelta; stillScheduled?: { date: string; code: string }[]; flagged?: boolean; flaggedReason?: string | null; rippleRestored?: boolean; rippleReason?: string | null }> {
     try {
       const res = await fetch(`/api/requests/${id}`, {
         method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(opts.undoApproval ? { status, undoApproval: true } : { status }),
@@ -2731,6 +2732,8 @@ export function ScheduleGrid({
         const affected = body?.affected as AffectedDelta | undefined;
         applyRequestDelta(affected);
         return {
+          // Card #998: the request's status as the server wrote it (a flagged approval: pending).
+          status: isRequestStatus(body?.status) ? body.status : undefined,
           ok: true, httpStatus: res.status, affected, stillScheduled: body?.stillScheduled, flagged: body?.flagged === true, flaggedReason: body?.flaggedReason ?? null,
           rippleRestored: typeof body?.rippleRestored === "boolean" ? body.rippleRestored : undefined,
           rippleReason: typeof body?.rippleReason === "string" ? body.rippleReason : null,
