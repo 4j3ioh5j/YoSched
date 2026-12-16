@@ -15,6 +15,7 @@ import type { DiffRow } from "@/lib/merge-file-diff";
 import { buttonClass } from "@/components/ui/button";
 import type { ExportPreview } from "@/lib/merge-export-diff";
 import { changesWord, previewSummary } from "@/lib/merge-preview-text";
+import { MAX_RANGE_DAYS, chipMonths, clickChip, inSpan, monthLabel, parseYmList, sameYm, spanOf, spanRange, tooLong, wholeMonthsSpan, yearChoices, yearRange, ymKey, type Span, type Ym } from "@/lib/merge-months";
 import { groupUnmatched, isFileHeader, keepPickedNames, listsOnlyText, noColumnText, rememberAliasBodies, rememberCodeBodies, rememberedCodeFor, rememberedNameFor, type NoColumn, type OnlyInLists } from "@/lib/merge-dialog-text";
 
 type Warning = { kind: string; id: string; blocking: boolean; message: string };
@@ -86,7 +87,22 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
 }) {
   const [start, setStart] = useState<Start | null>(null);
   const [file, setFile] = useState<File | null>(null);
-  const [range, setRange] = useState({ start: "", end: "" });
+  // Card #993 P1: "Months to compare". Each mode keeps its own choice; the range sent is derived
+  // from the mode shown. `touched`: the user chose since this file was selected (a file-months
+  // reply then never overrides it); `chosen`: months were ever chosen, by the user or the file (a
+  // late /start default then never overrides them).
+  const [mode, setMode] = useState<"months" | "year" | "dates">("dates");
+  const [span, setSpan] = useState<Span>(null);
+  const [year, setYear] = useState(0);
+  const [dates, setDates] = useState({ start: "", end: "" });
+  const [fileMonthList, setFileMonthList] = useState<Ym[]>([]);
+  const [fmNote, setFmNote] = useState<string | null>(null);
+  const touched = useRef(false);
+  const chosen = useRef(false);
+  const fmSeq = useRef(0);
+  const fmAbort = useRef<AbortController | null>(null);
+  const range = mode === "months" ? spanRange(span) ?? { start: "", end: "" } : mode === "year" ? yearRange(year) : dates;
+  const long = range.start !== "" && range.end !== "" && range.end >= range.start && tooLong(range);
   const [fileId, setFileId] = useState("");
   const [columns, setColumns] = useState<Record<string, unknown>>({});
   const [dateCols, setDateCols] = useState<Record<string, number>>({});
@@ -153,10 +169,10 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
   const seq = useRef(0);
   const abort = useRef<AbortController | null>(null);
   const mounted = useRef(true);
-  useEffect(() => () => { mounted.current = false; abort.current?.abort(); }, []);
+  useEffect(() => () => { mounted.current = false; abort.current?.abort(); fmAbort.current?.abort(); }, []);
 
   // After an Apply the grid on the page is out of date: closing reloads it.
-  const close = () => { abort.current?.abort(); if (scheduleChanged.current) { window.location.reload(); return; } onClose(); };
+  const close = () => { abort.current?.abort(); fmAbort.current?.abort(); if (scheduleChanged.current) { window.location.reload(); return; } onClose(); };
   useEscape(close);
 
   useEffect(() => {
@@ -168,7 +184,13 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
         if (!live || !mounted.current) return;
         if (!r.ok) { setError(b?.error ?? `The server answered ${r.status}.`); return; }
         setStart(b as Start);
-        if (b.range) setRange(b.range);
+        setYear(Number(String(b.today).slice(0, 4)));
+        // Card #993 P1: the Settings default, unless months were chosen meanwhile (review #7008).
+        if (b.range && !chosen.current) {
+          setDates(b.range);
+          const whole = wholeMonthsSpan(b.range);
+          if (whole) { setSpan(whole); setMode("months"); }
+        }
       } catch (e) {
         if (live && mounted.current) setError(e instanceof Error ? e.message : "Could not open the merge.");
       }
@@ -189,6 +211,42 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
     setBusy(false);
     setReview(null);
   }, [dropPreview]);
+
+  /** Card #993 P1: a month, mode, year or date choice. It drops a pending review first, as the
+   *  date inputs always did, and is the user's own: a file's months never override it. */
+  const choose = (f: () => void) => { invalidate(); touched.current = true; chosen.current = true; f(); };
+
+  /** Card #993 P1: ask which months the chosen file holds; mark them, and pick them unless the
+   *  user chose since the file was selected. The reply is bound to its file (review #7008). */
+  async function readFileMonths(f: File | null) {
+    const my = ++fmSeq.current;
+    fmAbort.current?.abort();
+    touched.current = false;
+    setFileMonthList([]);
+    setFmNote(null);
+    if (!f) return;
+    const ac = new AbortController();
+    fmAbort.current = ac;
+    const form = new FormData();
+    form.set("file", f, f.name);
+    try {
+      const r = await fetch("/api/schedule/merge/file-months", { method: "POST", body: form, signal: ac.signal });
+      const b = await r.json().catch(() => null);
+      if (my !== fmSeq.current || !mounted.current) return;
+      if (!r.ok) { setFmNote(`Could not tell which months the file holds: ${b?.error ?? `the server answered ${r.status}.`}`); return; }
+      const months = parseYmList(b?.months);
+      setFileMonthList(months);
+      if (touched.current || months.length === 0) return;
+      invalidate();
+      chosen.current = true;
+      setSpan(spanOf(months));
+      setMode("months");
+    } catch (e) {
+      if (my === fmSeq.current && mounted.current && !(e instanceof DOMException && e.name === "AbortError")) {
+        setFmNote(`Could not tell which months the file holds: ${e instanceof Error ? e.message : "the request failed."}`);
+      }
+    }
+  }
 
   async function post(withPicks: boolean) {
     if (!file || !range.start || !range.end) return;
@@ -606,17 +664,11 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
               <label className={`${BTN} bg-slate-700 text-slate-100 hover:bg-slate-600 cursor-pointer focus-within:ring-2 focus-within:ring-blue-500`}>
                 Select file
                 <input type="file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="sr-only"
-                  onChange={(e) => { invalidate(); setColumns({}); setDateCols({}); setKept(null); setRemember({}); setCodes({}); setRememberCode({}); setNames({}); setRememberName({}); setRememberNote(null); setFile(e.target.files?.[0] ?? null); }} />
+                  onChange={(e) => { invalidate(); setColumns({}); setDateCols({}); setKept(null); setRemember({}); setCodes({}); setRememberCode({}); setNames({}); setRememberName({}); setRememberNote(null); const f = e.target.files?.[0] ?? null; setFile(f); void readFileMonths(f); }} />
               </label>
               <span className="text-xs text-slate-400 max-w-[16rem] truncate" title={file?.name}>{file ? file.name : "No file selected"}</span>
             </div>
           </div>
-          <label className="flex flex-col gap-1">From
-            <input type="date" className={INPUT} value={range.start} onChange={(e) => { invalidate(); setRange({ ...range, start: e.target.value }); }} />
-          </label>
-          <label className="flex flex-col gap-1">To
-            <input type="date" className={INPUT} value={range.end} onChange={(e) => { invalidate(); setRange({ ...range, end: e.target.value }); }} />
-          </label>
           <label className="flex flex-col gap-1">Which file is this?
             <select className={INPUT} value={fileId} onChange={(e) => { invalidate(); setFileId(e.target.value); }}>
               <option value="">A file not merged before</option>
@@ -628,10 +680,53 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
               <input type="text" className={INPUT} maxLength={80} value={newFileName} placeholder="Shared MD schedule" onChange={(e) => { stageSeq.current++; stageKey.current = crypto.randomUUID(); setNewFileName(e.target.value); }} />
             </label>
           )}
-          <button type="button" className={`${BTN} bg-blue-600 text-white`} disabled={!file || !range.start || !range.end || busy} onClick={() => void post(false)}>
+          <button type="button" className={`${BTN} bg-blue-600 text-white`} disabled={!file || !range.start || !range.end || busy || long} onClick={() => void post(false)}>
             {busy ? "Reading…" : "Compare"}
           </button>
         </div>
+        {/* Card #993 P1: Months to compare (mockup M1): Months | Whole year | Dates. */}
+        <fieldset className="space-y-2 text-sm text-slate-300">
+          <legend className="text-xs text-slate-400 mb-1">Months to compare</legend>
+          <div className="flex items-center gap-4">
+            {(["months", "year", "dates"] as const).map((m) => (
+              <label key={m} className="flex items-center gap-2">
+                <input type="radio" name="merge-months-mode" value={m} checked={mode === m} onChange={() => choose(() => setMode(m))} />
+                {m === "months" ? "Months" : m === "year" ? "Whole year" : "Dates"}
+              </label>
+            ))}
+          </div>
+          {mode === "months" && start && (
+            <div className="flex flex-wrap gap-1.5">
+              {chipMonths(start.today, fileMonthList, span).map((m) => {
+                const on = inSpan(span, m);
+                const inFile = fileMonthList.some((x) => sameYm(x, m));
+                return (
+                  <button key={ymKey(m)} type="button" aria-pressed={on} onClick={() => choose(() => setSpan(clickChip(span, m)))}
+                    className={`rounded-full border px-3 py-1 text-xs ${on ? "bg-blue-700 border-blue-500 text-white font-semibold" : "bg-slate-800 border-slate-600 text-slate-300 hover:bg-slate-700"}`}>
+                    {monthLabel(m)}{inFile && <span className={on ? "font-normal text-blue-200" : "text-slate-400"}> · in file</span>}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {mode === "year" && start && (
+            <select aria-label="Year" className={INPUT} value={year} onChange={(e) => choose(() => setYear(Number(e.target.value)))}>
+              {yearChoices(start.today, fileMonthList).map((y) => <option key={y} value={y}>{y}</option>)}
+            </select>
+          )}
+          {mode === "dates" && (
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="flex flex-col gap-1">From
+                <input type="date" className={INPUT} value={dates.start} onChange={(e) => choose(() => setDates({ ...dates, start: e.target.value }))} />
+              </label>
+              <label className="flex flex-col gap-1">To
+                <input type="date" className={INPUT} value={dates.end} onChange={(e) => choose(() => setDates({ ...dates, end: e.target.value }))} />
+              </label>
+            </div>
+          )}
+          {long && <p className="text-xs text-red-400">Merge at most {MAX_RANGE_DAYS} days at a time.</p>}
+          {fmNote && <p className="text-xs text-slate-400">{fmNote}</p>}
+        </fieldset>
         {error && <p className="text-sm text-red-400">{error}</p>}
         {applyNote && <p className="text-sm text-amber-300">{applyNote}</p>}
 

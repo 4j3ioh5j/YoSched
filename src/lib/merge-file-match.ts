@@ -443,6 +443,37 @@ function sheetMonth(sheet: RawSheet, headerRow: number, dateCol: number | null, 
   return { year: null, month: null };
 }
 
+export type SheetMonthInfo = { sheet: string; year: number | null; month0: number | null };
+
+/** Card #993 P1: each sheet's month (0-based), read as the review reads it: sheetMonth with
+ *  `window` in the range's place (it only settles a name written without a year). A sheet with two
+ *  date columns has none chosen yet, so only its name counts. When neither the name nor real dates
+ *  say, text dates that carry their own year count (a CSV's dates are text, review #7008): the
+ *  month most of them are in; a text date without a year, or one that reads two ways, never counts. */
+export function fileMonths(sheets: readonly RawSheet[], settings: MatchSettings, window: { start: string; end: string }): SheetMonthInfo[] {
+  const found = findHeaders(sheets, settings);
+  const orders = [...new Set(settings.dateColumnFormats.map((f) => (f.startsWith("M") ? ("MD" as const) : ("DM" as const))))];
+  return sheets.map((sheet, i) => {
+    const h = found[i];
+    if (h.headerRow < 0) return { sheet: sheet.name, year: null, month0: null };
+    const dateCol = h.dateCols.length === 1 ? h.dateCols[0] : null;
+    const m = sheetMonth(sheet, h.headerRow, dateCol, settings, window);
+    if (m.year !== null && m.month !== null) return { sheet: sheet.name, year: m.year, month0: m.month };
+    if (dateCol === null) return { sheet: sheet.name, year: null, month0: null };
+    const tally = new Map<string, number>();
+    for (let r = h.headerRow + 1; r < sheet.rows.length; r++) {
+      const v = scalarOf(sheet.rows[r]?.[dateCol]);
+      if (typeof v !== "string" || !WRITTEN_YEAR.test(v.trim().replace(WEEKDAY_PREFIX, ""))) continue;
+      const p = parseDate(v, { year: null, month: null }, orders, window);
+      if (p.kind === "ok") tally.set(p.iso.slice(0, 7), (tally.get(p.iso.slice(0, 7)) ?? 0) + 1);
+    }
+    const top = [...tally.entries()].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0]))[0]?.[0];
+    return top ? { sheet: sheet.name, year: Number(top.slice(0, 4)), month0: Number(top.slice(5, 7)) - 1 } : { sheet: sheet.name, year: null, month0: null };
+  });
+}
+/** A text date that carries its year: 2027-01-15, 01/15/2027, 15.01.27. */
+const WRITTEN_YEAR = /^(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.](\d{4}|\d{2}))$/;
+
 export type SheetOutside = { name: string; year: number; month: number };
 
 /** Card #624: the sheets that can hold a date in the range. A sheet is left out only when its month

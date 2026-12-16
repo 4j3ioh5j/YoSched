@@ -9,13 +9,13 @@ import { prisma } from "./prisma";
 import { readCapped } from "@/app/api/backup/http";
 import { mayMerge, mergeSettingsFromRow, type MergeSettings } from "./merge-settings";
 import { parseCodes, parseDateCols, parseNames, parsePicks, type ReviewPick } from "./merge-review";
+import { MAX_RANGE_DAYS } from "./merge-months";
 
 const MB = 1024 * 1024;
 /** Room for the form's other fields (range, mapping, date columns, picks, versions) and its boundaries. */
 export const FORM_FIELDS_MAX = 4 * MB;
 const COLUMNS_JSON_MAX = 64 * 1024;
 const PICKS_JSON_MAX = MB;
-const MAX_RANGE_DAYS = 366;
 
 export const bad = (error: string, status = 400) => NextResponse.json({ error }, { status });
 const tooBig = (mb: number) => bad(`The file is larger than ${mb} MB, the File merge limit in Settings.`, 413);
@@ -52,7 +52,11 @@ export type MergeForm = {
   names?: Record<string, string>;
 };
 
-export async function readMergeForm(req: Request): Promise<{ ok: true; value: MergeForm } | { ok: false; response: Response }> {
+/** The upload alone (card #993 P1: the file-months route needs no range): login and "who may
+ *  merge" before the body is read, the size cap by declared size and while it streams, a file. */
+export type MergeUpload = Pick<MergeForm, "form" | "settings" | "userId" | "userName" | "permissions" | "staffId" | "fileName" | "bytes">;
+
+export async function readMergeUpload(req: Request): Promise<{ ok: true; value: MergeUpload } | { ok: false; response: Response }> {
   const s = await getSession();
   if (s.error) return { ok: false, response: s.error };
   const permissions = s.permissions ?? [];
@@ -75,6 +79,21 @@ export async function readMergeForm(req: Request): Promise<{ ok: true; value: Me
   if (!(file instanceof Blob) || file.size === 0) return { ok: false, response: bad("Choose a file to merge with.") };
   if (file.size > settings.maxUploadMb * MB) return { ok: false, response: tooBig(settings.maxUploadMb) };
   const fileName = typeof (file as File).name === "string" && (file as File).name ? (file as File).name : "upload";
+  const user = (s.session as { user?: { name?: string | null; email?: string | null } } | null)?.user;
+  return {
+    ok: true,
+    value: {
+      form, settings, permissions, userId: s.userId as string, staffId: (s.staffId ?? null) as string | null,
+      userName: (user?.name || user?.email || "A user").slice(0, 120),
+      fileName, bytes: new Uint8Array(await file.arrayBuffer()),
+    },
+  };
+}
+
+export async function readMergeForm(req: Request): Promise<{ ok: true; value: MergeForm } | { ok: false; response: Response }> {
+  const u = await readMergeUpload(req);
+  if (!u.ok) return u;
+  const { form, settings } = u.value;
 
   const start = isoDay(form.get("rangeStart"));
   const end = isoDay(form.get("rangeEnd"));
@@ -104,13 +123,10 @@ export async function readMergeForm(req: Request): Promise<{ ok: true; value: Me
   const names = namesJson.ok ? parseNames(namesJson.value) : null;
   if (!namesJson.ok || names === null) return { ok: false, response: bad("The chosen names could not be read. Choose them again.") };
 
-  const user = (s.session as { user?: { name?: string | null; email?: string | null } } | null)?.user;
   return {
     ok: true,
     value: {
-      form, settings, permissions, userId: s.userId as string, staffId: (s.staffId ?? null) as string | null,
-      userName: (user?.name || user?.email || "A user").slice(0, 120),
-      fileName, bytes: new Uint8Array(await file.arrayBuffer()), range: { start, end }, fileId,
+      ...u.value, range: { start, end }, fileId,
       columns: columns.value as Record<string, unknown> | undefined, dateCols, picks, codes, names,
     },
   };
