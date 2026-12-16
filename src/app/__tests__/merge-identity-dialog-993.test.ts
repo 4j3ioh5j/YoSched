@@ -64,8 +64,10 @@ describe("never blocked on a name", () => {
     }
   });
   it("Compare and Show on the schedule wait while the file is being read", () => {
+    // Card #993 P3a: Compare here first (under More) and the one Show on schedule button.
     expect(src).toMatch(/disabled=\{!file \|\| !idReady \|\| !range\.start/);
-    const show = src.slice(src.lastIndexOf("<button", src.indexOf("onClick={() => void stage()}")), src.indexOf("onClick={() => void stage()}"));
+    expect(src.slice(src.indexOf("const showOff ="), src.indexOf(";", src.indexOf("const showOff =")))).toMatch(/!idReady/);
+    const show = src.slice(src.lastIndexOf("<button", src.indexOf('onClick={() => void stage(review, "stay")}')), src.indexOf('onClick={() => void stage(review, "stay")}'));
     expect(show).toMatch(/!idReady/);
   });
   it("the old 'name it first' texts are gone", () => {

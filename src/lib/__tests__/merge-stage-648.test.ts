@@ -11,7 +11,7 @@ type Row = Record<string, unknown>;
 const h = vi.hoisted(() => ({
   log: [] as string[], rows: [] as unknown[], file: null as unknown, datesSeen: ["2026-12-05"] as string[],
   open: [] as { id: string }[], imports: [] as Row[], cells: [] as Row[], notes: [] as Row[], generation: 3,
-  live: new Map<string, unknown>(), importKey: "v2:k", rejectedEarlier: 0,
+  live: new Map<string, unknown>(), importKey: "v2:k", rejectedEarlier: 0, firstArgs: [] as unknown[], firstRow: null as { date: Date; staffId: string } | null,
   shown: { listDiffs: [] as Row[], staffShown: [] as Row[], dedShown: [] as Row[] },
 }));
 vi.mock("../merge-file-read", async (orig) => ({ ...(await orig<typeof import("../merge-file-read")>()), readScheduleFile: async () => ({ ok: true, sheets: [] }) }));
@@ -43,6 +43,7 @@ vi.mock("../prisma", () => {
     mergePendingCell: {
       updateMany: async (a: { where: Row; data: Row }) => { h.log.push(`supersede:${a.where.importId}:${a.where.status}->${a.data.status}`); return { count: 1 }; },
       createMany: async (a: { data: Row[] }) => { h.log.push("cells"); h.cells.push(...a.data); return { count: a.data.length }; },
+      findFirst: async (a: unknown) => { h.firstArgs.push(a); return h.firstRow; },
     },
     mergePendingNote: { createMany: async (a: { data: Row[] }) => { h.log.push("notes"); h.notes.push(...a.data); return { count: a.data.length }; } },
     mergeFile: {
@@ -64,7 +65,7 @@ const args = (over: Partial<StageArgs> = {}): StageArgs => ({
 
 beforeEach(() => {
   h.log = []; h.file = { id: "f1", name: "Shared" }; h.datesSeen = ["2026-12-05"]; h.open = []; h.imports = []; h.cells = []; h.notes = [];
-  h.generation = 3; h.live = new Map(); h.importKey = "v2:k"; h.rejectedEarlier = 0;
+  h.generation = 3; h.live = new Map(); h.importKey = "v2:k"; h.rejectedEarlier = 0; h.firstArgs = []; h.firstRow = null;
   h.shown = { listDiffs: [], staffShown: [], dedShown: [] };
   h.rows = [
     row("a", "2026-12-05", { class: "conflict", yosched: "call", baseline: "x", file: { kind: "shift", shiftTypeId: "or" }, dedIds: ["icu"] }),
@@ -85,7 +86,7 @@ describe("stageMerge", () => {
     h.open = [{ id: "old" }];
     h.shown = { listDiffs: [{ aggId: "other", date: "2026-12-05", onlyInFile: ["a"], onlyInYoSched: [], unknown: [], text: "AB" }], staffShown: [], dedShown: [] };
     const r = await stageMerge(args());
-    expect(r).toEqual({ ok: true, replay: false, importId: "imp1", fileId: "f1", pending: 3, notes: 2, rejectedEarlier: 0 });
+    expect(r).toEqual({ ok: true, replay: false, importId: "imp1", fileId: "f1", pending: 3, notes: 2, rejectedEarlier: 0, first: { date: "2026-12-05", staffId: "a" } });
     expect(h.log).toEqual(["lock:2026-11-01..2027-02-28", "lockfile:f1", "read", "lockimport:f1", "supersede:old:pending->superseded", "close:old", "prune", "generation:f1", "import", "cells", "notes"]);
     expect(h.imports[0]).toMatchObject({ fileId: "f1", generation: 4, stageKey: "s1", importKey: "v2:k" });
     const byStaff = Object.fromEntries(h.cells.map((c) => [c.staffId as string, c]));
@@ -114,15 +115,31 @@ describe("stageMerge", () => {
 
   it("a retry with the same stage key returns the same import, without a transaction", async () => {
     h.imports = [{ id: "imp9", fileId: "f1", stageKey: "s1" }];
-    expect(await stageMerge(args())).toEqual({ ok: true, replay: true, importId: "imp9", fileId: "f1", pending: 2, notes: 1, rejectedEarlier: 0 });
+    h.firstRow = { date: new Date("2026-12-06T00:00:00Z"), staffId: "b" };
+    expect(await stageMerge(args())).toEqual({ ok: true, replay: true, importId: "imp9", fileId: "f1", pending: 2, notes: 1, rejectedEarlier: 0, first: { date: "2026-12-06", staffId: "b" } });
     expect(h.log).toEqual([]);
+    // Card #993 P3a: the replay's first change is its earliest cell still waiting (date, then person).
+    expect(h.firstArgs).toEqual([{ where: { importId: "imp9", status: "pending" }, orderBy: [{ date: "asc" }, { staffId: "asc" }], select: { date: true, staffId: true } }]);
+  });
+  it("card #993 P3a: a replay whose cells were all decided since has no first change", async () => {
+    h.imports = [{ id: "imp9", fileId: "f1", stageKey: "s1" }];
+    expect(await stageMerge(args())).toMatchObject({ replay: true, first: null });
+  });
+  it("card #993 P3a: the first change is the earliest stored cell, then the lowest person id; a blank (a note) is never it", async () => {
+    h.rows = [
+      row("z", "2026-12-09"),
+      row("q", "2026-12-04", { class: "file-blank", yosched: "call", file: null }),
+      row("m", "2026-12-07"),
+      row("c", "2026-12-07"),
+    ];
+    expect(await stageMerge(args())).toMatchObject({ ok: true, replay: false, first: { date: "2026-12-07", staffId: "c" } });
   });
 
   it("an upload that now agrees everywhere supersedes the open import, moves the generation on, and is stored closed with its key", async () => {
     h.open = [{ id: "old" }];
     h.rows = [];
     h.rejectedEarlier = 2;
-    expect(await stageMerge(args())).toEqual({ ok: true, replay: false, importId: null, fileId: "f1", pending: 0, notes: 0, rejectedEarlier: 2 });
+    expect(await stageMerge(args())).toEqual({ ok: true, replay: false, importId: null, fileId: "f1", pending: 0, notes: 0, rejectedEarlier: 2, first: null });
     expect(h.log).toContain("close:old");
     expect(h.log).toContain("generation:f1");
     expect(h.imports[0]).toMatchObject({ stageKey: "s1", generation: 4, closedAt: expect.any(Date) });

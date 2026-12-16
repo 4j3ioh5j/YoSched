@@ -18,7 +18,7 @@ const body = (start: string, end: string) => {
 
 describe("the merge dialog drops stale replies", () => {
   it("a reply is used only while its request is the newest", () => {
-    expect(body("async function post(", "\n  }\n")).toMatch(/if \(my !== seq\.current \|\| !mounted\.current\) return;/);
+    expect(body("async function post(", "\n  }\n")).toMatch(/if \(my !== seq\.current \|\| !mounted\.current\) return null;/); // card #993 P3a: null, never a stale review
   });
   it("cancelCheck bumps the sequence and aborts the request in flight", () => {
     expect(body("const cancelCheck", ";\n")).toMatch(/seq\.current\+\+;\s*abort\.current\?\.abort\(\);/);

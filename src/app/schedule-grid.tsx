@@ -122,6 +122,8 @@ import { pendingMonthCount, autoOnDecision, fileBarModel, barActions, barOnlyDon
 import { ScheduleApprovalBar } from "./schedule-approval-bar";
 import { decidedText, planFileDecisions, targetCells } from "@/lib/file-change-decide";
 import { barModeOf, monthParam, monthToRestore, plusBangTarget, requestsBeyondCells, type BarMode } from "@/lib/approval-bar";
+import { jumpStep, planJump, type PendingJump } from "@/lib/file-change-jump";
+import type { FirstChange } from "@/lib/merge-show-now";
 import { ConfirmGate, type ConfirmAsk } from "@/lib/confirm-gate";
 import { ConfirmDialog } from "./confirm-dialog";
 import { sendFileBatches, type SendDeps } from "@/lib/file-change-send";
@@ -1862,6 +1864,23 @@ export function ScheduleGrid({
       if (prune.closePicker) setPicker(null);
     }
   }
+  // Card #993 P3a: after Show on schedule, the first change. On another month it waits here until
+  // exactly that month is shown; another month shown first (the user moved) or Live drops it.
+  const pendingJump = useRef<PendingJump | null>(null);
+  // Only a shown person gets the focus (a hidden column must never be a target).
+  const focusFileChange = (c: FirstChange) => {
+    clearDedFocus();
+    setActiveRow(c.date);
+    if (gridStaff.some((s) => s.id === c.staffId)) setActiveCol(c.staffId);
+    jumpToDate(c.date);
+  };
+  useEffect(() => {
+    const step = jumpStep(pendingJump.current, viewKey, liveMode);
+    if (step === "none") return;
+    const p = pendingJump.current!;
+    pendingJump.current = null;
+    if (step === "jump") focusFileChange(p);
+  }, [viewKey, liveMode]); // eslint-disable-line react-hooks/exhaustive-deps -- runs on arrival at a month only
 
   // Card #328: what the aggregate columns may take in print is what the other columns do not
   // need: the fixed columns (date block, labels, dedicated) and the equal-share staff + count
@@ -2099,6 +2118,19 @@ export function ScheduleGrid({
     } else {
       setViewMonth((m) => m + 1);
     }
+  }
+
+  function goToFileChange(first: FirstChange) {
+    const plan = planJump(first, dates);
+    if (plan.kind === "here") {
+      pendingJump.current = null;
+      focusFileChange(first);
+      return;
+    }
+    clearColFocus();
+    pendingJump.current = { ...first, key: plan.key };
+    setViewYear(plan.year);
+    setViewMonth(plan.month);
   }
 
   function goToday() {
@@ -6248,7 +6280,7 @@ export function ScheduleGrid({
       {showMerge && !liveMode && (
         <MergeFileDialog
           onClose={() => setShowMerge(false)}
-          onStaged={() => { setFileChangesShown(true); setFileRefresh((n) => n + 1); }}
+          onStaged={(r) => { setFileChangesShown(true); setFileRefresh((n) => n + 1); if (r.first) goToFileChange(r.first); }}
           onPreview={(p) => { outboundSeq.current++; outboundAsked.current = p ? assignmentMap : null; setOutbound(p); setOutboundNote(null); if (p) setFileChangesShown(true); }}
           staff={staff}
           shiftTypes={shiftTypes}

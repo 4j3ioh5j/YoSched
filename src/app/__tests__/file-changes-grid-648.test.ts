@@ -36,16 +36,17 @@ describe("the merge window's Show on the schedule", () => {
   it("posts the review's form to the stage route with a stage key and the review's import key", () => {
     const s = body(dialog, "async function stage(", "\n  }\n");
     expect(s).toContain('fetch("/api/schedule/merge/stage"');
-    expect(s).toMatch(/form\.set\("stageKey", stageKey\.current\)/);
-    expect(s).toMatch(/form\.set\("importKey", review\.importKey\)/);
+    expect(s).toMatch(/form\.set\("stageKey", stageKeys\.current\.take\(\)\)/);
+    expect(s).toMatch(/form\.set\("importKey", rv\.importKey\)/);
     expect(s).toMatch(/form\.set\("newFileName"/);
     expect(s).toMatch(/onStaged\?\.\(/);
   });
-  it("one stage key per review, so a retry after a lost reply shows the same changes", () => {
-    expect(body(dialog, "async function post(", "\n  }\n")).toMatch(/stageKey\.current = crypto\.randomUUID\(\);/);
+  it("one stage key per input, so a retry after a lost reply shows the same changes (card #993 P3a: not per compare)", () => {
+    expect(body(dialog, "async function post(", "\n  }\n")).not.toMatch(/stageKey/);
+    expect(body(dialog, "const invalidate = useCallback", "}, [")).toMatch(/stageKeys\.current\.reset\(\);/);
   });
   it("needs a named file and a compared review", () => {
-    const btn = dialog.slice(dialog.lastIndexOf("<button", dialog.indexOf("onClick={() => void stage()}")), dialog.indexOf("onClick={() => void stage()}"));
+    const btn = dialog.slice(dialog.lastIndexOf("<button", dialog.indexOf('onClick={() => void stage(review, "stay")}')), dialog.indexOf('onClick={() => void stage(review, "stay")}'));
     expect(btn).toMatch(/!named/);
     expect(btn).toMatch(/notCompared/);
     expect(dialog).toContain("Show on the schedule");
@@ -62,10 +63,12 @@ describe("a late Show on the schedule reply", () => {
   it("the reply adopts the file id and shows its note only while it is the newest", () => {
     const s = body(dialog, "async function stage(", "\n  }\n");
     expect(s).toMatch(/const my = \+\+stageSeq\.current;/);
-    expect(s).toMatch(/if \(my !== stageSeq\.current\) return;[^\n]*\n[\s\S]*setChoice\(\{ fileId: id, name, by: "made" \}\)/);
-    expect(s.indexOf("if (my !== stageSeq.current) return;")).toBeLessThan(s.indexOf("setStageNote(["));
+    // Card #993 P3a: "current" is the same check (review #7064).
+    expect(s).toMatch(/const current = my === stageSeq\.current;/);
+    expect(s).toMatch(/if \(!current\) return;[^\n]*\n[\s\S]*setChoice\(\{ fileId: id, name, by: "made" \}\)/);
+    expect(s.indexOf("if (!current) return;")).toBeLessThan(s.indexOf("setStageNote(["));
     // The changes are stored either way: the schedule still reads them again.
-    expect(s.indexOf("onStaged?.(")).toBeLessThan(s.indexOf("if (my !== stageSeq.current) return;"));
+    expect(s.indexOf("onStaged?.(")).toBeLessThan(s.indexOf("if (!current) return;"));
   });
 });
 
@@ -73,7 +76,7 @@ describe("a late Show on the schedule reply", () => {
 // request (a new stage key), and a file made by a request keeps the name that request sent.
 describe("renaming during Show on the schedule", () => {
   it("a new name is a new stage key, so a retry never replays the earlier name's file", () => {
-    expect(dialog).toMatch(/onChange=\{\(e\) => \{ stageSeq\.current\+\+; stageKey\.current = crypto\.randomUUID\(\); setChoice\(\{ fileId: "", name: e\.target\.value, by: "user" \}\); \}\}/);
+    expect(dialog).toMatch(/onChange=\{\(e\) => \{ stageSeq\.current\+\+; stageKeys\.current\.reset\(\); setChoice\(\{ fileId: "", name: e\.target\.value, by: "user" \}\); \}\}/);
   });
   it("Show on the schedule and Apply label a new file with the server's name, else the name they sent", () => {
     for (const fn of ["async function stage(", "async function apply("]) {

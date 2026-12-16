@@ -32,10 +32,11 @@ beforeEach(() => { h.calls = []; });
 
 describe("POST /api/schedule/merge/stage", () => {
   it("names the file the changes were stored for, as the server keeps it", async () => {
-    h.result = { ok: true, replay: true, importId: "i1", fileId: "fA", pending: 2, notes: 0, rejectedEarlier: 0 };
+    h.result = { ok: true, replay: true, importId: "i1", fileId: "fA", pending: 2, notes: 0, rejectedEarlier: 0, first: { date: "2026-12-07", staffId: "s1" } };
     const r = await POST(upload(ok));
     expect(r.status).toBe(200);
-    expect(await r.json()).toMatchObject({ replay: true, fileId: "fA", fileLabel: "A file", pending: 2 });
+    // Card #993 P3a: the first change passes through, for the grid to go to.
+    expect(await r.json()).toMatchObject({ replay: true, fileId: "fA", fileLabel: "A file", pending: 2, first: { date: "2026-12-07", staffId: "s1" } });
   });
   it("a refusal passes through without a name lookup", async () => {
     h.result = { ok: false, status: 409, error: "Review again." };
