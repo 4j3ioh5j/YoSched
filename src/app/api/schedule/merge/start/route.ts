@@ -31,6 +31,8 @@ async function handleGET() {
     maxUploadMb: settings.maxUploadMb,
     hardRuleMode: settings.hardRuleMode,
     outputFormat: settings.outputFormat,
+    // Card #993 P2: how YoSched names its merged downloads, so the dialog names a file as the server does.
+    fileNamePattern: settings.fileNamePattern,
   });
 }
 

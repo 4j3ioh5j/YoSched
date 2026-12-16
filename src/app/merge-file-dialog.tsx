@@ -16,6 +16,7 @@ import { buttonClass } from "@/components/ui/button";
 import type { ExportPreview } from "@/lib/merge-export-diff";
 import { changesWord, previewSummary } from "@/lib/merge-preview-text";
 import { MAX_RANGE_DAYS, chipMonths, clickChip, inSpan, monthLabel, parseYmList, sameYm, spanOf, spanRange, tooLong, wholeMonthsSpan, yearChoices, yearRange, ymKey, type Span, type Ym } from "@/lib/merge-months";
+import { identityLine, parseIdentity, resolveIdentity, type FileChoice, type IdentReply } from "@/lib/merge-file-name";
 import { groupUnmatched, isFileHeader, keepPickedNames, listsOnlyText, noColumnText, rememberAliasBodies, rememberCodeBodies, rememberedCodeFor, rememberedNameFor, type NoColumn, type OnlyInLists } from "@/lib/merge-dialog-text";
 
 type Warning = { kind: string; id: string; blocking: boolean; message: string };
@@ -57,7 +58,7 @@ type Review = {
   exports?: { id: string; exportedAt: string; rangeStart: string; rangeEnd: string; layout: string; fileName: string; cells: number }[];
   live: { staffId: string; date: string; shiftTypeId: string; isLocked: boolean }[];
 };
-type Start = { range: { start: string; end: string } | null; files: { id: string; name: string }[]; today: string; outputFormat?: "yosched" | "original" };
+type Start = { range: { start: string; end: string } | null; files: { id: string; name: string }[]; today: string; outputFormat?: "yosched" | "original"; fileNamePattern?: string };
 type Person = { id: string; initials: string };
 type HistoryRun = { id: string; fileLabel: string; userName: string; fileName: string; rangeStart: string; rangeEnd: string; counts: { placed?: number; removed?: number; rejected?: number }; undoState: string; createdAt: string };
 type ShiftLite = { id: string; code: string; dedicatedColumn?: boolean };
@@ -103,7 +104,14 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
   const fmAbort = useRef<AbortController | null>(null);
   const range = mode === "months" ? spanRange(span) ?? { start: "", end: "" } : mode === "year" ? yearRange(year) : dates;
   const long = range.start !== "" && range.end !== "" && range.end >= range.start && tooLong(range);
-  const [fileId, setFileId] = useState("");
+  // Card #993 P2: which file in YoSched this upload is. `ident`: what the file-months reply said
+  // (or "fallback": an older server, or no usable reply; the browser then reads the name itself
+  // once /start is in). `choice`: chosen under Change, or the file a Show / Apply just made; it
+  // wins over `ident`, so a late reply never overrides it. Both are reset with the file.
+  const [ident, setIdent] = useState<IdentReply>(null);
+  const [choice, setChoice] = useState<FileChoice | null>(null);
+  const [changing, setChanging] = useState(false);
+  const { autoName, auto, fileChoices, fileId, newName, ready: idReady } = resolveIdentity({ uploadName: file?.name ?? null, ident, choice, start });
   const [columns, setColumns] = useState<Record<string, unknown>>({});
   const [dateCols, setDateCols] = useState<Record<string, number>>({});
   const [review, setReview] = useState<Review | null>(null);
@@ -137,7 +145,6 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
   const [stageNote, setStageNote] = useState<string | null>(null);
   const [applying, setApplying] = useState(false);
   const [applyNote, setApplyNote] = useState<string | null>(null);
-  const [newFileName, setNewFileName] = useState("");
   const [history, setHistory] = useState<HistoryRun[] | null>(null);
   // Card #611 slice 6b-1: the merged file. Its own sequence and abort, so a late reply from an
   // older request never starts a download; its links are freed on replacement and on close.
@@ -233,6 +240,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
       const r = await fetch("/api/schedule/merge/file-months", { method: "POST", body: form, signal: ac.signal });
       const b = await r.json().catch(() => null);
       if (my !== fmSeq.current || !mounted.current) return;
+      setIdent({ value: (r.ok && parseIdentity(b?.identity)) || "fallback" });
       if (!r.ok) { setFmNote(`Could not tell which months the file holds: ${b?.error ?? `the server answered ${r.status}.`}`); return; }
       const months = parseYmList(b?.months);
       setFileMonthList(months);
@@ -243,6 +251,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
       setMode("months");
     } catch (e) {
       if (my === fmSeq.current && mounted.current && !(e instanceof DOMException && e.name === "AbortError")) {
+        setIdent({ value: "fallback" });
         setFmNote(`Could not tell which months the file holds: ${e instanceof Error ? e.message : "the request failed."}`);
       }
     }
@@ -337,8 +346,9 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
   const code = useCallback((id: string | null) => (id ? shiftTypes.find((s) => s.id === id)?.code ?? "?" : "—"), [shiftTypes]);
 
   const hardStale = review !== null && JSON.stringify(picks) !== checkedPicks;
-  /** A file identity: agreed values are remembered only for a named file. */
-  const named = fileId !== "" || newFileName.trim() !== "";
+  /** A file identity: agreed values are remembered only for a named file (card #993 P2: always,
+   *  once a file is chosen and known). */
+  const named = fileId !== "" || newName !== "";
 
   const loadHistory = async () => {
     try {
@@ -390,7 +400,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
     form.set("applyKey", applyKey.current);
     if (review.importKey !== undefined) form.set("importKey", review.importKey);
     // The name this request sends: a file it makes is listed under it, whatever the box says later.
-    const sentName = newFileName.trim();
+    const sentName = newName;
     if (fileId === "" && sentName) form.set("newFileName", sentName);
     setApplying(true);
     setError(null);
@@ -405,9 +415,8 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
           const id = b.fileId as string;
           // The name the server keeps: a retry may replay a file made under an earlier name.
           const name = typeof b.fileLabel === "string" ? b.fileLabel : sentName;
-          setFileId(id);
+          setChoice({ fileId: id, name, by: "made" });
           setStart((s) => (s && !s.files.some((f) => f.id === id) ? { ...s, files: [...s.files, { id, name }] } : s));
-          setNewFileName("");
         }
         // No reload yet: the merged file can be downloaded first (the file and review stay here).
         setApplied(true);
@@ -446,7 +455,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
     form.set("stageKey", stageKey.current);
     if (review.importKey !== undefined) form.set("importKey", review.importKey);
     // The name this request sends: a file it makes is listed under it, whatever the box says later.
-    const sentName = newFileName.trim();
+    const sentName = newName;
     if (fileId === "" && sentName) form.set("newFileName", sentName);
     setStaging(true);
     setError(null);
@@ -465,9 +474,8 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
           const id = b.fileId as string;
           // The name the server keeps: a retry may replay a file made under an earlier name.
           const name = typeof b.fileLabel === "string" ? b.fileLabel : sentName;
-          setFileId(id);
+          setChoice({ fileId: id, name, by: "made" });
           setStart((s) => (s && !s.files.some((f) => f.id === id) ? { ...s, files: [...s.files, { id, name }] } : s));
-          setNewFileName("");
         }
         setStageNote([
           `${n} change${n === 1 ? "" : "s"} shown on the schedule (FM).`,
@@ -664,23 +672,38 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
               <label className={`${BTN} bg-slate-700 text-slate-100 hover:bg-slate-600 cursor-pointer focus-within:ring-2 focus-within:ring-blue-500`}>
                 Select file
                 <input type="file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="sr-only"
-                  onChange={(e) => { invalidate(); setColumns({}); setDateCols({}); setKept(null); setRemember({}); setCodes({}); setRememberCode({}); setNames({}); setRememberName({}); setRememberNote(null); const f = e.target.files?.[0] ?? null; setFile(f); void readFileMonths(f); }} />
+                  onChange={(e) => { invalidate(); setColumns({}); setDateCols({}); setKept(null); setRemember({}); setCodes({}); setRememberCode({}); setNames({}); setRememberName({}); setRememberNote(null); setIdent(null); setChoice(null); setChanging(false); const f = e.target.files?.[0] ?? null; setFile(f); void readFileMonths(f); }} />
               </label>
               <span className="text-xs text-slate-400 max-w-[16rem] truncate" title={file?.name}>{file ? file.name : "No file selected"}</span>
             </div>
           </div>
-          <label className="flex flex-col gap-1">Which file is this?
-            <select className={INPUT} value={fileId} onChange={(e) => { invalidate(); setFileId(e.target.value); }}>
-              <option value="">A file not merged before</option>
-              {(start?.files ?? []).map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
-            </select>
-          </label>
-          {fileId === "" && (
-            <label className="flex flex-col gap-1">Name it, to merge with it again (optional)
-              <input type="text" className={INPUT} maxLength={80} value={newFileName} placeholder="Shared MD schedule" onChange={(e) => { stageSeq.current++; stageKey.current = crypto.randomUUID(); setNewFileName(e.target.value); }} />
+          {/* Card #993 P2: the file names itself; Change only when YoSched got it wrong. */}
+          {file && (() => {
+            const line = identityLine({ auto, choice, files: fileChoices, autoName }, (iso) => `of ${new Date(iso).toLocaleString(undefined, { hour12: false })}`);
+            return (
+              <div className="flex flex-col gap-1" data-merge-identity>File in YoSched
+                <div className="flex items-center gap-2 py-1">
+                  {line.name && <span className="text-slate-100 max-w-[16rem] truncate" title={line.name}>{line.name}</span>}
+                  <span className="text-xs text-slate-400">{line.note}</span>
+                  <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} aria-expanded={changing} onClick={() => setChanging((c) => !c)}>Change</button>
+                </div>
+              </div>
+            );
+          })()}
+          {file && changing && (
+            <label className="flex flex-col gap-1">Which file is this?
+              <select className={INPUT} value={fileId} onChange={(e) => { const v = e.target.value; invalidate(); setChoice({ fileId: v, name: v ? "" : autoName, by: "user" }); }}>
+                <option value="">A file not merged before</option>
+                {fileChoices.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+              </select>
             </label>
           )}
-          <button type="button" className={`${BTN} bg-blue-600 text-white`} disabled={!file || !range.start || !range.end || busy || long} onClick={() => void post(false)}>
+          {file && changing && fileId === "" && (
+            <label className="flex flex-col gap-1">Name
+              <input type="text" className={INPUT} maxLength={80} value={choice && choice.fileId === "" ? choice.name : newName} placeholder={autoName} onChange={(e) => { stageSeq.current++; stageKey.current = crypto.randomUUID(); setChoice({ fileId: "", name: e.target.value, by: "user" }); }} />
+            </label>
+          )}
+          <button type="button" className={`${BTN} bg-blue-600 text-white`} disabled={!file || !idReady || !range.start || !range.end || busy || long} onClick={() => void post(false)}>
             {busy ? "Reading…" : "Compare"}
           </button>
         </div>
@@ -980,14 +1003,12 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
             {/* Card #648: the differences go onto the schedule, approved or rejected there like requests. */}
             <div className="flex flex-wrap items-center gap-3">
               <button type="button" className={`${BTN} bg-orange-700 text-orange-50`}
-                disabled={notCompared || !named || staging || busy || applying || applied}
+                disabled={notCompared || !named || !idReady || staging || busy || applying || applied}
                 onClick={() => void stage()}>
                 {staging ? "Storing…" : "Show on the schedule"}
               </button>
               <span className="text-xs text-slate-400">
-                {stageNote ?? (named
-                  ? "Shows these differences on the schedule (FM), to approve or reject there later. Nothing changes until then."
-                  : "Give the file a name first: changes shown on the schedule are remembered per file.")}
+                {stageNote ?? "Shows these differences on the schedule (FM), to approve or reject there later. Nothing changes until then."}
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-3">
@@ -1008,9 +1029,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
                 : ": whole months in YoSched's Excel layout, or the chosen days for a CSV (in the CSV's own format)."}
               {" "}Downloading does not record that the file was replaced.
             </p>
-            <p className="text-xs text-slate-500">{named
-              ? "Where YoSched and the file now agree, the agreed value is remembered for this file, so the next merge can tell a change on one side from a conflict."
-              : "Give the file a name to remember what both sides agreed on; without one, the next merge starts fresh."}</p>
+            <p className="text-xs text-slate-500">Where YoSched and the file now agree, the agreed value is remembered for this file, so the next merge can tell a change on one side from a conflict.</p>
           </div>
         )}
       </div>

@@ -8,7 +8,8 @@ import { prisma } from "./prisma";
 import type { LayoutInput, LayoutTargets } from "./merge-layouts";
 import type { Prisma } from "@/generated/prisma/client";
 
-export const FILE_NAME_MAX = 80;
+import { FILE_NAME_MAX } from "./merge-file-name";
+export { FILE_NAME_MAX };
 
 /** Card #648 (review #3833): the name the server keeps for a file, for a reply that names it (a
  *  retry may replay a file made under an earlier name). Null when there is none or it is gone. */

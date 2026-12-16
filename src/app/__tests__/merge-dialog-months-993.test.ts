@@ -59,7 +59,7 @@ describe("the month, year and date controls", () => {
     expect(src).toMatch(/yearChoices\(start\.today, fileMonthList, year\)/);
   });
   it("Compare is refused past the server's 366 days, and says so", () => {
-    expect(src).toMatch(/disabled=\{!file \|\| !range\.start \|\| !range\.end \|\| busy \|\| long\}/);
+    expect(src).toMatch(/disabled=\{!file \|\| !idReady \|\| !range\.start \|\| !range\.end \|\| busy \|\| long\}/);
     expect(src).toMatch(/Merge at most \{MAX_RANGE_DAYS\} days at a time\./);
   });
 });

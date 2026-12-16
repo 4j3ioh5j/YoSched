@@ -8,11 +8,13 @@ import { matchSettingsFrom, readLimitsFrom } from "@/lib/merge-settings";
 import { monthsAround, spanOf, spanRange, ymKey, type Ym } from "@/lib/merge-months";
 import { printLayoutFrom } from "@/lib/print-layout";
 import { resolveZone, wallClock } from "@/lib/time-zone";
+import { identifyUpload } from "@/lib/merge-identify";
 
 // Card #993 P1: which months an uploaded file holds, so the merge dialog can pick them before
 // anything is compared. The upload rules are the review's (src/lib/merge-form.ts: login and "who
 // may merge" before the upload is read, the size caps); each sheet's month is read as the review
-// reads it. Read only: nothing is written.
+// reads it. Read only: nothing is written. Card #993 P2: it also says which file YoSched already
+// knows the upload to be (`identity`, src/lib/merge-file-name.ts), so the dialog never asks for a name.
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
@@ -21,6 +23,7 @@ async function handlePOST(req: NextRequest) {
   if (!u.ok) return u.response;
   const read = await readScheduleFile(u.value.fileName, u.value.bytes, readLimitsFrom(u.value.settings));
   if (!read.ok) return bad(read.error);
+  const identity = await identifyUpload(u.value.fileName, u.value.bytes, u.value.settings.fileNamePattern);
   const prefs = await prisma.schedulingPreferences.findFirst();
   const w = wallClock(new Date(), resolveZone(prefs?.timeZone ?? null));
   const today = `${w.year}-${pad(w.month)}-${pad(w.day)}`;
@@ -35,7 +38,7 @@ async function handlePOST(req: NextRequest) {
     const ym = { year: m.year, month: m.month0 + 1 };
     months.set(ymKey(ym), ym);
   }
-  return NextResponse.json({ months: [...months.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, v]) => v), unknownSheets });
+  return NextResponse.json({ months: [...months.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, v]) => v), unknownSheets, identity });
 }
 
 export const POST = gated(handlePOST);

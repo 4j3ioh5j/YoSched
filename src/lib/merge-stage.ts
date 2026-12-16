@@ -71,7 +71,7 @@ export async function stageMerge(a: StageArgs): Promise<StageOk | ApplyFail> {
           // A new row: this transaction holds it until commit, so (b) holds for it too.
           fileId = (await tx.mergeFile.create({ data: { name: a.newFileName! }, select: { id: true } })).id;
         } catch (e) {
-          if ((e as { code?: string }).code === "P2002") throw new MergeRefused({ ok: false, status: 409, error: `A file named "${a.newFileName}" already exists. Choose it from the list.` });
+          if ((e as { code?: string }).code === "P2002") throw new MergeRefused({ ok: false, status: 409, error: `A file named "${a.newFileName}" already exists. Choose it under Change.` });
           throw e;
         }
       }

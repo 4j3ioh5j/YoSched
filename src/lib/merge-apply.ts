@@ -206,7 +206,7 @@ export async function commitMerge(tx: Tx, k: CommitInput): Promise<{ runId: stri
     try {
       fileId = (await tx.mergeFile.create({ data: { name: k.newFileName }, select: { id: true } })).id;
     } catch (e) {
-      if ((e as { code?: string }).code === "P2002") throw new MergeRefused({ ok: false, status: 409, error: `A file named "${k.newFileName}" already exists. Choose it from the list.` });
+      if ((e as { code?: string }).code === "P2002") throw new MergeRefused({ ok: false, status: 409, error: `A file named "${k.newFileName}" already exists. Choose it under Change.` });
       throw e;
     }
   }
