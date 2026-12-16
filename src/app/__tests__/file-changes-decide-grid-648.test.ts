@@ -57,6 +57,8 @@ describe("deciding file changes on the grid", () => {
 describe("the merge window", () => {
   it("says how many differences were rejected earlier, and history counts rejected cells", () => {
     expect(dialog).toMatch(/review\.rejectedEarlier\} rejected earlier, not shown/);
-    expect(history).toMatch(/h\.counts\.rejected \? `, \$\{h\.counts\.rejected\} rejected`/);
+    // Card #1017: the row's text comes from runCountsText (rejected included; unit-tested in merge-history-counts-1017).
+    expect(history).toMatch(/if \(n\(c\.rejected\)\) parts\.push\(`\$\{n\(c\.rejected\)\} rejected`\)/);
+    expect(history).toMatch(/\{runCountsText\(h\.counts\)\}/);
   });
 });

@@ -10,9 +10,26 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useEscape } from "@/lib/use-escape";
 
-export type HistoryRun = { id: string; fileLabel: string; userName: string; fileName: string; rangeStart: string; rangeEnd: string; counts: { placed?: number; removed?: number; rejected?: number }; undoState: string; createdAt: string };
+export type RunCounts = { placed?: number; removed?: number; rejected?: number; agreed?: number; skipped?: number };
+export type HistoryRun = { id: string; fileLabel: string; userName: string; fileName: string; rangeStart: string; rangeEnd: string; counts: RunCounts; undoState: string; createdAt: string };
 
 const BTN = "px-3 py-1.5 text-xs rounded disabled:opacity-40";
+
+/** Card #1017: a history row's counts. Changed cells (placed + removed) first, then the cells the run
+ *  only recorded as agreed (a Show where the file already agrees, a Mark as saved), skipped (a Mark as
+ *  saved's cells changed since) and rejected. A run with none of them says "0 cells". A count that is
+ *  not a whole non-negative number (an old or odd row) counts as 0. */
+export function runCountsText(counts: RunCounts | null | undefined): string {
+  const n = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : 0);
+  const c = counts ?? {};
+  const changed = n(c.placed) + n(c.removed);
+  const parts: string[] = [];
+  if (changed) parts.push(`${changed} cell${changed === 1 ? "" : "s"}`);
+  if (n(c.agreed)) parts.push(`${n(c.agreed)} agreed`);
+  if (n(c.skipped)) parts.push(`${n(c.skipped)} skipped`);
+  if (n(c.rejected)) parts.push(`${n(c.rejected)} rejected`);
+  return parts.length ? parts.join(", ") : "0 cells";
+}
 
 /** What the page says after an Undo, from the server's answer; null when there is nothing to say. */
 export function undoNotes(b: { leftAlone?: unknown[]; agreedLeftAlone?: number; warnings?: string[] } | null): string | null {
@@ -127,7 +144,7 @@ export function MergeHistoryList({ disabled, refresh = 0, onBeforeUndo, onBusy, 
                 <td className="p-1">{h.fileLabel}</td>
                 <td className="p-1">{h.rangeStart} to {h.rangeEnd}</td>
                 <td className="p-1">{h.userName}</td>
-                <td className="p-1">{(h.counts.placed ?? 0) + (h.counts.removed ?? 0)} cells{h.counts.rejected ? `, ${h.counts.rejected} rejected` : ""}</td>
+                <td className="p-1">{runCountsText(h.counts)}</td>
                 <td className="p-1">{h.undoState === "none"
                   ? <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} disabled={disabled || undoing} onClick={() => void undo(h)}>Undo</button>
                   : h.undoState === "full" ? "Undone" : "Partly undone"}</td>
