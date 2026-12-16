@@ -3,7 +3,8 @@ import { getSession } from "@/lib/auth-guard";
 import { gated } from "@/lib/write-gate";
 import { prisma } from "@/lib/prisma";
 import { bad, readBody, stale } from "@/lib/merge-store";
-import { PairingRefused, PairingStale, actorName, pairingText, setPairing } from "@/lib/merge-pairing";
+import { PairingRefused, PairingStale, actorName, listPairings, pairingText, setPairing } from "@/lib/merge-pairing";
+import { mayMerge, mergeSettingsFromRow } from "@/lib/merge-settings";
 
 // Card #993 P3b: remember ONE pairing from "Merge with a file" ("PREOP" is PRE, "Dr Baker" is AB),
 // or move it, or forget it (to: null), in one step. P3c: or remember it as "Don't import" (to:
@@ -36,4 +37,19 @@ async function handlePUT(req: NextRequest) {
   }
 }
 
+/** Card #993 P3c-2: the Pairings list. Settings viewers may read it, and so may people who may merge
+ *  (they must see why a code is read as it is); only settings:edit may change it (mayEdit). */
+async function handleGET() {
+  const s = await getSession();
+  if (s.error) return s.error;
+  const permissions = s.permissions ?? [];
+  if (!permissions.includes("settings:view")) {
+    const settings = mergeSettingsFromRow(await prisma.mergeSettings.findUnique({ where: { id: "default" } }) as Record<string, unknown> | null);
+    if (!mayMerge(permissions, settings)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+  const list = await prisma.$transaction((tx) => listPairings(tx), { isolationLevel: "RepeatableRead", timeout: 15_000, maxWait: 15_000 });
+  return NextResponse.json({ mayEdit: permissions.includes("settings:edit"), ...list });
+}
+
+export const GET = gated(handleGET);
 export const PUT = gated(handlePUT);

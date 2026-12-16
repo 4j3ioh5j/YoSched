@@ -124,3 +124,50 @@ export function keptStamps<R extends { alias: string; normalized: string; create
     return { alias, normalized, ...(old ? { createdAt: old.createdAt, createdBy: old.createdBy, createdById: old.createdById } : stampOf(actor, now)) };
   });
 }
+
+/** Card #993 P3c-2: one remembered text in the Pairings list. `to` is the owner (a shift type id or a
+ *  staff id), MERGE_SKIP for Don't import, or null when two people hold the name (`conflict`: the list
+ *  shows it, and a change is refused until Settings fixes it). */
+export type PairingRow = { text: string; normalized: string; to: string | null; createdAt: string | null; createdBy: string | null; conflict?: true };
+
+type Stamped = { alias: string; normalized: string; createdAt: Date | null; createdBy: string | null };
+const rowOf = (r: Stamped, to: string | null): PairingRow => ({ text: r.alias, normalized: r.normalized, to, createdAt: r.createdAt ? r.createdAt.toISOString() : null, createdBy: r.createdBy });
+/** Newest first; not recorded (before P3c) last; then by text. */
+function byNewest(a: PairingRow, b: PairingRow) {
+  if (a.createdAt !== b.createdAt) return a.createdAt === null ? 1 : b.createdAt === null ? -1 : a.createdAt < b.createdAt ? 1 : -1;
+  return a.text.localeCompare(b.text);
+}
+
+/**
+ * Card #993 P3c-2: every remembered pairing, as the matcher reads them: live owners only (a deleted shift
+ * type's codes and a removed person's names are left out), the pairing over a Don't import of the same
+ * text. Reads only (never codeAliasContext, which releases deleted shift types' codes): call it in a
+ * read-only transaction so the five reads see one moment.
+ */
+export async function listPairings(tx: Tx): Promise<{ codes: PairingRow[]; names: PairingRow[] }> {
+  const sel = { alias: true, normalized: true, createdAt: true, createdBy: true } as const;
+  const [types, staff, codeRows, nameRows, skipRows] = await Promise.all([
+    tx.shiftType.findMany({ select: { id: true } }),
+    tx.staff.findMany({ select: { id: true } }),
+    tx.mergeCodeAlias.findMany({ select: { ...sel, shiftTypeId: true } }),
+    tx.mergeStaffAlias.findMany({ select: { ...sel, staffId: true } }),
+    tx.mergeSkipText.findMany({ select: { ...sel, kind: true } }),
+  ]);
+  const liveTypes = new Set(types.map((t) => t.id));
+  const liveStaff = new Set(staff.map((s) => s.id));
+  const codes = codeRows.filter((r) => liveTypes.has(r.shiftTypeId)).map((r) => rowOf(r, r.shiftTypeId));
+  const names: PairingRow[] = [];
+  const byText = new Map<string, typeof nameRows>();
+  for (const r of nameRows) if (liveStaff.has(r.staffId)) byText.set(r.normalized, [...(byText.get(r.normalized) ?? []), r]);
+  for (const rs of byText.values()) {
+    const owners = new Set(rs.map((r) => r.staffId));
+    names.push(owners.size === 1 ? rowOf(rs[0], rs[0].staffId) : { text: rs[0].alias, normalized: rs[0].normalized, to: null, createdAt: null, createdBy: null, conflict: true });
+  }
+  const taken = { code: new Set(codes.map((r) => r.normalized)), name: new Set(names.map((r) => r.normalized)) };
+  for (const s of skipRows) {
+    if (s.kind !== "code" && s.kind !== "name") continue;
+    if (taken[s.kind].has(s.normalized)) continue; // both forms: the pairing wins, as readers take it
+    (s.kind === "code" ? codes : names).push(rowOf(s, MERGE_SKIP));
+  }
+  return { codes: codes.sort(byNewest), names: names.sort(byNewest) };
+}

@@ -9,6 +9,7 @@
  */
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { useEscape } from "@/lib/use-escape";
+import MergePairingsDialog from "./merge-pairings-dialog";
 import { browserExportEnv, startDownloads, type ExportOutcome } from "@/lib/save-export";
 import { bulkPick, placedValue, type ReviewPick } from "@/lib/merge-review";
 import type { DiffRow } from "@/lib/merge-file-diff";
@@ -160,6 +161,9 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
   const stageKeys = useRef(makeStageKeys(() => crypto.randomUUID()));
   // Card #993 P3a: "Compare here first" shows the review table (and Apply) as before.
   const [detail, setDetail] = useState(false);
+  /** Card #993 P3c-2: the Pairings list, stacked above this dialog (which ignores Escape while it is open). */
+  const [pairingsOpen, setPairingsOpen] = useState(false);
+  const [pairingsCount, setPairingsCount] = useState<number | null>(null);
   // Bumped on every change of what a stage was made from (review #3829): a late reply then never
   // puts its file identity into the new choice.
   const stageSeq = useRef(0);
@@ -202,7 +206,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
 
   // After an Apply the grid on the page is out of date: closing reloads it.
   const close = () => { abort.current?.abort(); fmAbort.current?.abort(); if (scheduleChanged.current) { window.location.reload(); return; } onClose(); };
-  useEscape(close);
+  useEscape(() => { if (!pairingsOpen) close(); });
 
   useEffect(() => {
     let live = true;
@@ -751,9 +755,14 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
           </button>
           <details className="relative">
             <summary className={`${BTN} bg-slate-700 text-slate-200 cursor-pointer list-none`}>More ▾</summary>
-            <div className="absolute z-10 mt-1 rounded border border-slate-600 bg-slate-800 p-1">
-              <button type="button" className={`${BTN} bg-slate-700 text-slate-200 hover:bg-slate-600 whitespace-nowrap`} disabled={!file || !idReady || !range.start || !range.end || busy || long}
+            <div className="absolute z-10 mt-1 flex flex-col gap-1 rounded border border-slate-600 bg-slate-800 p-1">
+              <button type="button" className={`${BTN} bg-slate-700 text-slate-200 hover:bg-slate-600 whitespace-nowrap text-left`} disabled={!file || !idReady || !range.start || !range.end || busy || long}
                 onClick={() => { setDetail(true); void post(false); }}>Compare here first</button>
+              <button type="button" data-merge-pairings className={`${BTN} bg-slate-700 text-slate-200 hover:bg-slate-600 whitespace-nowrap text-left`} onClick={() => setPairingsOpen(true)}>{pairingsCount === null ? "Pairings…" : `Pairings… (${pairingsCount})`}</button>
+              {/* Card #993 P3c-2: moved here from under the reconcile list (P3b plan note). */}
+              {askRows.some((r) => r.kind === "column") && (
+                <button type="button" className={`${BTN} bg-slate-700 text-slate-200 hover:bg-slate-600 whitespace-nowrap text-left`} disabled={busy || Object.keys(columns).length === 0} onClick={() => void saveLayout()}>Save these columns as a layout</button>
+              )}
             </div>
           </details>
         </div>
@@ -881,9 +890,6 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
             })}
             {rememberNote && <p className="text-xs text-amber-300">{rememberNote}</p>}
             {!kept.mayRemember && <p className="text-xs text-slate-500">Your pairings apply to this merge only: remembering them needs permission to edit Settings.</p>}
-            {askRows.some((r) => r.kind === "column") && (
-              <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} disabled={busy || Object.keys(columns).length === 0} onClick={() => void saveLayout()}>Save these columns as a layout</button>
-            )}
           </div>
         )}
         {kept && askRows.length === 0 && rememberNote && <p className="text-xs text-amber-300">{rememberNote}</p>}
@@ -1067,6 +1073,10 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
             </p>
             <p className="text-xs text-slate-500">Where YoSched and the file now agree, the agreed value is remembered for this file, so the next merge can tell a change on one side from a conflict.</p>
           </div>
+        )}
+        {pairingsOpen && (
+          <MergePairingsDialog staff={staff} shiftTypes={shiftTypes} onLoaded={setPairingsCount}
+            onClose={(changed) => { setPairingsOpen(false); if (changed) invalidate(); }} />
         )}
       </div>
     </div>

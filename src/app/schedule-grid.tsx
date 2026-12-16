@@ -115,6 +115,7 @@ import { gridModalOpen } from "@/lib/grid-modal-guard";
 import { ExportDialog } from "./export-dialog";
 import { scopeLabel, scopeMonths, type ExportScope } from "@/lib/export-scope";
 import { MergeFileDialog } from "./merge-file-dialog";
+import MergePairingsDialog from "./merge-pairings-dialog";
 import type { ExportPreview } from "@/lib/merge-export-diff";
 import { changesWord, outboundMarks, previewAnswerApplies, previewSummary } from "@/lib/merge-preview-text";
 import { fileChangeMarks, type FileMark, type PendingView } from "@/lib/file-change-marks";
@@ -1084,6 +1085,8 @@ export function ScheduleGrid({
   const [showHelp, setShowHelp] = useState(false);
   // Card #611: the Merge with a file dialog.
   const [showMerge, setShowMerge] = useState(false);
+  // Card #993 P3c-2: the Pairings list, from the FM bar.
+  const [showPairings, setShowPairings] = useState(false);
   // Transient highlight on the day-row a user jumps to from the Alerts modal.
   const [flashDate, setFlashDate] = useState<string | null>(null);
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1843,7 +1846,7 @@ export function ScheduleGrid({
   const confirmGate = useMemo(() => new ConfirmGate(setConfirmAsk), []);
   useEffect(() => () => confirmGate.cancel(), [confirmGate]);
   const answerConfirm = useCallback((id: number, yes: boolean) => confirmGate.answer(id, yes), [confirmGate]);
-  const modalOpen = gridModalOpen({ showVersions, showAlerts, showHelp, showExport, showMerge, showIoMenu: ioMenuOpen, showFilePanel: filePanelOpen || fileGroupOpen, showConfirm: !!confirmAsk });
+  const modalOpen = gridModalOpen({ showVersions, showAlerts, showHelp, showExport, showMerge, showIoMenu: ioMenuOpen, showFilePanel: filePanelOpen || fileGroupOpen, showConfirm: !!confirmAsk, showPairings });
   // Card #345: the last shown staff column draws the divider before the extra columns.
   const lastStaffId = gridStaff.length > 0 ? gridStaff[gridStaff.length - 1].id : null;
   // Card #343: whenever the shown staff change (an edit hides a column in this view, or the
@@ -5145,6 +5148,8 @@ export function ScheduleGrid({
             {pendingReadState === "ok" && fileNotImported > 0 && (
               <span data-not-imported className="ml-2 text-slate-400" title="Cells of the files shown whose code or name is set to Don't import: YoSched did not read them.">· {fileNotImported === 1 ? "1 cell" : `${fileNotImported} cells`} not imported</span>
             )}
+            {/* Card #993 P3c-2: what each remembered code and name is read as (and Don't import). */}
+            <button type="button" data-fm-pairings className={`ml-2 ${buttonClass("secondary", "small")}`} title="The codes and names Merge with a file remembers, and what each is read as" onClick={() => setShowPairings(true)}>Pairings…</button>
             {/* Card #842: how many cells "Download the merged file" will change (teal "code →" marks). */}
             {(outbound || outboundNote) && (
               <span data-out-summary className="ml-2 text-teal-300" title={outbound ? previewSummary(outbound.preview) : undefined}>
@@ -6288,6 +6293,11 @@ export function ScheduleGrid({
             )}
           </div>
         </div>
+      )}
+
+      {/* Card #993 P3c-2: the Pairings list. A change applies the next time a file is shown. */}
+      {showPairings && (
+        <MergePairingsDialog staff={staff} shiftTypes={shiftTypes} onClose={() => setShowPairings(false)} />
       )}
 
       {/* Card #611: Merge with a file (read only in this release). */}

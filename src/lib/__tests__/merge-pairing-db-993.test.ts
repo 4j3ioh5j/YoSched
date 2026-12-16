@@ -241,3 +241,58 @@ describe("card #993 P3c: Don't import remembered, and who/when, on a real databa
     expect(await codes()).toEqual([]);
   }, 60_000);
 });
+
+describe("card #993 P3c-2: GET /api/settings/file-merge/pairing (the Pairings list) on a real database", () => {
+  async function list() {
+    const { GET } = await import("@/app/api/settings/file-merge/pairing/route");
+    return inSchedule(() => GET());
+  }
+  const stamp = (d: string | null, by: string | null) => ({ createdAt: d ? new Date(d) : null, createdBy: by });
+  it("Settings viewers and people who may merge may read it; anyone else 403; mayEdit is settings:edit", async () => {
+    st.perms = ["settings:view"];
+    let r = await list();
+    expect(r.status).toBe(200);
+    expect((await r.json()).mayEdit).toBe(false);
+    st.perms = ["schedule:edit"]; // may merge (no extra permission set)
+    r = await list();
+    expect(r.status).toBe(200);
+    expect((await r.json()).mayEdit).toBe(false);
+    st.perms = ["requests:view"];
+    expect((await list()).status).toBe(403);
+    st.perms = ["settings:view", "settings:edit"];
+    expect((await list()).status === 200 && (await (await list()).json()).mayEdit).toBe(true);
+  }, 60_000);
+  it("lists codes and names (Don't import as \"!skip\") newest first, unrecorded last, then by text; live owners only; nothing is written", async () => {
+    await q(`INSERT INTO merge_code_aliases (id, "shiftTypeId", alias, normalized, "createdAt", "createdBy") VALUES
+      ('c1', 'd', 'Days', 'DAYS', '2026-12-01T10:00:00Z', 'Ann'), ('c2', 'e', 'Eve', 'EVE', NULL, NULL),
+      ('c3', 'gone', 'Old', 'OLD', '2026-12-10T10:00:00Z', 'Ann'), ('c4', 'd', 'Bday', 'BDAY', NULL, NULL)`);
+    await q(`INSERT INTO merge_skip_texts (id, kind, alias, normalized, "createdAt", "createdBy") VALUES
+      ('k1', 'code', 'ZQ', 'ZQ', '2026-12-05T10:00:00Z', 'Cy'), ('k2', 'code', 'Days', 'DAYS', '2026-12-09T10:00:00Z', 'Cy'),
+      ('k3', 'name', 'Visitor', 'VISITOR', '2026-12-02T10:00:00Z', 'Cy')`);
+    await q(`INSERT INTO merge_staff_aliases (id, "staffId", alias, normalized, "createdAt", "createdBy") VALUES
+      ('n1', 's1', 'Dr Baker', 'DR BAKER', '2026-12-03T10:00:00Z', 'Ann'), ('n2', 'gone', 'Ghost', 'GHOST', NULL, NULL),
+      ('n3', 's1', 'Twin', 'TWIN', NULL, NULL), ('n4', 's2', 'Twin', 'TWIN', NULL, NULL)`);
+    const before = await codes();
+    const r = await list();
+    expect(r.status).toBe(200);
+    const b = await r.json();
+    const row = (x: { text: string; to: string | null; createdAt: string | null; createdBy: string | null; conflict?: boolean }) =>
+      [x.text, x.to, x.createdAt, x.createdBy, x.conflict ?? false];
+    // A deleted shift type's code is left out (and NOT deleted: a GET writes nothing); the alias wins over a
+    // skip of the same text (readers take it); the skip ZQ is listed as "!skip".
+    expect(b.codes.map(row)).toEqual([
+      ["ZQ", "!skip", "2026-12-05T10:00:00.000Z", "Cy", false],
+      ["Days", "d", "2026-12-01T10:00:00.000Z", "Ann", false],
+      ["Bday", "d", null, null, false],
+      ["Eve", "e", null, null, false],
+    ]);
+    expect(await codes()).toEqual(before);
+    // A removed person's name is left out; a text two people hold is listed once, marked, with no owner.
+    expect(b.names.map(row)).toEqual([
+      ["Dr Baker", "s1", "2026-12-03T10:00:00.000Z", "Ann", false],
+      ["Visitor", "!skip", "2026-12-02T10:00:00.000Z", "Cy", false],
+      ["Twin", null, null, null, true],
+    ]);
+    expect(b.codes[0].normalized).toBe("ZQ");
+  }, 60_000);
+});
