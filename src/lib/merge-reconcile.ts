@@ -39,6 +39,19 @@ export type Row =
   | { kind: "column"; key: string; text: string; sheets: string[]; answered: boolean; conflict?: "staff" | "column" }
   | { kind: "date"; key: string; text: string; answered: boolean };
 
+/** Card #993 P3b: what the file asks, from the Merge dialog's kept copy of the last review (card #1018
+ *  L2b: moved here so the dialog, the Discrepancies window and merge-discrepancies share it). */
+export type KeptQuestions = {
+  unknownCodes?: readonly Asked[];
+  unknownNames?: readonly Asked[];
+  unmatched: readonly Unmatched[];
+  headers: readonly { sheet: string; dateCols: readonly number[] }[];
+  dupAt?: Readonly<Record<string, string>>;
+};
+export function reconcileQ(k: KeptQuestions): ReconcileInput {
+  return { unknownCodes: k.unknownCodes ?? [], unknownNames: k.unknownNames ?? [], unmatched: k.unmatched, dateSheets: k.headers.filter((h) => h.dateCols.length > 1), dupAt: k.dupAt };
+}
+
 /** A column choice's target ("" for none or Don't import, which never clash). */
 function targetKey(v: unknown): string {
   const t = v as { kind?: string; staffId?: string; shiftTypeId?: string; aggId?: string; countId?: string } | undefined;

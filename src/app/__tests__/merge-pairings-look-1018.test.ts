@@ -136,9 +136,10 @@ describe("PairSelect, shared (src/app/pair-select.tsx)", () => {
     expect(p).toMatch(/<select data-pair-select aria-label=\{ariaLabel\} disabled=\{disabled\}/);
     expect(p).toContain('"aria-label": ariaLabel');
   });
-  it("the merge dialog imports it and keeps no copy", () => {
-    const dialog = src("merge-file-dialog.tsx");
-    expect(dialog).toContain('import { PairSelect } from "./pair-select";');
-    expect(dialog).not.toContain("function PairSelect(");
+  it("the Discrepancies window imports it (card #1018 L2b: the rows moved there); no copy anywhere", () => {
+    const disc = src("merge-discrepancies-dialog.tsx");
+    expect(disc).toContain('import { PairSelect } from "./pair-select";');
+    expect(disc).not.toContain("function PairSelect(");
+    expect(src("merge-file-dialog.tsx")).not.toContain("function PairSelect(");
   });
 });

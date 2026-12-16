@@ -6,13 +6,16 @@ import { join } from "node:path";
 // The decisions are unit-tested in src/lib (merge-reconcile, merge-skip); these pin the wiring.
 const grid = readFileSync(join(__dirname, "../schedule-grid.tsx"), "utf8");
 const dialog = readFileSync(join(__dirname, "../merge-file-dialog.tsx"), "utf8");
+// Card #1018 L2b: the rows moved into the Discrepancies window, unchanged; they edit its draft.
+const disc = readFileSync(join(__dirname, "../merge-discrepancies-dialog.tsx"), "utf8");
+const lib = readFileSync(join(__dirname, "../../lib/merge-reconcile.ts"), "utf8");
 const body = (src: string, start: string, end: string) => { const i = src.indexOf(start); expect(i).toBeGreaterThan(-1); return src.slice(i, src.indexOf(end, i)); };
-const block = () => body(dialog, "data-merge-reconcile", "data-merge-asks");
+const block = () => body(disc, "data-merge-reconcile", "data-merge-disc-foot");
 
 describe("the reconcile list", () => {
   it("one block, one row per question, no Remember checkbox and no per-block Compare buttons", () => {
     const b = block();
-    expect(b).toContain("Reconcile the following discrepancies:");
+    expect(disc).toContain("Reconcile the following discrepancies:");
     expect(b).not.toContain('type="checkbox"');
     for (const gone of ["Compare with these columns", "Compare with these codes", "Compare with these names", ">Compare again</button>", "Leave unread", "Leave unmatched", "Ignore this column"]) {
       expect(dialog).not.toContain(gone);
@@ -35,11 +38,13 @@ describe("the reconcile list", () => {
     expect(date).not.toContain("Don't import");
     expect(date).not.toContain("MERGE_SKIP");
   });
-  it("rows come from the kept review; Show waits for a choice on each", () => {
+  it("rows come from the kept review; Show opens the window while a row is unanswered (L2b)", () => {
     expect(dialog).toMatch(/const askRows = kept \? reconcileRows\(reconcileQ\(kept\), rstate\) : \[\];/);
     expect(dialog).toMatch(/const left = rowsLeft\(askRows\);/);
-    expect(body(dialog, "const showOff =", ";")).toContain("left > 0");
-    expect(body(dialog, "async function showNow(", "\n  }\n")).toMatch(/\|\| left > 0\) return;/);
+    // Card #1018 L2b: Show stays on and opens the Discrepancies window instead.
+    expect(body(dialog, "const showOff =", ";")).not.toContain("left > 0");
+    expect(body(dialog, "async function showNow(", "\n  }\n")).toContain('if (showAction({ left, reviewCurrent: review !== null }) === "open") { setDiscOpen(true); return; }');
+    expect(disc).toContain("const rows = reconcileRows(reconcileQ(kept), draft);");
     // P3c (#1011): the line says a clash first, else how many are left.
     expect(body(dialog, "data-merge-asks", "</div>")).toMatch(/left > 0 \? footerText\(askRows\)/);
   });
@@ -47,7 +52,7 @@ describe("the reconcile list", () => {
     const p = body(dialog, "async function post(", "\n  }\n");
     expect(p).toMatch(/const stillChosenCols = \(kept\?\.unmatched \?\? \[\]\)\.filter\(\(u\) => columns\[u\.header\] !== undefined && !rv\.unmatched\.some/);
     expect(p).toMatch(/const unmatched = \[\.\.\.rv\.unmatched, \.\.\.stillChosenCols\];/);
-    expect(p).toMatch(/setKept\(\{ unmatched, /);
+    expect(p).toMatch(/const nextKept = \{ unmatched, [^\n]*\n\s*setKept\(nextKept\);/);
   });
   it("without permission to edit Settings: one gray line, nothing remembered", () => {
     expect(block()).toContain("Your pairings apply to this merge only: remembering them needs permission to edit Settings.");
@@ -101,13 +106,13 @@ describe("P3c: Don't import remembered, cells not imported, two columns on one t
   it("the remembered Don't import texts ride the kept review into the pairings sent (expect \"!skip\")", () => {
     const p = body(dialog, "async function post(", "\n  }\n");
     expect(p).toMatch(/skipTexts: kept\.skipTexts,\n\s*\}\) : \[\];/);
-    expect(p).toMatch(/setKept\(\{ unmatched, [^\n]*skipTexts: rv\.skipTexts,/);
+    expect(p).toMatch(/const nextKept = \{ unmatched, [^\n]*skipTexts: rv\.skipTexts,/);
   });
   it("#1011 W2: the server's duplicate verdict is keyed on the columns this compare was sent, from its own rows only", () => {
     const p = body(dialog, "async function post(", "\n  }\n");
     // Review #7123: verdicts come from this compare's own rows (rv.unmatched), never kept ones.
-    expect(p).toMatch(/dupAt: duplicateVerdicts\(rv\.unmatched, unmatched, columns\) \}\);/);
-    expect(dialog).toMatch(/dateSheets: k\.headers\.filter\(\(h\) => h\.dateCols\.length > 1\), dupAt: k\.dupAt \};/);
+    expect(p).toMatch(/dupAt: duplicateVerdicts\(rv\.unmatched, unmatched, columns\) \};/);
+    expect(lib).toMatch(/dateSheets: k\.headers\.filter\(\(h\) => h\.dateCols\.length > 1\), dupAt: k\.dupAt \};/);
   });
   it("#1011: a clashing column row says so in amber instead of its note", () => {
     const row = body(block(), 'data-merge-row="column"', "</label>");

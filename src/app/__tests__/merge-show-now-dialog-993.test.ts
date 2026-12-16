@@ -6,6 +6,7 @@ import { join } from "node:path";
 // The decisions are unit-tested in src/lib (merge-show-now, file-change-jump); these pin the wiring.
 const grid = readFileSync(join(__dirname, "../schedule-grid.tsx"), "utf8");
 const dialog = readFileSync(join(__dirname, "../merge-file-dialog.tsx"), "utf8");
+const disc = readFileSync(join(__dirname, "../merge-discrepancies-dialog.tsx"), "utf8");
 const body = (src: string, start: string, end: string) => { const i = src.indexOf(start); expect(i).toBeGreaterThan(-1); return src.slice(i, src.indexOf(end, i)); };
 
 describe("the merge window's Show on schedule", () => {
@@ -26,14 +27,17 @@ describe("the merge window's Show on schedule", () => {
   });
   it("compares, then stages only its own reply, and only when nothing must be answered", () => {
     const s = body(dialog, "async function showNow(", "\n  }\n");
-    expect(s).toMatch(/const rv = await post\(\);/);
-    expect(s).toMatch(/if \(!rv \|\| !mounted\.current \|\| stageAt !== stageSeq\.current\) return;/);
+    expect(s).toMatch(/const r = await post\(\);/);
+    expect(s).toMatch(/if \(!r \|\| !mounted\.current \|\| stageAt !== stageSeq\.current\) return;/);
+    // Card #1018 L2b: questions the reply leaves (with the answers it was sent) open the window, no stage.
+    expect(s).toMatch(/if \(replyRowsLeft\(r\.kept, r\.sent\) > 0\) \{ setDiscOpen\(true\); return; \}\n\s*const rv = r\.rv;/);
+    expect(s.indexOf("replyRowsLeft(")).toBeLessThan(s.indexOf("await stage(rv)"));
     expect(s).toMatch(/if \(!mayStage\(needsAnswer\(rv, \{ codes, names, dateCols \}\), false\)\) return;/);
     expect(s).toMatch(/await stage\(rv\);/);
     // post() hands back its own review, or null when stale, refused or lost.
     const p = body(dialog, "async function post(", "\n  }\n");
-    expect(p).toMatch(/Promise<Review \| null>/);
-    expect(p).toMatch(/return rv;/);
+    expect(p).toMatch(/Promise<\{ rv: Review; kept: NonNullable<typeof kept>; sent: ReconcileState \} \| null>/);
+    expect(p).toMatch(/return \{ rv, kept: nextKept, sent: \{ codes, names, columns, dateCols \} \};/);
   });
   it("review #7074: a name typed while the file is read stops Show (its stage would send the old name)", () => {
     const s = body(dialog, "async function showNow(", "\n  }\n");
@@ -41,7 +45,7 @@ describe("the merge window's Show on schedule", () => {
     const cap = s.indexOf("const stageAt = stageSeq.current;");
     expect(cap).toBeGreaterThan(-1);
     expect(cap).toBeLessThan(s.indexOf("await post()"));
-    expect(s).toMatch(/if \(!rv \|\| !mounted\.current \|\| stageAt !== stageSeq\.current\) return;/);
+    expect(s).toMatch(/if \(!r \|\| !mounted\.current \|\| stageAt !== stageSeq\.current\) return;/);
     // The name box moves that sequence (and is the only input change that does not call invalidate()).
     expect(body(dialog, "maxLength={80}", "/>")).toMatch(/stageSeq\.current\+\+;/);
   });
@@ -68,8 +72,9 @@ describe("the merge window's Show on schedule", () => {
     expect(dialog).not.toContain("data-merge-show-without");
     expect(dialog).not.toMatch(/showNow\(true\)/);
   });
-  it("the date column choice is a row of the reconcile list, outside the review table", () => {
-    expect(dialog.indexOf('data-merge-row="date"')).toBeGreaterThan(dialog.indexOf("data-merge-reconcile"));
+  it("the date column choice is a row of the reconcile list (card #1018 L2b: in the Discrepancies window)", () => {
+    expect(disc.indexOf('data-merge-row="date"')).toBeGreaterThan(disc.indexOf("data-merge-reconcile"));
+    expect(dialog).not.toContain('data-merge-row="date"');
   });
   it("card #993 P5-3: no review table, no Apply and no second Show row", () => {
     expect(dialog).not.toMatch(/<table|async function apply\(|stage\(review, "stay"\)/);
@@ -100,5 +105,56 @@ describe("the grid after Show on schedule", () => {
     expect(f).toMatch(/jumpToDate\(c\.date\)/);
     // After the month's own scroll to its first day, so the jump wins.
     expect(grid.indexOf("const step = jumpStep(")).toBeGreaterThan(grid.indexOf('tr[data-date="${firstOfMonth}"]'));
+  });
+});
+
+// Card #1018 L2b (mockup M1b rev 4, approved): the Discrepancies window's wiring. The rules are
+// unit-tested in src/lib/__tests__/merge-discrepancies-1018.test.ts.
+describe("the Discrepancies window", () => {
+  it("only a Show click opens it: before a request while the shown review's rows are unanswered, or from the reply", () => {
+    expect(dialog.match(/setDiscOpen\(true\)/g)).toHaveLength(2);
+    const s = body(dialog, "async function showNow(", "\n  }\n");
+    expect(s.indexOf('=== "open") { setDiscOpen(true); return; }')).toBeLessThan(s.indexOf("await post()"));
+    // More ▾'s compare never opens it.
+    expect(body(dialog, "const openMore = () => {", "};")).not.toContain("setDiscOpen");
+  });
+  it("is drawn beside the Merge box, which is inert while it is open", () => {
+    expect(dialog).toMatch(/role="dialog" aria-label="Merge with file" inert=\{discOpen\}>/);
+    const w = body(dialog, "{discOpen && kept && (", "/>");
+    expect(w).toContain("<MergeDiscrepanciesDialog kept={kept} answers={rstate}");
+    expect(w).toContain("onSave={saveDisc} onCancel={cancelDisc}");
+    // After the box's closing tag, inside the Merge overlay.
+    const tail = dialog.slice(dialog.indexOf("onUndone={() => (onUndone ? onUndone() : window.location.reload())} />"));
+    expect(tail.indexOf("      </div>\n")).toBeLessThan(tail.indexOf("{discOpen && kept && ("));
+  });
+  it("Escape closes only the window; a click on its dim area reaches neither it nor the Merge overlay", () => {
+    expect(dialog).toContain("useEscape(() => { if (!pairingsOpen && !historyOpen && !moreOpen && !discOpen) close(); });");
+    expect(disc).toContain("useEscape(onCancel);");
+    const ov = body(disc, "<div data-merge-disc-overlay", "\n");
+    expect(ov).toContain("onClick={(e) => e.stopPropagation()}");
+    expect(ov).toContain("z-[60]");
+  });
+  it("edits a draft taken once; Save hands it back (gray while rows are left), Cancel drops it", () => {
+    expect(disc).toContain("const [draft, setDraft] = useState<ReconcileState>(() => copy(answers));");
+    expect(disc).not.toMatch(/invalidate|setCodes|setNames|setColumns|setDateCols/);
+    expect(body(disc, "<button data-merge-disc-save", "</button>")).toMatch(/disabled=\{foot\.saveOff\} onClick=\{\(\) => onSave\(draft\)\}/);
+    expect(body(disc, "<button data-merge-disc-cancel", "</button>")).toContain("onClick={onCancel}");
+    const save = body(dialog, "const saveDisc = (draft: ReconcileState) => {", "\n  };\n");
+    expect(save).toMatch(/if \(answersChanged\(draft, rstate\)\) \{\n\s*invalidate\(\);/);
+    for (const k of ["setCodes({ ...draft.codes })", "setNames({ ...draft.names })", "setColumns({ ...draft.columns })", "setDateCols({ ...draft.dateCols })"]) expect(save).toContain(k);
+    expect(body(dialog, "const cancelDisc = () =>", ";\n")).not.toMatch(/set(Codes|Names|Columns|DateCols)|invalidate/);
+  });
+  it("only the list scrolls; the title and the buttons stay put", () => {
+    expect(body(disc, "<div ref={boxRef} data-merge-disc", ">")).toContain("flex max-h-[86vh] w-[500px] max-w-[92vw] flex-col");
+    expect(body(disc, "<div data-merge-reconcile", ">")).toContain("min-h-0 flex-1 overflow-y-auto");
+  });
+  it("focus: the first unanswered question on open, Tab wraps inside, Show after close", () => {
+    expect(disc).toContain(`querySelector<HTMLSelectElement>('[data-answered="false"] select')`);
+    expect(disc).toContain("onKeyDown={trap}");
+    expect(body(disc, "const trap = ", "\n  };\n")).toMatch(/last\.focus\(\)[\s\S]*first\.focus\(\)/);
+    expect(dialog.match(/requestAnimationFrame\(\(\) => showRef\.current\?\.focus\(\)\)/g)).toHaveLength(2);
+  });
+  it("a new file closes it", () => {
+    expect(body(dialog, "function pickFile(", "\n  }\n")).toContain("setDiscOpen(false); invalidate();");
   });
 });

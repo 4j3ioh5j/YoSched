@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useEscape } from "@/lib/use-escape";
 import MergePairingsDialog from "./merge-pairings-dialog";
-import { PairSelect } from "./pair-select";
+import { MergeDiscrepanciesDialog } from "./merge-discrepancies-dialog";
 import { browserExportEnv, startDownloads, type ExportOutcome } from "@/lib/save-export";
 import { MergeHistoryDialog } from "./merge-history";
 import type { ReviewPick } from "@/lib/merge-review";
@@ -23,13 +23,13 @@ import { changesWord } from "@/lib/merge-preview-text";
 import { MAX_RANGE_DAYS, chipMonths, clickChip, inSpan, monthLabel, parseYmList, sameYm, spanOf, spanRange, tooLong, wholeMonthsSpan, yearChoices, yearRange, ymKey, type Span, type Ym } from "@/lib/merge-months";
 import { afterStage, agreedRecorded, makeStageKeys, mayStage, moreMenuReads, mustAnswer, needText, needsAnswer } from "@/lib/merge-show-now";
 import { parseIdentity, resolveIdentity, type FileChoice, type IdentReply } from "@/lib/merge-file-name";
-import { chipDim, exportBox, fileBadge, importMeta, dateColumnLabels, pairingsCountOf } from "@/lib/merge-dialog-look";
+import { chipDim, exportBox, fileBadge, importMeta, pairingsCountOf } from "@/lib/merge-dialog-look";
 import { MergeMoreMenu, type MoreItem } from "./merge-more-menu";
 import { useSchedHref } from "./schedule-providers";
 import { useTimeZone } from "./time-zone-provider";
 import { keepPickedNames, listsOnlyText, noColumnText, type NoColumn, type OnlyInLists } from "@/lib/merge-dialog-text";
-import { NOT_KEPT_TEXT, conflictText, duplicateVerdicts, footerText, forgetChangedPairings, notKeptWhy, pairingsToRemember, reconcileRows, rowsLeft, type ChangedPairing, type ReconcileInput } from "@/lib/merge-reconcile";
-import { MERGE_SKIP } from "@/lib/merge-skip";
+import { duplicateVerdicts, footerText, forgetChangedPairings, pairingsToRemember, reconcileQ, reconcileRows, rowsLeft, type ChangedPairing, type ReconcileState } from "@/lib/merge-reconcile";
+import { answersChanged, replyRowsLeft, showAction } from "@/lib/merge-discrepancies";
 
 type Warning = { kind: string; id: string; blocking: boolean; message: string };
 type UnknownCode = { text: string; normalized: string; cells: { sheet: string; row: number; col: number }[] };
@@ -86,20 +86,7 @@ const DROP = "flex items-center gap-[14px] rounded-[10px] border-2 border-dashed
 function FileIcon({ text, empty }: { text: string; empty?: boolean }) {
   return <div aria-hidden className={`flex h-[46px] w-[38px] shrink-0 items-end justify-center rounded-[5px] pb-[5px] text-[11px] font-bold ${empty ? "bg-[#334155] text-[#64748b]" : "bg-[#14532d] text-[#bbf7d0]"}`}>{text}</div>;
 }
-/** Card #1018 L2: one question of the M1b step (mockup .q): text left, the menu right. */
-const Q = "mt-2 flex flex-wrap items-center gap-x-[10px] gap-y-1 rounded-lg border border-[#334155] bg-[#0f172a] px-3 py-[10px] text-[13px] text-[#e2e8f0]";
-/** Card #1018 L2: what the mockup leaves off the row (how many cells, which sheets), on hover instead. */
-function cellsTitle(cells: number | null, sheets: readonly string[]): string {
-  const parts: string[] = [];
-  if (cells !== null) parts.push(`${cells} ${cells === 1 ? "cell" : "cells"}`);
-  if (sheets.length > 0) parts.push(sheets.join(", "));
-  return parts.join(" · ");
-}
 const BTN = "px-3 py-1.5 text-xs rounded disabled:opacity-40";
-/** Card #993 P3b: what the file asks, from the dialog's kept copy of the last review. */
-function reconcileQ(k: Pick<Review, "unknownCodes" | "unknownNames" | "unmatched" | "headers"> & { dupAt?: Record<string, string> }): ReconcileInput {
-  return { unknownCodes: k.unknownCodes ?? [], unknownNames: k.unknownNames ?? [], unmatched: k.unmatched, dateSheets: k.headers.filter((h) => h.dateCols.length > 1), dupAt: k.dupAt };
-}
 
 export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onUndone, staff, shiftTypes }: {
   onClose: () => void;
@@ -186,6 +173,9 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
   const { zone } = useTimeZone();
   /** Card #993 P3c-2: the Pairings list, stacked above this dialog (which ignores Escape while it is open). */
   const [pairingsOpen, setPairingsOpen] = useState(false);
+  // Card #1018 L2b: the Discrepancies window is open (only a Show click opens it).
+  const [discOpen, setDiscOpen] = useState(false);
+  const showRef = useRef<HTMLButtonElement | null>(null);
   const [pairingsCount, setPairingsCount] = useState<number | null>(null);
   /** Card #1018 L1: the menu's count and the Pairings window's count share one sequence; the newest read wins. */
   const pcSeq = useRef(0);
@@ -231,7 +221,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
 
   // Card #993 P5-3: nothing here changes the schedule (an Undo is the page's own onUndone).
   const close = () => { abort.current?.abort(); fmAbort.current?.abort(); onClose(); };
-  useEscape(() => { if (!pairingsOpen && !historyOpen && !moreOpen) close(); });
+  useEscape(() => { if (!pairingsOpen && !historyOpen && !moreOpen && !discOpen) close(); });
 
   useEffect(() => {
     let live = true;
@@ -325,7 +315,9 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
   }
 
   /** The review it read, or null when it was stale, refused or lost (card #993 P3a: Show acts on its own reply). */
-  async function post(): Promise<Review | null> {
+  /** The review, the questions kept from it, and the answers this request sent (card #1018 L2b:
+   *  Show decides from the reply's own questions, never from state set meanwhile). */
+  async function post(): Promise<{ rv: Review; kept: NonNullable<typeof kept>; sent: ReconcileState } | null> {
     if (!file || !range.start || !range.end) return null;
     const my = ++seq.current;
     abort.current?.abort();
@@ -381,10 +373,11 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
       const unmatched = [...rv.unmatched, ...stillChosenCols];
       // Card #1011 (review #7115 W2): the server's "two columns on one target" verdict, keyed on the
       // column choices this compare was sent: it holds until one of them changes.
-      setKept({ unmatched, columnChoices: rv.columnChoices, staffAliases: rv.staffAliases, mayRemember: rv.mayRemember, headers: rv.headers, unknownCodes, codeAliases: rv.codeAliases, unknownNames: shownNames.shown, hiddenNames: shownNames.hidden, skipTexts: rv.skipTexts, dupAt: duplicateVerdicts(rv.unmatched, unmatched, columns) });
+      const nextKept = { unmatched, columnChoices: rv.columnChoices, staffAliases: rv.staffAliases, mayRemember: rv.mayRemember, headers: rv.headers, unknownCodes, codeAliases: rv.codeAliases, unknownNames: shownNames.shown, hiddenNames: shownNames.hidden, skipTexts: rv.skipTexts, dupAt: duplicateVerdicts(rv.unmatched, unmatched, columns) };
+      setKept(nextKept);
       setNotice(null);
       setStageNote(null);
-      return rv;
+      return { rv, kept: nextKept, sent: { codes, names, columns, dateCols } };
     } catch (e) {
       if (my === seq.current && mounted.current && !(e instanceof DOMException && e.name === "AbortError")) {
         setError(e instanceof Error ? e.message : "The review failed.");
@@ -470,15 +463,37 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
   /** Card #993 P3a: compare, then show the changes on the schedule and close, unless the file asks
    *  something first. P3b: every row above needs a choice first ("Don't import" is one). */
   async function showNow() {
-    if (!file || !idReady || !named || busy || staging || saving || long || left > 0) return;
+    if (!file || !idReady || !named || busy || staging || saving || long) return;
+    // Card #1018 L2b: questions left on the shown review open the Discrepancies window, no request.
+    // Review #7279 W1: only while that review belongs to the current inputs (every input change drops
+    // it); questions kept from older inputs are compared again first.
+    if (showAction({ left, reviewCurrent: review !== null }) === "open") { setDiscOpen(true); return; }
     // A name typed while the file is read moves stageSeq, not seq: this click's stage would still
     // send the old name (review #7074), so it stops and Show is clicked again.
     const stageAt = stageSeq.current;
-    const rv = await post();
-    if (!rv || !mounted.current || stageAt !== stageSeq.current) return;
+    const r = await post();
+    if (!r || !mounted.current || stageAt !== stageSeq.current) return;
+    // The reply's own questions, with the answers this request sent.
+    if (replyRowsLeft(r.kept, r.sent) > 0) { setDiscOpen(true); return; }
+    const rv = r.rv;
     if (!mayStage(needsAnswer(rv, { codes, names, dateCols }), false)) return; // the dialog stays with the questions
     await stage(rv);
   }
+
+  /** Card #1018 L2b: Save hands the window's draft back; the review is compared again only when an
+   *  answer changed (Show then sends the new answers). Cancel drops the draft. Focus goes back to Show. */
+  const saveDisc = (draft: ReconcileState) => {
+    setDiscOpen(false);
+    if (answersChanged(draft, rstate)) {
+      invalidate();
+      setCodes({ ...draft.codes });
+      setNames({ ...draft.names });
+      setColumns({ ...draft.columns });
+      setDateCols({ ...draft.dateCols });
+    }
+    requestAnimationFrame(() => showRef.current?.focus());
+  };
+  const cancelDisc = () => { setDiscOpen(false); requestAnimationFrame(() => showRef.current?.focus()); };
 
 
   /** The download's own form (card #842: the preview sends the very same one). */
@@ -594,30 +609,14 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
   /** A new upload, from the file input or a drop on the Import file box (card #1018 L1): everything
    *  read for the last one is dropped, then the new one is read. */
   function pickFile(f: File | null) {
-    invalidate(); setColumns({}); setDateCols({}); setKept(null); setCodes({}); setNames({}); setRememberNote(null); notRememberedRef.current = null; setIdent(null); setChoice(null); setChanging(false); setFile(f); void readFileMonths(f);
+    setDiscOpen(false); invalidate(); setColumns({}); setDateCols({}); setKept(null); setCodes({}); setNames({}); setRememberNote(null); notRememberedRef.current = null; setIdent(null); setChoice(null); setChanging(false); setFile(f); void readFileMonths(f);
   }
   const need = review ? needsAnswer(review, { codes, names, dateCols }) : null;
   // Card #993 P3b: one row per question; Show waits for a choice on each ("Don't import" is one).
   const rstate = { codes, names, columns, dateCols };
   const askRows = kept ? reconcileRows(reconcileQ(kept), rstate) : [];
   const left = rowsLeft(askRows);
-  /** Card #1018 L2: mockup M1b is "one short step": while the file asks something, only the questions
-   *  and the bottom row are drawn. The same askRows gate Show, so the two cannot disagree. */
-  const asking = !!kept && askRows.length > 0;
-  const reconcileRef = useRef<HTMLDivElement | null>(null);
-  const wasAsking = useRef(false);
-  // Card #1018 L2: focus the first unanswered question when the step appears (review #7260); the
-  // focused Show was in the part that stays, so nothing else would move it. A review the open More ▾
-  // started may reveal the questions: the menu keeps focus then (review #7262 W1).
-  useEffect(() => {
-    if (asking && !wasAsking.current && !moreOpen) {
-      const box = reconcileRef.current;
-      const el = box?.querySelector<HTMLSelectElement>('[data-answered="false"] select') ?? box?.querySelector<HTMLSelectElement>("select");
-      el?.focus();
-    }
-    wasAsking.current = asking;
-  }, [asking, moreOpen]);
-  const showOff = !file || !idReady || !named || !range.start || !range.end || busy || staging || saving || long || left > 0;
+  const showOff = !file || !idReady || !named || !range.start || !range.end || busy || staging || saving || long;
   // Card #624: nothing compared yet (a date column to choose): no Download.
   const notCompared = review?.compared === false;
   /** Card #993 P5-3: opening More ▾ reads what its items need: the review (details, downloads not
@@ -661,13 +660,12 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
   return (
     <div data-print-hide className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={close}>
       {/* Card #1018 L1: the approved mockup M1 (template.html .dlg): 560px, exact hexes. */}
-      <div className="w-[560px] max-w-[95vw] max-h-[90vh] overflow-y-auto rounded-xl border border-[#334155] bg-[#111827] px-[22px] py-5 shadow-[0_20px_50px_rgba(0,0,0,.5)] text-[#e2e8f0]" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Merge with file">
+      <div className="w-[560px] max-w-[95vw] max-h-[90vh] overflow-y-auto rounded-xl border border-[#334155] bg-[#111827] px-[22px] py-5 shadow-[0_20px_50px_rgba(0,0,0,.5)] text-[#e2e8f0]" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Merge with file" inert={discOpen}>
         <div className="flex items-center justify-between">
           <h2 className="text-[18px] font-semibold text-[#e2e8f0]">Merge with file</h2>
           <button type="button" className="rounded-md bg-[#334155] px-2.5 py-1 text-[12px] font-medium text-[#cbd5e1] hover:bg-[#475569]" onClick={close}>Close</button>
         </div>
 
-        {!asking && (<>
         {/* Card #1018 L1: Import file (mockup .drop). The box is the file input's label, so a click or the
             keyboard (the input stays focusable, sr-only) opens the browser's picker; a drop runs the same pickFile. */}
         <div className="mt-[14px]" data-merge-import>
@@ -771,7 +769,6 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
             )}
           </div>
         )}
-        </>)}
 
         {/* Notes, panels and the reconcile rows sit above the bottom row. */}
         <div className="mt-4 space-y-3 empty:hidden">
@@ -872,72 +869,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
             )}
           </div>
         )}
-        {asking && kept && (
-          <div data-merge-reconcile ref={reconcileRef}>
-            <p className="mb-4 mt-[10px] text-[13px] text-[#94a3b8]">Reconcile the following discrepancies:</p>
-            {askRows.map((row) => {
-              const why = notKeptWhy(row, rstate, { mayRemember: !!kept.mayRemember, headers: kept.headers });
-              const note = why && why !== "no-permission" ? <span className="basis-full text-[12px] text-[#64748b]">{NOT_KEPT_TEXT[why]}</span> : null;
-              if (row.kind === "shift" || row.kind === "staff") {
-                const isShift = row.kind === "shift";
-                const u = (isShift ? kept.unknownCodes : kept.unknownNames)?.find((x) => x.normalized === row.key);
-                const value = (isShift ? codes : names)[row.key] ?? "";
-                const set = isShift ? setCodes : setNames;
-                const options = [
-                  { value: "", label: "Choose…" },
-                  ...(isShift ? shiftTypes.map((t) => ({ value: t.id, label: t.code })) : staff.map((p) => ({ value: p.id, label: p.initials }))),
-                  { value: MERGE_SKIP, label: "Don't import" },
-                ];
-                return (
-                  <label key={`${row.kind}:${row.key}`} data-merge-row={row.kind} data-answered={row.answered} className={Q}>
-                    <span>Pair {isShift ? "shift" : "staff"}</span>
-                    <b title={cellsTitle(u ? u.cells.length : null, [...new Set((u?.cells ?? []).map((c) => c.sheet))])}>&quot;{row.text}&quot;</b>
-                    <span>with</span>
-                    <PairSelect value={value} none="" options={options} onChange={(v) => { invalidate(); set((c) => { const n = { ...c }; if (v === "") delete n[row.key]; else n[row.key] = v; return n; }); }} />
-                    {note}
-                  </label>
-                );
-              }
-              if (row.kind === "column") {
-                const none = JSON.stringify("");
-                const options = [
-                  { value: none, label: "Choose…" },
-                  ...staff.map((x) => ({ value: JSON.stringify({ kind: "staff", staffId: x.id }), label: x.initials })),
-                  ...shiftTypes.filter((x) => x.dedicatedColumn).map((x) => ({ value: JSON.stringify({ kind: "ded", shiftTypeId: x.id }), label: `${x.code} column` })),
-                  ...(kept.columnChoices?.lists ?? []).map((c) => ({ value: JSON.stringify({ kind: "agg", aggId: c.id }), label: `${c.label} list column` })),
-                  ...(kept.columnChoices?.counts ?? []).map((c) => ({ value: JSON.stringify({ kind: "count", countId: c.id }), label: `${c.label} count column` })),
-                  { value: JSON.stringify({ kind: "ignore" }), label: "Don't import" },
-                ];
-                return (
-                  <label key={`column:${row.key}`} data-merge-row="column" data-answered={row.answered} className={Q}>
-                    <span>Pair column</span>
-                    <b title={cellsTitle(null, row.sheets)}>&quot;{row.text}&quot;</b>
-                    <span>with</span>
-                    <PairSelect value={JSON.stringify(columns[row.key] ?? "")} none={none} options={options} onChange={(s) => { const v = JSON.parse(s); invalidate(); setColumns((c) => { const n = { ...c }; if (v === "") delete n[row.key]; else n[row.key] = v; return n; }); }} />
-                    {row.conflict ? <span data-merge-conflict className="basis-full text-[12px] text-[#fbbf24]">{conflictText(row.conflict)}</span> : note}
-                  </label>
-                );
-              }
-              // Date row (card #1018 L2): "Pair Date with [column ▾]": which of the sheet's columns holds the dates.
-              const h = kept.headers.find((x) => x.sheet === row.key);
-              const labels = h ? dateColumnLabels(h.headers, h.dateCols) : [];
-              const options = [
-                { value: "", label: "Choose…" },
-                ...(h?.dateCols ?? []).map((c, i) => ({ value: String(c), label: labels[i] })),
-              ];
-              return (
-                <label key={`date:${row.key}`} data-merge-row="date" data-answered={row.answered} className={Q}>
-                  <span>Pair</span><b>Date</b>{kept.headers.length > 1 && <span>on sheet &quot;{row.text}&quot;</span>}
-                  <span>with</span>
-                  <PairSelect value={dateCols[row.key] === undefined ? "" : String(dateCols[row.key])} none="" options={options} onChange={(v) => { invalidate(); setDateCols((d) => { const n = { ...d }; if (v === "") delete n[row.key]; else n[row.key] = Number(v); return n; }); }} />
-                </label>
-              );
-            })}
-            {rememberNote && <p className="mt-2 text-[12px] text-[#fbbf24]">{rememberNote}</p>}
-            {!kept.mayRemember && <p className="mt-2 text-[12px] text-[#64748b]">Your pairings apply to this merge only: remembering them needs permission to edit Settings.</p>}
-          </div>
-        )}
-        {kept && askRows.length === 0 && rememberNote && <p className="text-xs text-amber-300">{rememberNote}</p>}
+        {kept && rememberNote && <p className="text-xs text-amber-300">{rememberNote}</p>}
         {file && (left > 0 || (need !== null && mustAnswer(need))) && (
           <p data-merge-asks className="text-[12px] text-[#64748b]">{need?.nothingCompared ? needText(need) : left > 0 ? footerText(askRows) : need && mustAnswer(need) ? needText(need) : ""}</p>
         )}
@@ -946,7 +878,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
         {/* Card #1018 L1: the mockup's bottom row (.go): the one Show button, and More ▾ (portaled menu). */}
         <div data-merge-go className="mt-5 flex items-center gap-3">
           {/* Card #993 P3a: one button compares and shows the changes on the schedule. */}
-          <button data-merge-show-now type="button" className="rounded-lg bg-[#c2410c] px-4 py-[9px] text-[14px] font-semibold text-[#ffedd5] hover:bg-[#9a3412] disabled:opacity-40 disabled:hover:bg-[#c2410c]" disabled={showOff} onClick={() => void showNow()}>
+          <button ref={showRef} data-merge-show-now type="button" className="rounded-lg bg-[#c2410c] px-4 py-[9px] text-[14px] font-semibold text-[#ffedd5] hover:bg-[#9a3412] disabled:opacity-40 disabled:hover:bg-[#c2410c]" disabled={showOff} onClick={() => void showNow()}>
             {busy ? "Reading…" : staging ? "Storing…" : "Show on schedule"}
           </button>
           {/* Card #993 P5-3: what the second screen held. Opening it reads what its items need. */}
@@ -963,6 +895,11 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
             onUndone={() => (onUndone ? onUndone() : window.location.reload())} />
         )}
       </div>
+      {/* Card #1018 L2b: beside the box, not in it: the box is inert while the window is open. */}
+      {discOpen && kept && (
+        <MergeDiscrepanciesDialog kept={kept} answers={rstate} staff={staff} shiftTypes={shiftTypes} rememberNote={rememberNote}
+          onSave={saveDisc} onCancel={cancelDisc} />
+      )}
     </div>
   );
 }

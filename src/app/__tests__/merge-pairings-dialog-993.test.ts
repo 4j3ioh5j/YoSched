@@ -108,10 +108,11 @@ describe("opened from the merge dialog's More ▾", () => {
     expect(more()).toMatch(/data: "data-merge-pairings", label: <>Pairings…\{pairingsCount !== null && <small className="text-\[#64748b\]"> · \{pairingsCount\}<\/small>\}<\/>, onSelect: \(\) => setPairingsOpen\(true\) \}/);
     expect(more()).toContain('label: "Save these columns as a layout"');
     expect(dialog.match(/Save these columns as a layout/g)).toHaveLength(1);
-    expect(body(dialog, "data-merge-reconcile", "data-merge-asks")).not.toContain("Save these columns");
+    // Card #1018 L2b: the rows are in the Discrepancies window, which has no such button.
+    expect(readFileSync(join(__dirname, "../merge-discrepancies-dialog.tsx"), "utf8")).not.toContain("Save these columns");
   });
   it("the dialog ignores Escape while the list is open; closing after a change invalidates the review", () => {
-    expect(dialog).toContain("useEscape(() => { if (!pairingsOpen && !historyOpen && !moreOpen) close(); });");
+    expect(dialog).toContain("useEscape(() => { if (!pairingsOpen && !historyOpen && !moreOpen && !discOpen) close(); });");
     expect(dialog).not.toMatch(/useEscape\(close\)/);
     expect(dialog).toMatch(/<MergePairingsDialog staff=\{staff\} shiftTypes=\{shiftTypes\} onLoaded=\{pairingsLoaded\}\n\s*onClose=\{\(changed\) => \{ setPairingsOpen\(false\); if \(changed\.length\) forgetPairings\(changed\); \}\} \/>/);
     // Review #7143 W1: the upload's own choices for those texts and the stale remembered copies go too.
