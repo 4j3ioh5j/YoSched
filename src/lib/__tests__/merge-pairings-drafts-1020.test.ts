@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { SaveLedger, batchOf, draftAfterPick, draftKey, footText, reconcileDrafts, type Drafts } from "../merge-pairings-drafts";
+import { SaveLedger, settleReply, batchOf, draftAfterPick, draftKey, footText, reconcileDrafts, type Drafts } from "../merge-pairings-drafts";
 import type { PairingRow } from "../merge-pairing";
 import { forgetChangedPairings } from "../merge-reconcile";
 
@@ -195,5 +195,56 @@ describe("card #1020 review #7307: every close also reports rows someone else ch
     l.changedElsewhere([X]);
     l.settle(l.start([X]), "refused");
     expect(keys(l)).toEqual(["name|VISITOR"]);
+  });
+});
+
+describe("card #1023 (review #7311): a Save's reply is settled only after its body is read", () => {
+  const keys = (l: SaveLedger) => l.report().map((t) => draftKey(t.kind, t.normalized)).sort();
+  const X = { kind: "name" as const, normalized: "VISITOR" };
+  const Y = { kind: "name" as const, normalized: "ANN B" };
+  const REFUSED = [400, 403, 404, 405, 409];
+  /** A reply whose body arrives when `send` is called (headers first, body later). */
+  const slowReply = (status: number) => {
+    let send!: (b: unknown) => void;
+    const body = new Promise<unknown>((r) => { send = r; });
+    return { res: { ok: status >= 200 && status < 300, status, json: () => body }, send };
+  };
+
+  it("Cancel while a 409's body is still arriving reports the whole batch; afterwards, the 409's rows stay", async () => {
+    const l = new SaveLedger();
+    const t = l.start([X, Y]);
+    const { res, send } = slowReply(409);
+    const settled = settleReply(l, t, res, REFUSED);
+    await Promise.resolve();
+    expect(keys(l)).toEqual(["name|ANN B", "name|VISITOR"]); // the close in this moment
+    send({ error: "stale", stale: [{ kind: "name", normalized: "VISITOR" }] });
+    const out = await settled;
+    expect(out.stale).toEqual([X]);
+    expect(keys(l)).toEqual(["name|VISITOR"]);
+  });
+
+  it("a 200 settles as saved, other refusals as refused, anything else as maybe saved", async () => {
+    for (const [status, want] of [[200, ["name|VISITOR"]], [400, []], [404, []], [500, ["name|VISITOR"]]] as const) {
+      const l = new SaveLedger();
+      const t = l.start([X]);
+      const { res, send } = slowReply(status);
+      const p = settleReply(l, t, res, REFUSED);
+      send({});
+      await p;
+      expect(keys(l), String(status)).toEqual(want);
+    }
+  });
+
+  it("an unreadable body still settles; a 409's malformed rows are ignored; stale rows only from a 409", async () => {
+    const l = new SaveLedger();
+    const bad = settleReply(l, l.start([X]), { ok: false, status: 409, json: () => Promise.reject(new Error("cut off")) }, REFUSED);
+    expect((await bad).body).toBeNull();
+    expect(l.report()).toEqual([]);
+    const odd = await settleReply(l, l.start([Y]), { ok: false, status: 409, json: async () => ({ stale: [null, { kind: "x", normalized: "Q" }, { kind: "code", normalized: 7 }, { kind: "code", normalized: "PREOP" }] }) }, REFUSED);
+    expect(odd.stale).toEqual([{ kind: "code", normalized: "PREOP" }]);
+    const l2 = new SaveLedger();
+    const not409 = await settleReply(l2, l2.start([X]), { ok: false, status: 400, json: async () => ({ stale: [{ kind: "name", normalized: "VISITOR" }] }) }, REFUSED);
+    expect(not409.stale).toEqual([]);
+    expect(l2.report()).toEqual([]);
   });
 });

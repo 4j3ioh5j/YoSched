@@ -119,3 +119,26 @@ export class SaveLedger {
     return [...all.values()];
   }
 }
+
+/**
+ * Card #1023 (review #7311 W): a Save's reply, settled into the ledger. The body is read FIRST: until it
+ * is, the batch stays on its way, so a close while a 409's body is still arriving reports the whole
+ * batch (a 409's rows are always among the batch's). Then a 409's rows are recorded as changed elsewhere
+ * (review #7307), and only then is the batch settled. Returns the body (null if unreadable) and the
+ * 409's rows.
+ */
+export async function settleReply(
+  ledger: SaveLedger, token: number,
+  res: { ok: boolean; status: number; json(): Promise<unknown> },
+  refusedStatuses: readonly number[],
+): Promise<{ body: { error?: string; stale?: unknown; refused?: { kind: PairingKind; normalized: string } } | null; stale: ChangedPairing[] }> {
+  const body = (await res.json().catch(() => null)) as { error?: string; stale?: unknown; refused?: { kind: PairingKind; normalized: string } } | null;
+  const raw = res.status === 409 && body && Array.isArray(body.stale) ? (body.stale as unknown[]) : [];
+  const stale = raw.flatMap((x) => {
+    const r = x as { kind?: unknown; normalized?: unknown } | null;
+    return r && (r.kind === "code" || r.kind === "name") && typeof r.normalized === "string" ? [{ kind: r.kind, normalized: r.normalized } as ChangedPairing] : [];
+  });
+  ledger.changedElsewhere(stale);
+  ledger.settle(token, res.ok ? "saved" : refusedStatuses.includes(res.status) ? "refused" : "unknown");
+  return { body, stale };
+}

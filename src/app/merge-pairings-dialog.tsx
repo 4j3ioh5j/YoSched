@@ -23,7 +23,7 @@ import { useTimeZone } from "./time-zone-provider";
 import { PairSelect } from "./pair-select";
 import type { PairingRow } from "@/lib/merge-pairing";
 import type { ChangedPairing } from "@/lib/merge-reconcile";
-import { SaveLedger, batchOf, draftAfterPick, draftKey, footText, reconcileDrafts, type Draft } from "@/lib/merge-pairings-drafts";
+import { SaveLedger, batchOf, settleReply, draftAfterPick, draftKey, footText, reconcileDrafts, type Draft } from "@/lib/merge-pairings-drafts";
 type List = { mayEdit: boolean; codes: PairingRow[]; names: PairingRow[] };
 type Kind = "code" | "name";
 
@@ -191,13 +191,10 @@ export default function MergePairingsDialog({ staff, shiftTypes, onClose, onLoad
       await load();
       return;
     }
-    // Settled whatever the dialog shows now (even after Cancel): taken, refused, or maybe taken.
-    ledger.current.settle(token, res.ok ? "saved" : PAIRINGS_REFUSED_STATUSES.includes(res.status) ? "refused" : "unknown");
-    const b = await res.json().catch(() => null);
-    // Review #7307: a 409's rows were changed elsewhere; their drafts are dropped, and the Merge
-    // dialog's own choices for them are stale too: reported on close, whatever the reload does.
-    const stale = res.status === 409 && Array.isArray(b?.stale) ? (b.stale as { kind: Kind; normalized: string }[]).filter((x) => (x?.kind === "code" || x?.kind === "name") && typeof x.normalized === "string") : [];
-    ledger.current.changedElsewhere(stale);
+    // Settled whatever the dialog shows now (even after Cancel): taken, refused, or maybe taken. The
+    // body is read before the batch settles (card #1023), and a 409's rows count as changed elsewhere
+    // (review #7307): the Merge dialog's own choices for them are stale too.
+    const { body: b, stale } = await settleReply(ledger.current, token, res, PAIRINGS_REFUSED_STATUSES);
     if (my !== seq.current || !mounted.current) return;
     setSaving(false);
     if (res.ok) { close(); return; }
@@ -206,7 +203,7 @@ export default function MergePairingsDialog({ staff, shiftTypes, onClose, onLoad
       await load(stale.map((x) => draftKey(x.kind, x.normalized)));
       return;
     }
-    if (res.status === 400 && b?.refused) { setRowNote({ [draftKey(b.refused.kind, b.refused.normalized)]: b.error }); return; }
+    if (res.status === 400 && b?.refused) { setRowNote({ [draftKey(b.refused.kind, b.refused.normalized)]: b.error ?? `The server answered ${res.status}.` }); return; }
     if (res.status === 404 || res.status === 405) { setSaveError(PAIRINGS_OLD_SERVER_SAVE); return; }
     setSaveError(b?.error ?? `The server answered ${res.status}.`);
     if (!PAIRINGS_REFUSED_STATUSES.includes(res.status)) await load();

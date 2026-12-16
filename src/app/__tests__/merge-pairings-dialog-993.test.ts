@@ -72,7 +72,7 @@ describe("the Pairings dialog", () => {
     expect(load()).toContain("for (const k of stale) kept.delete(k);");
     expect(load()).toContain("const fixed = reconcileDrafts(kept, b as List);");
     expect(load()).toContain("marked.map((k) => [k, PAIRINGS_STALE])");
-    expect(s).toContain("if (res.status === 400 && b?.refused) { setRowNote({ [draftKey(b.refused.kind, b.refused.normalized)]: b.error }); return; }");
+    expect(s).toContain("if (res.status === 400 && b?.refused) { setRowNote({ [draftKey(b.refused.kind, b.refused.normalized)]: b.error ?? `The server answered ${res.status}.` }); return; }");
     expect(s).toContain("if (res.status === 404 || res.status === 405) { setSaveError(PAIRINGS_OLD_SERVER_SAVE); return; }");
     expect(pairings).toContain('export const PAIRINGS_REFUSED_STATUSES: readonly number[] = [400, 403, 404, 405, 409];');
   });
@@ -92,14 +92,17 @@ describe("the Pairings dialog", () => {
     const caught = s.slice(s.indexOf("} catch {"), s.indexOf("// Settled whatever"));
     expect(caught.indexOf('ledger.current.settle(token, "unknown");')).toBeLessThan(caught.indexOf("if (my !== seq.current"));
     const reply = s.slice(s.indexOf("// Settled whatever"));
-    expect(reply.indexOf('ledger.current.settle(token, res.ok ? "saved" : PAIRINGS_REFUSED_STATUSES.includes(res.status) ? "refused" : "unknown");')).toBeLessThan(reply.indexOf("if (my !== seq.current"));
+    // Card #1023: the reply is settled by settleReply (body first; tested in merge-pairings-drafts-1020.test.ts).
+    expect(reply.indexOf("await settleReply(ledger.current, token, res, PAIRINGS_REFUSED_STATUSES);")).toBeGreaterThan(-1);
+    expect(reply.indexOf("await settleReply(ledger.current, token, res, PAIRINGS_REFUSED_STATUSES);")).toBeLessThan(reply.indexOf("if (my !== seq.current"));
+    expect(reply).not.toContain("res.json(");
     expect(s).toContain("if (res.ok) { close(); return; }");
   });
   it("review #7307: a 409's rows are recorded as changed elsewhere before a late reply is dropped; every load feeds the ledger", () => {
     const s = save();
     const reply = s.slice(s.indexOf("// Settled whatever"));
-    expect(reply.indexOf("ledger.current.changedElsewhere(stale);")).toBeGreaterThan(-1);
-    expect(reply.indexOf("ledger.current.changedElsewhere(stale);")).toBeLessThan(reply.indexOf("if (my !== seq.current"));
+    expect(reply.indexOf("const { body: b, stale } = await settleReply(")).toBeGreaterThan(-1);
+    expect(reply.indexOf("const { body: b, stale } = await settleReply(")).toBeLessThan(reply.indexOf("if (my !== seq.current"));
     expect(load()).toContain("ledger.current.seen(b as List);");
     expect(load().indexOf("ledger.current.seen(b as List);")).toBeLessThan(load().indexOf("reconcileDrafts("));
   });
