@@ -109,11 +109,10 @@ describe("P3c: Don't import remembered, cells not imported, two columns on one t
     const row = body(block(), 'data-merge-row="column"', "</label>");
     expect(row).toContain("{row.conflict ? <span data-merge-conflict className=\"text-xs text-amber-300\">{conflictText(row.conflict)}</span> : note}");
   });
-  it("W4: the cells not imported reach the schedule when Show closes the dialog, and the stay note says them", () => {
+  it("W4: the cells not imported reach the schedule when Show closes the dialog (card #993 P5-3: Show always closes)", () => {
     const st = body(dialog, "async function stage(", "\n  }\n");
     expect(st).toMatch(/notImported = Number\(b\?\.notImported \?\? 0\) \|\| 0;/);
     expect(st).toMatch(/\.\.\.\(o\.close && notImported > 0 \? \{ notImported \} : \{\}\)/);
-    expect(st).toMatch(/notImported > 0 \? notImportedText\(notImported\) : "",/);
     // The schedule keeps one note for both (dismissed by its ×).
     expect(grid).toMatch(/const note = stagedMergeNote\(r\); if \(note\) setMergeNote\(note\);/);
     expect(grid).not.toMatch(/if \(r\.notRemembered\) setMergeNote\(r\.notRemembered\);/);

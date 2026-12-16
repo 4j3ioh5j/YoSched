@@ -84,3 +84,22 @@ export function makeStageKeys(newId: () => string) {
     reset() { k = ""; },
   };
 }
+
+/** Card #993 P5-3 (review #7168 W4): did this Show record where the file already agrees? A server
+ *  before P5-1 sends no `agreed`; with Apply gone, the dialog then says so. */
+export function agreedRecorded(body: unknown): boolean {
+  if (!body || typeof body !== "object") return false;
+  const a = (body as { agreed?: unknown }).agreed;
+  return typeof a === "number" && Number.isFinite(a);
+}
+
+/** Card #993 P5-3: what opening the dialog's More ▾ reads. The review (File details, Downloads not
+ *  marked as saved, and whether anything was compared) and the merged file's count, each only with a
+ *  file and its months chosen, and never again while held or on its way. */
+export function moreMenuReads(s: {
+  file: boolean; idReady: boolean; rangeStart: string; rangeEnd: string; long: boolean;
+  review: boolean; busy: boolean; preview: boolean; previewing: boolean;
+}): { review: boolean; preview: boolean } {
+  const ready = s.file && s.idReady && s.rangeStart !== "" && s.rangeEnd !== "" && !s.long;
+  return { review: ready && !s.review && !s.busy, preview: ready && !s.preview && !s.previewing };
+}

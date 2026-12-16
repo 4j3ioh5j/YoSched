@@ -59,31 +59,29 @@ describe("the file in YoSched", () => {
 describe("never blocked on a name", () => {
   it("named needs no typing: the name sent falls back to the file's own", () => {
     expect(src).toMatch(/const named = fileId !== "" \|\| newName !== "";/);
-    for (const fn of ["async function stage(", "async function apply("]) {
+    for (const fn of ["async function stage("]) {
       expect(body(fn, "\n  }\n")).toMatch(/const sentName = newName;\s*if \(fileId === "" && sentName\) form\.set\("newFileName", sentName\);/);
     }
   });
-  it("Compare and Show on the schedule wait while the file is being read", () => {
-    // Card #993 P3a: Compare here first (under More) and the one Show on schedule button.
-    expect(src).toMatch(/disabled=\{!file \|\| !idReady \|\| !range\.start/);
+  it("Show on schedule and More ▾'s reads wait while the file is being read", () => {
+    // Card #993 P5-3: the one Show button; More ▾ reads only once the file is known (moreMenuReads).
     expect(src.slice(src.indexOf("const showOff ="), src.indexOf(";", src.indexOf("const showOff =")))).toMatch(/!idReady/);
-    const show = src.slice(src.lastIndexOf("<button", src.indexOf('onClick={() => void stage(review, "stay")}')), src.indexOf('onClick={() => void stage(review, "stay")}'));
-    expect(show).toMatch(/!idReady/);
+    expect(body("const openMore = ", "\n  };\n")).toMatch(/idReady,/);
   });
   it("the old 'name it first' texts are gone", () => {
     expect(src).not.toContain("Give the file a name first");
     expect(src).not.toContain("Give the file a name to remember");
   });
-  it("a file made by Show or Apply is kept as the choice, so the next Show uses it", () => {
-    for (const fn of ["async function stage(", "async function apply("]) {
+  it("a file made by Show is kept as the choice, so the next Show uses it", () => {
+    for (const fn of ["async function stage("]) {
       expect(body(fn, "\n  }\n")).toMatch(/setChoice\(\{ fileId: id, name, by: "made" \}\);/);
     }
   });
   // Review #7049 WARNING: a made file stays under Change after another file is chosen, though
   // /start (read once, maybe before the file was made) does not list it.
-  it("a file made by Show or Apply joins the dialog's own list, kept for the dialog's life", () => {
+  it("a file made by Show joins the dialog's own list, kept for the dialog's life", () => {
     expect(src).toMatch(/const \[made, setMade\] = useState<readonly \{ id: string; name: string \}\[\]>\(\[\]\);/);
-    for (const fn of ["async function stage(", "async function apply("]) {
+    for (const fn of ["async function stage("]) {
       const f = body(fn, "\n  }\n");
       expect(f).toMatch(/setMade\(\(m\) => \(m\.some\(\(f\) => f\.id === id\) \? m : \[\.\.\.m, \{ id, name \}\]\)\);/);
       expect(f).not.toMatch(/setStart\(/); // the made file no longer rides /start's list

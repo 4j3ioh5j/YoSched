@@ -9,25 +9,24 @@ const dialog = readFileSync(join(__dirname, "../merge-file-dialog.tsx"), "utf8")
 const body = (src: string, start: string, end: string) => { const i = src.indexOf(start); expect(i).toBeGreaterThan(-1); return src.slice(i, src.indexOf(end, i)); };
 
 describe("the merge window's Show on schedule", () => {
-  it("is the main button; Compare moves under More as Compare here first", () => {
+  it("is the main button; More ▾ holds the rest (card #993 P5-3: no Compare here first)", () => {
     const top = body(dialog, "data-merge-show-now", "</button>");
     expect(top).toMatch(/onClick=\{\(\) => void showNow\(\)\}/);
     expect(top).toContain("Show on schedule");
     expect(top).toMatch(/disabled=\{showOff\}/);
     const off = body(dialog, "const showOff =", ";");
-    for (const t of ["!file", "!idReady", "!named", "!range.start", "!range.end", "busy", "staging", "applying", "long"]) expect(off).toContain(t);
+    for (const t of ["!file", "!idReady", "!named", "!range.start", "!range.end", "busy", "staging", "saving", "long"]) expect(off).toContain(t);
     expect(dialog).not.toMatch(/\{busy \? "Reading…" : "Compare"\}/);
     const more = body(dialog, "<summary", "</details>");
     expect(more).toContain("More ▾");
-    expect(more).toMatch(/setDetail\(true\); void post\(false\);/);
-    expect(more).toContain("Compare here first");
+    expect(dialog).not.toContain("Compare here first");
   });
   it("compares, then stages only its own reply, and only when nothing must be answered", () => {
     const s = body(dialog, "async function showNow(", "\n  }\n");
-    expect(s).toMatch(/const rv = await post\(false\);/);
+    expect(s).toMatch(/const rv = await post\(\);/);
     expect(s).toMatch(/if \(!rv \|\| !mounted\.current \|\| stageAt !== stageSeq\.current\) return;/);
     expect(s).toMatch(/if \(!mayStage\(needsAnswer\(rv, \{ codes, names, dateCols \}\), false\)\) return;/);
-    expect(s).toMatch(/await stage\(rv, "close"\);/);
+    expect(s).toMatch(/await stage\(rv\);/);
     // post() hands back its own review, or null when stale, refused or lost.
     const p = body(dialog, "async function post(", "\n  }\n");
     expect(p).toMatch(/Promise<Review \| null>/);
@@ -38,7 +37,7 @@ describe("the merge window's Show on schedule", () => {
     // Captured before the compare, checked after it, before staging.
     const cap = s.indexOf("const stageAt = stageSeq.current;");
     expect(cap).toBeGreaterThan(-1);
-    expect(cap).toBeLessThan(s.indexOf("await post(false)"));
+    expect(cap).toBeLessThan(s.indexOf("await post()"));
     expect(s).toMatch(/if \(!rv \|\| !mounted\.current \|\| stageAt !== stageSeq\.current\) return;/);
     // The name box moves that sequence (and is the only input change that does not call invalidate()).
     expect(body(dialog, "maxLength={80}", "/>")).toMatch(/stageSeq\.current\+\+;/);
@@ -47,10 +46,10 @@ describe("the merge window's Show on schedule", () => {
     const s = body(dialog, "async function stage(", "\n  }\n");
     expect(s).toMatch(/const current = my === stageSeq\.current;/);
     expect(s).toMatch(/afterStage\(/);
-    expect(s).toMatch(/if \(o\.refresh\) onStaged\?\.\(\{[^}]*first: o\.first, \.\.\.\(o\.close && notRememberedRef\.current \? \{ notRemembered: notRememberedRef\.current \} : \{\}\), \.\.\.\(o\.close && notImported > 0 \? \{ notImported \} : \{\}\) \}\);/);
+    expect(s).toMatch(/if \(o\.refresh\) onStaged\?\.\(\{[^}]*first: o\.first, \.\.\.\(o\.close && notRememberedRef\.current \? \{ notRemembered: notRememberedRef\.current \} : \{\}\), \.\.\.\(o\.close && notImported > 0 \? \{ notImported \} : \{\}\), \.\.\.\(o\.close && r\.ok && !agreedRecorded\(b\) \? \{ agreementUnrecorded: true \} : \{\}\) \}\);/);
     expect(s.indexOf("if (!current) return;")).toBeGreaterThan(s.indexOf("onStaged?.("));
     expect(s.indexOf("if (!current) return;")).toBeLessThan(s.indexOf('setChoice({ fileId: id, name, by: "made" })'));
-    expect(s).toMatch(/if \(o\.close\) \{ close\(\); return; \}/);
+    expect(s).toMatch(/if \(o\.close\) close\(\);/);
     expect(s).not.toMatch(/onClose\(\)/);
   });
   it("review #7064: the stage key survives a compare; input changes and received replies make a new one", () => {
@@ -68,11 +67,9 @@ describe("the merge window's Show on schedule", () => {
   });
   it("the date column choice is a row of the reconcile list, outside the review table", () => {
     expect(dialog.indexOf('data-merge-row="date"')).toBeGreaterThan(dialog.indexOf("data-merge-reconcile"));
-    expect(dialog.indexOf('data-merge-row="date"')).toBeLessThan(dialog.indexOf("{review && detail && ("));
   });
-  it("the review table, Apply and the old Show row only under Compare here first; that row stays open", () => {
-    expect(dialog).toContain("{review && detail && (");
-    expect(dialog).toMatch(/onClick=\{\(\) => void stage\(review, "stay"\)\}/);
+  it("card #993 P5-3: no review table, no Apply and no second Show row", () => {
+    expect(dialog).not.toMatch(/<table|async function apply\(|stage\(review, "stay"\)/);
   });
 });
 

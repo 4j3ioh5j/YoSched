@@ -58,8 +58,9 @@ describe("the month, year and date controls", () => {
   it("the Whole year menu always lists the year chosen (card #1002)", () => {
     expect(src).toMatch(/yearChoices\(start\.today, fileMonthList, year\)/);
   });
-  it("Compare is refused past the server's 366 days, and says so", () => {
-    expect(src).toMatch(/disabled=\{!file \|\| !idReady \|\| !range\.start \|\| !range\.end \|\| busy \|\| long\}/);
+  it("Show (and More ▾'s reads) are refused past the server's 366 days, and say so", () => {
+    expect(src.slice(src.indexOf("const showOff ="), src.indexOf(";", src.indexOf("const showOff =")))).toMatch(/\blong\b/);
+    expect(src).toMatch(/moreMenuReads\(\{[^}]*\blong\b/);
     expect(src).toMatch(/Merge at most \{MAX_RANGE_DAYS\} days at a time\./);
   });
 });

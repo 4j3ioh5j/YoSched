@@ -1,28 +1,30 @@
 "use client";
 
 /**
- * Card #611 slice 4: Schedule › Merge with a file. Choose a file and the dates; YoSched reads and
- * matches the file and compares it with the schedule and the last agreed values. Every
- * difference is listed with its starting pick and its warnings. Read only: nothing is saved yet
- * (applying the picks comes next). Every reply is bound to the request that asked for it; a
- * change to the file, dates, file name, mapping or picks makes a pending reply stale.
+ * Card #611 slice 4: Schedule › Merge with a file. Choose a file and the months; YoSched reads and
+ * matches the file and compares it with the schedule and the last agreed values. Card #993 P5-3:
+ * "Show on schedule" is the one way in: the file's changes go onto the schedule (FM), to approve or
+ * reject there, and Show records where the file already agrees (P5-1). The second screen (the pick
+ * table and Apply) is gone; its downloads, history and details are under More ▾. Every reply is bound
+ * to the request that asked for it; a change to the file, months, file name or mapping makes a
+ * pending reply stale.
  */
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useEscape } from "@/lib/use-escape";
 import MergePairingsDialog from "./merge-pairings-dialog";
 import { browserExportEnv, startDownloads, type ExportOutcome } from "@/lib/save-export";
-import { MergeHistoryList } from "./merge-history";
-import { bulkPick, placedValue, type ReviewPick } from "@/lib/merge-review";
+import { MergeHistoryDialog } from "./merge-history";
+import type { ReviewPick } from "@/lib/merge-review";
 import type { DiffRow } from "@/lib/merge-file-diff";
 import { buttonClass } from "@/components/ui/button";
 import type { ExportPreview } from "@/lib/merge-export-diff";
-import { changesWord, previewSummary } from "@/lib/merge-preview-text";
+import { changesWord } from "@/lib/merge-preview-text";
 import { MAX_RANGE_DAYS, chipMonths, clickChip, inSpan, monthLabel, parseYmList, sameYm, spanOf, spanRange, tooLong, wholeMonthsSpan, yearChoices, yearRange, ymKey, type Span, type Ym } from "@/lib/merge-months";
-import { afterStage, makeStageKeys, mayStage, mustAnswer, needText, needsAnswer } from "@/lib/merge-show-now";
+import { afterStage, agreedRecorded, makeStageKeys, mayStage, moreMenuReads, mustAnswer, needText, needsAnswer } from "@/lib/merge-show-now";
 import { identityLine, parseIdentity, resolveIdentity, type FileChoice, type IdentReply } from "@/lib/merge-file-name";
 import { keepPickedNames, listsOnlyText, noColumnText, type NoColumn, type OnlyInLists } from "@/lib/merge-dialog-text";
 import { NOT_KEPT_TEXT, conflictText, duplicateVerdicts, footerText, forgetChangedPairings, notKeptWhy, pairingsToRemember, reconcileRows, rowsLeft, type ChangedPairing, type ReconcileInput } from "@/lib/merge-reconcile";
-import { MERGE_SKIP, notImportedText } from "@/lib/merge-skip";
+import { MERGE_SKIP } from "@/lib/merge-skip";
 
 type Warning = { kind: string; id: string; blocking: boolean; message: string };
 type UnknownCode = { text: string; normalized: string; cells: { sheet: string; row: number; col: number }[] };
@@ -71,27 +73,18 @@ type Start = { range: { start: string; end: string } | null; files: { id: string
 type Person = { id: string; initials: string };
 type ShiftLite = { id: string; code: string; dedicatedColumn?: boolean };
 
-const CLASS_LABELS: Record<DiffRow["class"], string> = {
-  "yosched-only": "Changed only in YoSched",
-  "file-only": "Changed only in the file",
-  conflict: "Changed on both sides",
-  "first-sync": "First merge (nothing agreed yet)",
-  "file-blank": "Blank in the file",
-  "in-file-conflict": "The file disagrees with itself",
-};
 const INPUT = "bg-slate-800 border border-slate-600 rounded px-2 py-1 text-sm text-slate-100 disabled:opacity-50";
 const BTN = "px-3 py-1.5 text-xs rounded disabled:opacity-40";
-const pickId = (p: ReviewPick) => (typeof p === "object" ? `option:${p.option}` : p);
 /** Card #993 P3b: what the file asks, from the dialog's kept copy of the last review. */
 function reconcileQ(k: Pick<Review, "unknownCodes" | "unknownNames" | "unmatched" | "headers"> & { dupAt?: Record<string, string> }): ReconcileInput {
   return { unknownCodes: k.unknownCodes ?? [], unknownNames: k.unknownNames ?? [], unmatched: k.unmatched, dateSheets: k.headers.filter((h) => h.dateCols.length > 1), dupAt: k.dupAt };
 }
-const pickFrom = (v: string): ReviewPick => (v.startsWith("option:") ? { option: Number(v.slice(7)) } : (v as ReviewPick));
 
 export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onUndone, staff, shiftTypes }: {
   onClose: () => void;
   /** Card #842: what the merged file will change, and how to ask again (the same file and choices);
-   *  null when it no longer holds (a new file or choice, Apply, Undo), so the schedule drops it too. */
+   *  null when it no longer holds (a new file or choice, an Undo), so the schedule drops it too, and the
+   *  page's download (P5-2). Card #993 P5-3: the dialog's count is its own; only the drop is sent. */
   onPreview?: (p: { preview: ExportPreview; rebuild: () => FormData } | null) => void;
   /** Card #993 P5-2 (review #7168 W3): after a Show, the download's own form for the shown file
    *  (exportForm, naming the file the Show made, if it made one), so the page can download the
@@ -106,7 +99,8 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
    *  when the dialog closes so the schedule still shows it. */
   /** Card #993 P3c (review #7115 W4): `notImported`, the cells Don't import left unread (0 or absent
    *  from an older server), so the schedule says so even when nothing else was stored. */
-  onStaged?: (r: { pending: number; notes: number; rejectedEarlier: number; first: { date: string; staffId: string } | null; notRemembered?: string; notImported?: number }) => void;
+  /** Card #993 P5-3 (review #7168 W4): `agreementUnrecorded`, a server before P5-1 recorded no agreement. */
+  onStaged?: (r: { pending: number; notes: number; rejectedEarlier: number; first: { date: string; staffId: string } | null; notRemembered?: string; notImported?: number; agreementUnrecorded?: boolean }) => void;
   staff: readonly Person[];
   shiftTypes: readonly ShiftLite[];
 }) {
@@ -154,20 +148,15 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
   // kept in a ref for the schedule's bar when Show closes the dialog (review #7102).
   const [rememberNote, setRememberNote] = useState<string | null>(null);
   const notRememberedRef = useRef<string | null>(null);
-  const [picks, setPicks] = useState<Record<string, ReviewPick>>({});
-  const [checkedPicks, setCheckedPicks] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [classFilter, setClassFilter] = useState<string>("");
-  // Card #611 slice 5: Apply. One key per review: Apply sent twice (a retry after a lost reply)
-  // gets the same merge, never a second one.
-  const applyKey = useRef("");
   // Card #648: one key for "Show on the schedule" too: a retry after a lost reply returns the same
   // stored changes, never a second upload. Card #993 P3a (review #7064): one key per input, not per
   // compare (Show compares first): reset by a change of input or a received reply only.
   const stageKeys = useRef(makeStageKeys(() => crypto.randomUUID()));
-  // Card #993 P3a: "Compare here first" shows the review table (and Apply) as before.
-  const [detail, setDetail] = useState(false);
+  // Card #993 P5-3: a panel under More ▾, read from the review: File details, or Downloads not marked as saved.
+  const [panel, setPanel] = useState<"details" | "exports" | null>(null);
+  const moreRef = useRef<HTMLDetailsElement>(null);
   /** Card #993 P3c-2: the Pairings list, stacked above this dialog (which ignores Escape while it is open). */
   const [pairingsOpen, setPairingsOpen] = useState(false);
   const [pairingsCount, setPairingsCount] = useState<number | null>(null);
@@ -176,17 +165,13 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
   const stageSeq = useRef(0);
   const [staging, setStaging] = useState(false);
   const [stageNote, setStageNote] = useState<string | null>(null);
-  const [applying, setApplying] = useState(false);
-  const [applyNote, setApplyNote] = useState<string | null>(null);
-  // Card #993 P5-2: the history list is shared with the FM bar (merge-history.tsx); it loads when
-  // the section opens, and again when `historyRefresh` moves (something it lists was recorded).
+  // A Mark as saved or an Undo on its way (Undo reports through the history's onBusy).
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  // Card #993 P5-3: the history window shared with the FM bar (merge-history.tsx), from More ▾.
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [historyRefresh, setHistoryRefresh] = useState(0);
   // Card #611 slice 6b-1: the merged file. Its own sequence and abort, so a late reply from an
   // older request never starts a download; its links are freed on replacement and on close.
-  const [applied, setApplied] = useState(false);
-  // Set once any Apply (or Undo) changed the schedule; never cleared, so closing always reloads.
-  const scheduleChanged = useRef(false);
   const [downloading, setDownloading] = useState(false);
   const [download, setDownload] = useState<ExportOutcome | null>(null);
   const dlSeq = useRef(0);
@@ -214,9 +199,9 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
   const mounted = useRef(true);
   useEffect(() => () => { mounted.current = false; abort.current?.abort(); fmAbort.current?.abort(); }, []);
 
-  // After an Apply the grid on the page is out of date: closing reloads it.
-  const close = () => { abort.current?.abort(); fmAbort.current?.abort(); if (scheduleChanged.current) { window.location.reload(); return; } onClose(); };
-  useEscape(() => { if (!pairingsOpen) close(); });
+  // Card #993 P5-3: nothing here changes the schedule (an Undo is the page's own onUndone).
+  const close = () => { abort.current?.abort(); fmAbort.current?.abort(); onClose(); };
+  useEscape(() => { if (!pairingsOpen && !historyOpen) close(); });
 
   useEffect(() => {
     let live = true;
@@ -251,9 +236,9 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
     dlAbort.current?.abort();
     setDownloading(false);
     dropPreview();
-    setApplied(false);
     setBusy(false);
     setReview(null);
+    setPanel(null);
   }, [dropPreview]);
 
   /** Card #993 P3c-2 (review #7143 W1): the Pairings list changed these texts. This upload's own
@@ -307,7 +292,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
   }
 
   /** The review it read, or null when it was stale, refused or lost (card #993 P3a: Show acts on its own reply). */
-  async function post(withPicks: boolean): Promise<Review | null> {
+  async function post(): Promise<Review | null> {
     if (!file || !range.start || !range.end) return null;
     const my = ++seq.current;
     abort.current?.abort();
@@ -322,7 +307,6 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
     if (Object.keys(dateCols).length) form.set("dateCols", JSON.stringify(dateCols));
     if (Object.keys(codes).length) form.set("codes", JSON.stringify(codes));
     if (Object.keys(names).length) form.set("names", JSON.stringify(names));
-    if (withPicks) form.set("picks", JSON.stringify(picks));
     setBusy(true);
     setError(null);
     try {
@@ -351,8 +335,6 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
       if (my !== seq.current || !mounted.current) return null; // a later change made this reply stale
       if (!r.ok) { setError(b?.error ?? `The server answered ${r.status}.`); return null; }
       const rv = b as Review;
-      const next: Record<string, ReviewPick> = {};
-      for (const row of rv.rows) next[`${row.staffId}|${row.date}`] = row.pick;
       setReview(rv);
       // A code read through this upload's choice is no longer unknown; keep it listed so the choice
       // can still be changed.
@@ -367,10 +349,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
       // Card #1011 (review #7115 W2): the server's "two columns on one target" verdict, keyed on the
       // column choices this compare was sent: it holds until one of them changes.
       setKept({ unmatched, columnChoices: rv.columnChoices, staffAliases: rv.staffAliases, mayRemember: rv.mayRemember, headers: rv.headers, unknownCodes, codeAliases: rv.codeAliases, unknownNames: shownNames.shown, hiddenNames: shownNames.hidden, skipTexts: rv.skipTexts, dupAt: duplicateVerdicts(rv.unmatched, unmatched, columns) });
-      setPicks(next);
-      setCheckedPicks(JSON.stringify(next));
-      applyKey.current = crypto.randomUUID();
-      setApplyNote(null);
+      setNotice(null);
       setStageNote(null);
       return rv;
     } catch (e) {
@@ -386,96 +365,15 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
   const initials = useCallback((id: string) => staff.find((s) => s.id === id)?.initials ?? "?", [staff]);
   const code = useCallback((id: string | null) => (id ? shiftTypes.find((s) => s.id === id)?.code ?? "?" : "—"), [shiftTypes]);
 
-  const hardStale = review !== null && JSON.stringify(picks) !== checkedPicks;
   /** A file identity: agreed values are remembered only for a named file (card #993 P2: always,
    *  once a file is chosen and known). */
   const named = fileId !== "" || newName !== "";
 
-  /** What Apply would write, and what blocks it. */
-  const plan = (() => {
-    if (!review) return { changes: 0, blocked: 0, asks: 0, versions: {} as Record<string, string | null>, expect: {} as Record<string, string | null> };
-    const versions: Record<string, string | null> = {};
-    const expect: Record<string, string | null> = {};
-    let blocked = 0; let asks = 0;
-    for (const r of review.rows) {
-      const k = `${r.staffId}|${r.date}`;
-      const p = picks[k] ?? "ask";
-      if (p === "ask") asks++;
-      const v = placedValue(r, p);
-      if (!v.change) continue;
-      versions[k] = r.version;
-      expect[k] = v.shiftTypeId;
-      if (r.warnings.some((w) => w.blocking)) blocked++;
-    }
-    return { changes: Object.keys(versions).length, blocked, asks, versions, expect };
-  })();
-
-  async function apply() {
-    if (!review || !file || applying || hardStale) return;
-    // A merged file still being made, or already downloaded, would lack this merge: drop them.
-    dlSeq.current++; dlAbort.current?.abort(); dlOutcome.current?.release(); dlOutcome.current = null; setDownload(null);
-    setDownloading(false);
-    // So would what it will change (review #5771): asked again, it shows the merged schedule.
-    dropPreview();
-    const form = new FormData();
-    form.set("file", file, file.name);
-    form.set("rangeStart", range.start);
-    form.set("rangeEnd", range.end);
-    form.set("fileId", fileId);
-    if (Object.keys(columns).length) form.set("columns", JSON.stringify(columns));
-    if (Object.keys(dateCols).length) form.set("dateCols", JSON.stringify(dateCols));
-    if (Object.keys(codes).length) form.set("codes", JSON.stringify(codes));
-    if (Object.keys(names).length) form.set("names", JSON.stringify(names));
-    form.set("picks", JSON.stringify(picks));
-    form.set("versions", JSON.stringify(plan.versions));
-    form.set("expect", JSON.stringify(plan.expect));
-    form.set("seenWarnings", JSON.stringify(review.rows.flatMap((r) => r.warnings.map((w) => w.id))));
-    form.set("applyKey", applyKey.current);
-    if (review.importKey !== undefined) form.set("importKey", review.importKey);
-    // The name this request sends: a file it makes is listed under it, whatever the box says later.
-    const sentName = newName;
-    if (fileId === "" && sentName) form.set("newFileName", sentName);
-    setApplying(true);
-    setError(null);
-    setApplyNote(null);
-    try {
-      const r = await fetch("/api/schedule/merge/apply", { method: "POST", body: form });
-      const b = await r.json().catch(() => null);
-      if (!mounted.current) return;
-      if (r.ok) {
-        // A file named just now: keep its id, so a download right after is recorded for it (#3656).
-        if (b?.fileId && !fileId) {
-          const id = b.fileId as string;
-          // The name the server keeps: a retry may replay a file made under an earlier name.
-          const name = typeof b.fileLabel === "string" ? b.fileLabel : sentName;
-          setChoice({ fileId: id, name, by: "made" });
-          setMade((m) => (m.some((f) => f.id === id) ? m : [...m, { id, name }]));
-        }
-        // No reload yet: the merged file can be downloaded first (the file and review stay here).
-        setApplied(true);
-        scheduleChanged.current = true;
-        setApplyNote("Applied. Download the merged file now if you want it, then reload the schedule to see the changes.");
-        return;
-      }
-      setError(b?.error ?? `The server answered ${r.status}.`);
-      if (r.status === 409) invalidate(); // something changed: compare again
-    } catch {
-      // The reply was lost: the merge may or may not have been saved. Apply again is safe (the same
-      // key never merges twice), and the history shows what happened.
-      if (mounted.current) {
-        setApplyNote("YoSched could not tell whether the merge was saved. Check the history below; Apply again is safe and never merges twice.");
-        setHistoryRefresh((n) => n + 1);
-      }
-    } finally {
-      if (mounted.current) setApplying(false);
-    }
-  }
-
   /** Card #648: store the file's differences as changes shown on the schedule (FM); nothing on
-   *  the schedule changes. The server compares the file again; picks are not sent. Card #993 P3a:
-   *  `rv` is the review it was asked for; "close" (Show on schedule) closes the dialog on success. */
-  async function stage(rv: Review, then: "close" | "stay") {
-    if (!file || staging || applying || !named) return;
+   *  the schedule changes. The server compares the file again. Card #993 P3a: `rv` is the review it
+   *  was asked for; P5-3: success always closes the dialog (the second screen's "stay" form is gone). */
+  async function stage(rv: Review) {
+    if (!file || staging || saving || !named) return;
     const my = ++stageSeq.current;
     const form = new FormData();
     form.set("file", file, file.name);
@@ -500,10 +398,10 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
       if (!mounted.current) return;
       // Review #7064: acted on (jump, close, the key) only while no input changed since it was sent.
       const current = my === stageSeq.current;
-      const o = afterStage(r.ok ? { kind: "ok", body: b } : { kind: "refused", status: r.status }, current, then);
+      const o = afterStage(r.ok ? { kind: "ok", body: b } : { kind: "refused", status: r.status }, current, "close");
       const n = Number(b?.pending ?? 0), notes = Number(b?.notes ?? 0), earlier = Number(b?.rejectedEarlier ?? 0), notImported = Number(b?.notImported ?? 0) || 0;
       // The changes are stored whatever happened since: the schedule reads them again.
-      if (o.refresh) onStaged?.({ pending: n, notes, rejectedEarlier: earlier, first: o.first, ...(o.close && notRememberedRef.current ? { notRemembered: notRememberedRef.current } : {}), ...(o.close && notImported > 0 ? { notImported } : {}) });
+      if (o.refresh) onStaged?.({ pending: n, notes, rejectedEarlier: earlier, first: o.first, ...(o.close && notRememberedRef.current ? { notRemembered: notRememberedRef.current } : {}), ...(o.close && notImported > 0 ? { notImported } : {}), ...(o.close && r.ok && !agreedRecorded(b) ? { agreementUnrecorded: true } : {}) });
       if (o.spendKey) stageKeys.current.reset();
       if (!current) return; // the file, its name or the review changed meanwhile
       if (!r.ok) {
@@ -511,7 +409,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
         if (o.invalidate) invalidate(); // something changed: compare again
         return;
       }
-      // A file named just now: keep its id, as Apply does.
+      // A file named just now: keep its id (the dialog may be opened again on it).
       if (b?.fileId && !fileId) {
         const id = b.fileId as string;
         // The name the server keeps: a retry may replay a file made under an earlier name.
@@ -526,15 +424,8 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
         const fileLabel = typeof b?.fileLabel === "string" ? b.fileLabel : file.name;
         onMergeForm({ rebuild: () => { const f = new FormData(); form.forEach((v, k) => f.append(k, v)); return f; }, fileLabel });
       }
-      // The dialog's own close (review #7064): it reloads the schedule after an earlier Apply.
-      if (o.close) { close(); return; }
-      setStageNote([
-        `${n} change${n === 1 ? "" : "s"} shown on the schedule (FM).`,
-        notes > 0 ? `${notes} other difference${notes === 1 ? "" : "s"} shown only.` : "",
-        earlier > 0 ? `${earlier} rejected earlier, not shown again.` : "",
-        notImported > 0 ? notImportedText(notImported) : "",
-        "Any earlier changes from this file were replaced.",
-      ].filter(Boolean).join(" "));
+      // The dialog's own close (review #7064).
+      if (o.close) close();
     } catch {
       // The reply was lost: the key is kept, so showing again returns the same stored changes.
       if (mounted.current && my === stageSeq.current) setStageNote("YoSched could not tell whether the changes were stored. Show on the schedule again is safe: it never stores them twice.");
@@ -546,14 +437,14 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
   /** Card #993 P3a: compare, then show the changes on the schedule and close, unless the file asks
    *  something first. P3b: every row above needs a choice first ("Don't import" is one). */
   async function showNow() {
-    if (!file || !idReady || !named || busy || staging || applying || long || left > 0) return;
+    if (!file || !idReady || !named || busy || staging || saving || long || left > 0) return;
     // A name typed while the file is read moves stageSeq, not seq: this click's stage would still
     // send the old name (review #7074), so it stops and Show is clicked again.
     const stageAt = stageSeq.current;
-    const rv = await post(false);
+    const rv = await post();
     if (!rv || !mounted.current || stageAt !== stageSeq.current) return;
     if (!mayStage(needsAnswer(rv, { codes, names, dateCols }), false)) return; // the dialog stays with the questions
-    await stage(rv, "close");
+    await stage(rv);
   }
 
 
@@ -573,6 +464,8 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
     return form;
   }
 
+  /** Card #993 P5-3: the merged file's count for More ▾. It stays in the dialog: opening a menu never
+   *  marks the schedule (the page reads its own count after a Show, P5-2). */
   async function previewMerged() {
     if (!file || !range.start || !range.end) return;
     const my = ++pvSeq.current;
@@ -580,7 +473,6 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
     const ac = new AbortController();
     pvAbort.current = ac;
     const form = exportForm();
-    const rebuild = () => { const f = new FormData(); form.forEach((v, k) => f.append(k, v)); return f; };
     setPreviewing(true);
     setError(null);
     try {
@@ -589,7 +481,6 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
       if (my !== pvSeq.current || !mounted.current) return;
       if (!r.ok || !b?.preview) { setPreview(null); setError(b?.error ?? `The server answered ${r.status}.`); return; }
       setPreview(b.preview as ExportPreview);
-      onPreview?.({ preview: b.preview as ExportPreview, rebuild });
     } catch (e) {
       if (my === pvSeq.current && mounted.current && !(e instanceof DOMException && e.name === "AbortError")) setError(e instanceof Error ? e.message : "YoSched could not tell what the file will change.");
     } finally {
@@ -634,7 +525,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
 
   async function confirmSaved(e: NonNullable<Review["exports"]>[number]) {
     if (!window.confirm(`Mark the merged file downloaded ${new Date(e.exportedAt).toLocaleString(undefined, { hour12: false })} (${e.rangeStart} to ${e.rangeEnd}) as saved in place of the file you merge with? Its ${e.cells} changed cells become the agreed values. Only do this if THIS file is now the one everyone uses.`)) return;
-    setApplying(true);
+    setSaving(true);
     setError(null);
     try {
       const r = await fetch(`/api/schedule/merge/exports/${encodeURIComponent(e.id)}/confirm`, { method: "POST" });
@@ -642,14 +533,13 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
       if (!mounted.current) return;
       if (!r.ok) { setError(b?.error ?? `The server answered ${r.status}.`); return; }
       const skipped = (b.skipped?.length ?? 0) as number;
-      setApplyNote(`Marked as saved: ${b.agreed} agreed value${b.agreed === 1 ? "" : "s"} recorded${skipped ? `; ${skipped} left as they were (changed or agreed again since the download)` : ""}. Compare again to see the result. This can be undone in the history.`);
+      setNotice(`Marked as saved: ${b.agreed} agreed value${b.agreed === 1 ? "" : "s"} recorded${skipped ? `; ${skipped} left as they were (changed or agreed again since the download)` : ""}. This can be undone under More ▾ › Merge history and Undo.`);
+      // What was read before is out of date: the panel closes, and More ▾ reads again when opened.
       invalidate();
-      // An open history panel reloads now (it never re-fetched after being cleared: review #3659).
-      if (historyOpen) setHistoryRefresh((n) => n + 1);
     } catch (err) {
       if (mounted.current) setError(err instanceof Error ? err.message : "Could not mark the file as saved.");
     } finally {
-      if (mounted.current) setApplying(false);
+      if (mounted.current) setSaving(false);
     }
   }
 
@@ -665,39 +555,23 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
       body: JSON.stringify({ name, headers: head?.headers ?? [], columns, dateCol: null, csvDelimiter: null, csvEncoding: null }),
     });
     const b = await r.json().catch(() => null);
-    if (mounted.current) setApplyNote(r.ok ? `Saved the layout "${name}".` : (b?.error ?? `The server answered ${r.status}.`));
+    if (mounted.current) setNotice(r.ok ? `Saved the layout "${name}".` : (b?.error ?? `The server answered ${r.status}.`));
   }
-  /** A pick change makes a pending Check again stale: its reply would overwrite newer picks. */
-  const cancelCheck = () => { seq.current++; abort.current?.abort(); setBusy(false); };
-  const setPick = (row: Row, p: ReviewPick) => { cancelCheck(); setPicks((all) => ({ ...all, [`${row.staffId}|${row.date}`]: p })); };
-  const setAll = (rows: readonly Row[], p: "ask" | "yosched" | "file" | "skip") => {
-    cancelCheck();
-    setPicks((all) => {
-      const next = { ...all };
-      for (const r of rows) {
-        const k = `${r.staffId}|${r.date}`;
-        if (p === "file" && r.warnings.some((w) => w.blocking)) continue;
-        next[k] = bulkPick(r, all[k] ?? "ask", p);
-      }
-      return next;
-    });
-  };
-
-  const shownRows = review ? review.rows.filter((r) => !classFilter || r.class === classFilter) : [];
-  // Card #631: differences from a dedicated column (ICU, CARD) come first, under their own heading.
-  const fromDed = (r: Row) => r.from.includes("ded");
-  const dedRows = shownRows.filter(fromDed);
-  const rows = [...dedRows, ...shownRows.filter((r) => !fromDed(r))];
-  // The columns the rows came from (an older server sends no dedIds: no codes in the heading).
-  const dedCodes = [...new Set(dedRows.flatMap((r) => r.dedIds ?? []).map((id) => code(id)))].sort();
   const need = review ? needsAnswer(review, { codes, names, dateCols }) : null;
   // Card #993 P3b: one row per question; Show waits for a choice on each ("Don't import" is one).
   const rstate = { codes, names, columns, dateCols };
   const askRows = kept ? reconcileRows(reconcileQ(kept), rstate) : [];
   const left = rowsLeft(askRows);
-  const showOff = !file || !idReady || !named || !range.start || !range.end || busy || staging || applying || long || left > 0;
-  // Card #624: nothing compared yet (a date column to choose): no Apply, no Download.
+  const showOff = !file || !idReady || !named || !range.start || !range.end || busy || staging || saving || long || left > 0;
+  // Card #624: nothing compared yet (a date column to choose): no Download.
   const notCompared = review?.compared === false;
+  /** Card #993 P5-3: opening More ▾ reads what its items need: the review (details, downloads not
+   *  marked as saved, whether anything was compared) and the merged file's count. */
+  const openMore = () => {
+    const need = moreMenuReads({ file: !!file, idReady, rangeStart: range.start, rangeEnd: range.end, long, review: review !== null, busy, preview: preview !== null, previewing });
+    if (need.review) void post();
+    if (need.preview) void previewMerged();
+  };
 
   return (
     <div data-print-hide className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={close}>
@@ -706,7 +580,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
           <h2 className="text-lg font-semibold text-slate-100">Merge with a file</h2>
           <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} onClick={close}>Close</button>
         </div>
-        <p className="text-xs text-slate-400">Compare the schedule with an Excel or CSV file. Nothing is saved yet: this shows every difference and what each would bring.</p>
+        <p className="text-xs text-slate-400">Compare the schedule with an Excel or CSV file. Show on schedule puts the file&apos;s changes on the schedule, to approve or reject there: nothing on the schedule changes until then.</p>
 
         <div className="flex flex-wrap items-end gap-3 text-sm text-slate-300">
           {/* Card #625: a real button; the browser's own "Choose File / No file chosen" is hidden but
@@ -751,12 +625,21 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
           <button data-merge-show-now type="button" className={`${BTN} bg-orange-700 text-orange-50`} disabled={showOff} onClick={() => void showNow()}>
             {busy ? "Reading…" : staging ? "Storing…" : "Show on schedule"}
           </button>
-          <details className="relative">
+          {/* Card #993 P5-3: what the second screen held. Opening it reads what its items need; a
+              click on an item closes it. */}
+          <details ref={moreRef} data-merge-more className="relative" onToggle={(e) => { if ((e.target as HTMLDetailsElement).open) openMore(); }}>
             <summary className={`${BTN} bg-slate-700 text-slate-200 cursor-pointer list-none`}>More ▾</summary>
-            <div className="absolute z-10 mt-1 flex flex-col gap-1 rounded border border-slate-600 bg-slate-800 p-1">
-              <button type="button" className={`${BTN} bg-slate-700 text-slate-200 hover:bg-slate-600 whitespace-nowrap text-left`} disabled={!file || !idReady || !range.start || !range.end || busy || long}
-                onClick={() => { setDetail(true); void post(false); }}>Compare here first</button>
+            <div className="absolute z-10 mt-1 flex flex-col gap-1 rounded border border-slate-600 bg-slate-800 p-1" onClick={() => { if (moreRef.current) moreRef.current.open = false; }}>
               <button type="button" data-merge-pairings className={`${BTN} bg-slate-700 text-slate-200 hover:bg-slate-600 whitespace-nowrap text-left`} onClick={() => setPairingsOpen(true)}>{pairingsCount === null ? "Pairings…" : `Pairings… (${pairingsCount})`}</button>
+              <button type="button" data-merge-download className={`${BTN} bg-slate-700 text-slate-200 hover:bg-slate-600 whitespace-nowrap text-left`} disabled={!file || !range.start || !range.end || long || notCompared || downloading || saving}
+                title={notCompared ? "Nothing was compared yet: choose the date column, or other months." : undefined} onClick={() => void downloadMerged()}>
+                {downloading ? "Making the file…" : preview ? `Download the merged file (${changesWord(preview.total)})` : "Download the merged file"}
+              </button>
+              <button type="button" data-merge-history-open className={`${BTN} bg-slate-700 text-slate-200 hover:bg-slate-600 whitespace-nowrap text-left`} onClick={() => setHistoryOpen(true)}>Merge history and Undo</button>
+              {(review?.exports?.length ?? 0) > 0 && (
+                <button type="button" data-merge-exports-open className={`${BTN} bg-slate-700 text-slate-200 hover:bg-slate-600 whitespace-nowrap text-left`} onClick={() => setPanel("exports")}>Downloads not marked as saved ({review!.exports!.length})</button>
+              )}
+              <button type="button" data-merge-details-open className={`${BTN} bg-slate-700 text-slate-200 hover:bg-slate-600 whitespace-nowrap text-left`} disabled={!review} title={review ? undefined : "Choose a file and its months first."} onClick={() => setPanel("details")}>File details</button>
               {/* Card #993 P3c-2: moved here from under the reconcile list (P3b plan note). */}
               {askRows.some((r) => r.kind === "column") && (
                 <button type="button" className={`${BTN} bg-slate-700 text-slate-200 hover:bg-slate-600 whitespace-nowrap text-left`} disabled={busy || Object.keys(columns).length === 0} onClick={() => void saveLayout()}>Save these columns as a layout</button>
@@ -808,17 +691,102 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
           {fmNote && <p className="text-xs text-slate-400">{fmNote}</p>}
         </fieldset>
         {error && <p className="text-sm text-red-400">{error}</p>}
-        {applyNote && <p className="text-sm text-amber-300">{applyNote}</p>}
-        {stageNote && !detail && <p className="text-sm text-amber-300">{stageNote}</p>}
+        {notice && <p className="text-sm text-amber-300">{notice}</p>}
+        {stageNote && <p className="text-sm text-amber-300">{stageNote}</p>}
+        {download && download.retry.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+            If the download did not start:
+            {download.retry.map((f) => <a key={f.url} href={f.url} download={f.name} className={buttonClass("secondary", "small")}>{f.name}</a>)}
+          </div>
+        )}
 
-        <details className="text-sm text-slate-300" onToggle={(e) => setHistoryOpen((e.target as HTMLDetailsElement).open)}>
-          <summary className="cursor-pointer text-slate-400">Merge history</summary>
-          {historyOpen && (
-            <MergeHistoryList disabled={applying} refresh={historyRefresh} onBeforeUndo={dropPreview} onBusy={setApplying}
-              onUndone={() => (onUndone ? onUndone() : window.location.reload())} />
-          )}
-        </details>
-
+        {panel !== null && review && (
+          <div data-merge-panel className="space-y-2 border-t border-slate-800 pt-2">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-200">{panel === "details" ? "File details" : "Downloads not marked as saved"}</h3>
+              <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} onClick={() => setPanel(null)}>Hide</button>
+            </div>
+            {panel === "exports" && (
+              <div data-merge-exports className="text-xs text-slate-300 space-y-1">
+                <p className="text-slate-400">Merged files downloaded for this file and not yet marked as saved in its place (sent, not confirmed):</p>
+                {(review.exports ?? []).length === 0 && <p className="text-slate-500">None left.</p>}
+                {(review.exports ?? []).map((e) => (
+                  <div key={e.id} className="flex flex-wrap items-center gap-2">
+                    <span>{new Date(e.exportedAt).toLocaleString(undefined, { hour12: false })} · {e.rangeStart} to {e.rangeEnd} · {e.cells} changed cell{e.cells === 1 ? "" : "s"}</span>
+                    <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} disabled={saving || busy} onClick={() => void confirmSaved(e)}>Mark as saved</button>
+                  </div>
+                ))}
+              </div>
+            )}
+            {panel === "details" && (
+              <div data-merge-details className="space-y-2 text-xs text-slate-400">
+                <p className="text-sm text-slate-300">
+                  {review.rows.length} difference{review.rows.length === 1 ? "" : "s"} from the schedule
+                  {(review.rejectedEarlier ?? 0) > 0 && <span className="text-orange-300" title="Changes this file proposed before and you rejected (YoSched's value was kept). They are asked again only if the file proposes something else."> · {review.rejectedEarlier} rejected earlier, not shown again</span>}
+                </p>
+                {review.layout.source === "saved" && review.layout.why !== "one" && (
+                  <p>
+                    {review.layout.why === "sheets-differ" ? `The sheets have different columns (${(review.layout.sheets ?? []).join(", ")}), so no saved layout was used.`
+                      : review.layout.why === "two-match" ? "Two saved layouts fit this file, so neither was used."
+                      : "No saved layout fits this file; columns were matched by their headers."}
+                  </p>
+                )}
+                {review.layout.why === "one" && <p>Using the saved layout &quot;{review.layout.name}&quot;.</p>}
+                {!review.listColumnsCompared && <p className="text-slate-500">List columns are not compared yet; they are never merged.</p>}
+                {(review.listDiffs?.length ?? 0) > 0 && (
+                  <details>
+                    <summary className="cursor-pointer text-amber-300">{review.listDiffs!.length} list-column cell{review.listDiffs!.length === 1 ? "" : "s"} differ from YoSched (shown only; list columns are never merged or written to the merged file)</summary>
+                    <ul className="list-disc pl-5 mt-1 space-y-0.5">
+                      {review.listDiffs!.map((d, i) => (
+                        <li key={i}>{d.date}: the file has &quot;{d.text}&quot;
+                          {d.onlyInFile.length > 0 && <> · only in the file: {d.onlyInFile.map(initials).join(", ")}</>}
+                          {d.onlyInYoSched.length > 0 && <> · only in YoSched: {d.onlyInYoSched.map(initials).join(", ")}</>}
+                          {d.unknown.length > 0 && <> · not known: {d.unknown.join(", ")}</>}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+                {((review.staffShown?.length ?? 0) + (review.dedShown?.length ?? 0)) > 0 && (
+                  <details>
+                    <summary className="cursor-pointer text-amber-300">{(review.staffShown?.length ?? 0) + (review.dedShown?.length ?? 0)} cell{(review.staffShown?.length ?? 0) + (review.dedShown?.length ?? 0) === 1 ? "" : "s"} differ in columns Settings do not import (shown only; never merged, and left as they are in a merged file in your own layout)</summary>
+                    <ul className="list-disc pl-5 mt-1 space-y-0.5">
+                      {(review.dedShown ?? []).map((d, i) => (
+                        <li key={`d${i}`}>{d.date}, {code(d.shiftTypeId)} column: the file has &quot;{d.text}&quot;
+                          {d.onlyInFile.length > 0 && <> · only in the file: {d.onlyInFile.map(initials).join(", ")}</>}
+                          {d.onlyInYoSched.length > 0 && <> · only in YoSched: {d.onlyInYoSched.map(initials).join(", ")}</>}
+                          {d.unknown.length > 0 && <> · not known: {d.unknown.join(", ")}</>}
+                        </li>
+                      ))}
+                      {(review.staffShown ?? []).map((d, i) => (
+                        <li key={`s${i}`}>{d.date}, {initials(d.staffId)}: the file has &quot;{d.file}&quot;, YoSched has {code(d.yosched)}</li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+                {review.flags.length > 0 && (
+                  <details>
+                    <summary className="cursor-pointer text-amber-300">{review.flags.length} thing{review.flags.length === 1 ? "" : "s"} in the file to look at</summary>
+                    <ul className="list-disc pl-5 mt-1 space-y-0.5">{review.flags.map((f, i) => <li key={i}>{f.message}</li>)}</ul>
+                  </details>
+                )}
+                {review.staffWithoutColumn.length > 0 && <p>No column of their own in the file: {noColumnText(review.staffWithoutColumn, review.sheets?.length ?? 0, initials)}.</p>}
+                {(review.staffOnlyInLists?.length ?? 0) > 0 && <p>{listsOnlyText(review.staffOnlyInLists!, review.sheets?.length ?? 0, initials)}.</p>}
+                {review.countDiffs.length > 0 && (
+                  <p>{review.countDiffs.length} count{review.countDiffs.length === 1 ? "" : "s"} in the file differ from YoSched&apos;s; counts are worked out again from the schedule, never imported or written to the merged file.</p>
+                )}
+                <p className="text-slate-500">
+                  The merged file holds YoSched&apos;s values as they are when you download it
+                  {start?.outputFormat === "original"
+                    ? ", written into your own file: only the matched cells change; everything else stays as it was (in a CSV, only quote marks may differ)."
+                    : ": whole months in YoSched's Excel layout, or the chosen days for a CSV (in the CSV's own format)."}
+                  {" "}Downloading does not record that the file was replaced.
+                </p>
+                <p className="text-slate-500">Show on schedule records where YoSched and the file already agree, so the next merge can tell a change on one side from a conflict.</p>
+              </div>
+            )}
+          </div>
+        )}
         {kept && askRows.length > 0 && (
           <div data-merge-reconcile className="text-sm text-slate-300 space-y-1">
             <p className="text-amber-300">Reconcile the following discrepancies:</p>
@@ -877,190 +845,21 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
           </div>
         )}
         {kept && askRows.length === 0 && rememberNote && <p className="text-xs text-amber-300">{rememberNote}</p>}
-        {file && !detail && (askRows.length > 0 || (need !== null && mustAnswer(need))) && (
+        {file && (askRows.length > 0 || (need !== null && mustAnswer(need))) && (
           <div data-merge-asks className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-800">
             <button type="button" className={`${BTN} bg-orange-700 text-orange-50`} disabled={showOff} onClick={() => void showNow()}>{staging ? "Storing…" : "Show on schedule"}</button>
             <span className="text-xs text-slate-400">{need?.nothingCompared ? needText(need) : left > 0 ? footerText(askRows) : need && mustAnswer(need) ? needText(need) : ""}</span>
           </div>
         )}
 
-        {review && detail && (
-          <div className="space-y-3">
-            {review.layout.source === "saved" && review.layout.why !== "one" && (
-              <p className="text-xs text-slate-400">
-                {review.layout.why === "sheets-differ" ? `The sheets have different columns (${(review.layout.sheets ?? []).join(", ")}), so no saved layout was used.`
-                  : review.layout.why === "two-match" ? "Two saved layouts fit this file, so neither was used."
-                  : "No saved layout fits this file; columns were matched by their headers."}
-              </p>
-            )}
-            {review.layout.why === "one" && <p className="text-xs text-slate-400">Using the saved layout &quot;{review.layout.name}&quot;.</p>}
-            {!review.listColumnsCompared && <p className="text-xs text-slate-500">List columns are not compared yet; they are never merged.</p>}
-            {(review.exports?.length ?? 0) > 0 && (
-              <div className="text-xs text-slate-300 space-y-1">
-                <p className="text-slate-400">Merged files downloaded for this file and not yet marked as saved in its place (sent, not confirmed):</p>
-                {review.exports!.map((e) => (
-                  <div key={e.id} className="flex flex-wrap items-center gap-2">
-                    <span>{new Date(e.exportedAt).toLocaleString(undefined, { hour12: false })} · {e.rangeStart} to {e.rangeEnd} · {e.cells} changed cell{e.cells === 1 ? "" : "s"}</span>
-                    <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} disabled={applying || busy} onClick={() => void confirmSaved(e)}>Mark as saved</button>
-                  </div>
-                ))}
-              </div>
-            )}
-            {(review.listDiffs?.length ?? 0) > 0 && (
-              <details className="text-xs text-slate-400">
-                <summary className="cursor-pointer text-amber-300">{review.listDiffs!.length} list-column cell{review.listDiffs!.length === 1 ? "" : "s"} differ from YoSched (shown only; list columns are never merged or written to the merged file)</summary>
-                <ul className="list-disc pl-5 mt-1 space-y-0.5">
-                  {review.listDiffs!.map((d, i) => (
-                    <li key={i}>{d.date}: the file has &quot;{d.text}&quot;
-                      {d.onlyInFile.length > 0 && <> · only in the file: {d.onlyInFile.map(initials).join(", ")}</>}
-                      {d.onlyInYoSched.length > 0 && <> · only in YoSched: {d.onlyInYoSched.map(initials).join(", ")}</>}
-                      {d.unknown.length > 0 && <> · not known: {d.unknown.join(", ")}</>}
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            )}
-
-
-            {review.flags.length > 0 && (
-              <details className="text-xs text-slate-400">
-                <summary className="cursor-pointer text-amber-300">{review.flags.length} thing{review.flags.length === 1 ? "" : "s"} in the file to look at</summary>
-                <ul className="list-disc pl-5 mt-1 space-y-0.5">{review.flags.map((f, i) => <li key={i}>{f.message}</li>)}</ul>
-              </details>
-            )}
-            {review.staffWithoutColumn.length > 0 && <p className="text-xs text-slate-400">No column of their own in the file: {noColumnText(review.staffWithoutColumn, review.sheets?.length ?? 0, initials)}.</p>}
-            {(review.staffOnlyInLists?.length ?? 0) > 0 && <p className="text-xs text-slate-400">{listsOnlyText(review.staffOnlyInLists!, review.sheets?.length ?? 0, initials)}.</p>}
-
-            <div className="flex flex-wrap items-center gap-2 text-sm text-slate-300">
-              <span>{review.rows.length} difference{review.rows.length === 1 ? "" : "s"}</span>
-              {(review.rejectedEarlier ?? 0) > 0 && <span className="text-orange-300" title="Changes this file proposed before and you rejected (YoSched's value was kept). They are asked again only if the file proposes something else.">{review.rejectedEarlier} rejected earlier, not shown</span>}
-              <select className={INPUT} value={classFilter} onChange={(e) => setClassFilter(e.target.value)}>
-                <option value="">All kinds</option>
-                {Object.entries(CLASS_LABELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
-              </select>
-              <span className="text-slate-500">Set the shown rows to</span>
-              {(["yosched", "file", "skip", "ask"] as const).map((p) => (
-                <button key={p} type="button" className={`${BTN} bg-slate-700 text-slate-200`} onClick={() => setAll(rows, p)}>
-                  {p === "yosched" ? "YoSched's" : p === "file" ? "the file's" : p === "skip" ? "skip" : "ask"}
-                </button>
-              ))}
-              <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} disabled={!hardStale || busy} onClick={() => void post(true)}>Check again</button>
-              {hardStale && <span className="text-xs text-amber-400">Picks changed: press Check again to recheck the warnings.</span>}
-            </div>
-
-            <table className="w-full text-xs text-slate-300 border-collapse">
-              <thead className="text-slate-400">
-                <tr><th className="text-left p-1">Person</th><th className="text-left p-1">Date</th><th className="p-1">YoSched</th><th className="p-1">File</th><th className="p-1">Agreed</th><th className="text-left p-1">Kind</th><th className="p-1">Pick</th><th className="text-left p-1">Warnings</th></tr>
-              </thead>
-              <tbody>
-                {rows.map((r, i) => {
-                  const k = `${r.staffId}|${r.date}`;
-                  const heading = dedRows.length > 0 && (i === 0 || i === dedRows.length)
-                    ? (i === 0 ? `From the ${dedCodes.length ? dedCodes.join(" / ") : "dedicated"} column${dedCodes.length === 1 ? "" : "s"} (${dedRows.length})` : `Other differences (${rows.length - dedRows.length})`)
-                    : null;
-                  const p = picks[k] ?? "ask";
-                  const blocked = r.warnings.some((w) => w.blocking);
-                  const fileText = r.class === "in-file-conflict"
-                    ? (r.fileOptions ?? []).map((o) => (o.kind === "shift" ? code(o.shiftTypeId) : "none")).join(" / ")
-                    : r.file ? (r.file.kind === "shift" ? code(r.file.shiftTypeId) : "none") : "blank";
-                  return (
-                    <Fragment key={k}>
-                    {heading && <tr><td colSpan={8} className={`p-1 pt-2 text-left font-semibold ${i === 0 ? "text-sky-300" : "text-slate-400"}`}>{heading}</td></tr>}
-                    <tr className="border-t border-slate-800">
-                      <td className="p-1">{initials(r.staffId)}</td>
-                      <td className="p-1">{r.date}</td>
-                      <td className="p-1 text-center">{code(r.yosched)}</td>
-                      <td className="p-1 text-center">{fileText}</td>
-                      <td className="p-1 text-center">{r.baseline === undefined ? "none yet" : code(r.baseline)}</td>
-                      <td className="p-1">{CLASS_LABELS[r.class]}</td>
-                      <td className="p-1">
-                        <select className={INPUT} value={pickId(p)} onChange={(e) => setPick(r, pickFrom(e.target.value))}>
-                          <option value="ask">Ask</option>
-                          <option value="yosched">YoSched&apos;s</option>
-                          {r.class !== "in-file-conflict" && r.file && <option value="file" disabled={blocked}>The file&apos;s</option>}
-                          {r.class === "in-file-conflict" && (r.fileOptions ?? []).map((o, i) => (
-                            <option key={i} value={`option:${i}`} disabled={blocked}>{o.kind === "shift" ? code(o.shiftTypeId) : "none"}</option>
-                          ))}
-                          <option value="skip">Skip</option>
-                        </select>
-                      </td>
-                      <td className="p-1">
-                        {r.warnings.map((w, j) => <div key={`h${j}`} className={w.blocking ? "text-red-400" : hardStale ? "text-slate-500" : "text-amber-300"}>{w.message}</div>)}
-                        {r.sent && <div className="text-sky-300">In the merged file downloaded {new Date(r.sent.exportedAt).toLocaleDateString()}, but not in this upload: that download may not have been saved in place of the file yet.</div>}
-                      </td>
-                    </tr>
-                    </Fragment>
-                  );
-                })}
-              </tbody>
-            </table>
-            {((review.staffShown?.length ?? 0) + (review.dedShown?.length ?? 0)) > 0 && (
-              <details className="text-xs text-slate-400">
-                <summary className="cursor-pointer text-amber-300">{(review.staffShown?.length ?? 0) + (review.dedShown?.length ?? 0)} cell{(review.staffShown?.length ?? 0) + (review.dedShown?.length ?? 0) === 1 ? "" : "s"} differ in columns Settings do not import (shown only; never merged, and left as they are in a merged file in your own layout)</summary>
-                <ul className="list-disc pl-5 mt-1 space-y-0.5">
-                  {(review.dedShown ?? []).map((d, i) => (
-                    <li key={`d${i}`}>{d.date}, {code(d.shiftTypeId)} column: the file has &quot;{d.text}&quot;
-                      {d.onlyInFile.length > 0 && <> · only in the file: {d.onlyInFile.map(initials).join(", ")}</>}
-                      {d.onlyInYoSched.length > 0 && <> · only in YoSched: {d.onlyInYoSched.map(initials).join(", ")}</>}
-                      {d.unknown.length > 0 && <> · not known: {d.unknown.join(", ")}</>}
-                    </li>
-                  ))}
-                  {(review.staffShown ?? []).map((d, i) => (
-                    <li key={`s${i}`}>{d.date}, {initials(d.staffId)}: the file has &quot;{d.file}&quot;, YoSched has {code(d.yosched)}</li>
-                  ))}
-                </ul>
-              </details>
-            )}
-            {review.countDiffs.length > 0 && (
-              <p className="text-xs text-slate-400">{review.countDiffs.length} count{review.countDiffs.length === 1 ? "" : "s"} in the file differ from YoSched&apos;s; counts are worked out again from the schedule, never imported or written to the merged file.</p>
-            )}
-            <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-800">
-              <button type="button" className={`${BTN} bg-blue-600 text-white`}
-                disabled={notCompared || applied || applying || staging || busy || hardStale || (plan.changes === 0 && !named) || plan.blocked > 0 || plan.asks > 0}
-                onClick={() => void apply()}>
-                {applying ? "Applying…" : plan.changes === 0 ? "Record that the file agrees" : `Apply ${plan.changes} change${plan.changes === 1 ? "" : "s"} to YoSched`}
-              </button>
-              <span className="text-xs text-slate-400">
-                {notCompared ? "Nothing was compared yet: choose the date column above, then compare again." : plan.asks > 0 ? `${plan.asks} difference${plan.asks === 1 ? " still needs" : "s still need"} a pick.`
-                  : plan.blocked > 0 ? `${plan.blocked} pick${plan.blocked === 1 ? " is" : "s are"} blocked; choose YoSched's or skip.`
-                  : hardStale ? "Press Check again first." : "A backup version of each month is saved first, and the merge can be undone."}
-              </span>
-            </div>
-            {/* Card #648: the differences go onto the schedule, approved or rejected there like requests. */}
-            <div className="flex flex-wrap items-center gap-3">
-              <button type="button" className={`${BTN} bg-orange-700 text-orange-50`}
-                disabled={notCompared || !named || !idReady || staging || busy || applying || applied}
-                onClick={() => void stage(review, "stay")}>
-                {staging ? "Storing…" : "Show on the schedule"}
-              </button>
-              <span className="text-xs text-slate-400">
-                {stageNote ?? "Shows these differences on the schedule (FM), to approve or reject there later. Nothing changes until then."}
-              </span>
-            </div>
-            <div className="flex flex-wrap items-center gap-3">
-              <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} disabled={notCompared || downloading || applying} onClick={() => void downloadMerged()}>
-                {downloading ? "Making the file…" : preview ? `Download the merged file (${changesWord(preview.total)})` : "Download the merged file"}
-              </button>
-              <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} disabled={notCompared || previewing || applying} onClick={() => void previewMerged()}>
-                {previewing ? "Comparing…" : "Show what the file will change"}
-              </button>
-              {applied && <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} onClick={() => window.location.reload()}>Reload the schedule</button>}
-              {download?.retry.map((f) => <a key={f.url} href={f.url} download={f.name} className={buttonClass("secondary", "small")}>{f.name}</a>)}
-            </div>
-            {preview && <p className="text-xs text-teal-300" data-merge-preview>{previewSummary(preview)}</p>}
-            <p className="text-xs text-slate-500">
-              The merged file holds YoSched&apos;s values as they are when you download it{applied ? ", this merge included" : ""}
-              {start?.outputFormat === "original"
-                ? ", written into your own file: only the matched cells change; everything else stays as it was (in a CSV, only quote marks may differ)."
-                : ": whole months in YoSched's Excel layout, or the chosen days for a CSV (in the CSV's own format)."}
-              {" "}Downloading does not record that the file was replaced.
-            </p>
-            <p className="text-xs text-slate-500">Where YoSched and the file now agree, the agreed value is remembered for this file, so the next merge can tell a change on one side from a conflict.</p>
-          </div>
-        )}
         {pairingsOpen && (
           <MergePairingsDialog staff={staff} shiftTypes={shiftTypes} onLoaded={setPairingsCount}
             onClose={(changed) => { setPairingsOpen(false); if (changed.length) forgetPairings(changed); }} />
+        )}
+        {/* Card #993 P5-3: the history window the FM bar opens too; an Undo drops what was read here. */}
+        {historyOpen && (
+          <MergeHistoryDialog onClose={() => setHistoryOpen(false)} disabled={saving} onBeforeUndo={invalidate} onBusy={setSaving}
+            onUndone={() => (onUndone ? onUndone() : window.location.reload())} />
         )}
       </div>
     </div>

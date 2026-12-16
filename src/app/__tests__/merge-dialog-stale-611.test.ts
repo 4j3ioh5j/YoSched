@@ -20,40 +20,27 @@ describe("the merge dialog drops stale replies", () => {
   it("a reply is used only while its request is the newest", () => {
     expect(body("async function post(", "\n  }\n")).toMatch(/if \(my !== seq\.current \|\| !mounted\.current\) return null;/); // card #993 P3a: null, never a stale review
   });
-  it("cancelCheck bumps the sequence and aborts the request in flight", () => {
-    expect(body("const cancelCheck", ";\n")).toMatch(/seq\.current\+\+;\s*abort\.current\?\.abort\(\);/);
-  });
-  it("every way of changing a pick calls cancelCheck first", () => {
-    expect(body("const setPick", ";\n")).toMatch(/\{\s*cancelCheck\(\);\s*setPicks/);
-    expect(body("const setAll", "};\n")).toMatch(/=>\s*\{\s*cancelCheck\(\);\s*setPicks/);
-    // No other place sets picks from a pick control.
-    const setters = [...src.matchAll(/setPicks\(/g)].length;
-    expect(setters).toBe(3); // setPick, setAll, and the reply handler in post()
+  // Card #993 P5-3: picks, Check again and Apply are gone with the second screen.
+  it("no picks are sent or kept any more", () => {
+    expect(src).not.toMatch(/setPicks\(|cancelCheck|form\.set\("picks"/);
   });
 });
 
-// Review #3637: Apply cancels a merged-file download still in flight (it would lack the merge)
-// and drops the old links; closing after Apply reloads, so the grid is never stale.
-describe("the merge dialog after Apply", () => {
-  it("Apply cancels pending downloads and old links before it starts", () => {
-    const a = body("async function apply(", "\n  }\n");
-    expect(a).toMatch(/dlSeq\.current\+\+;\s*dlAbort\.current\?\.abort\(\);\s*dlOutcome\.current\?\.release\(\);\s*dlOutcome\.current = null;\s*setDownload\(null\);/);
-  });
-  it("closing after Apply reloads the schedule, even after the dates or file changed since (#3640)", () => {
-    expect(body("const close = ", ";\n")).toMatch(/if \(scheduleChanged\.current\) \{ window\.location\.reload\(\); return; \}/);
-    expect(body("if (r.ok) {", "return;")).toMatch(/scheduleChanged\.current = true;/);
-    // invalidate() (a date, file or mapping change) must never clear it.
-    expect(body("const invalidate = useCallback", "}, [dropPreview])")).not.toMatch(/scheduleChanged/);
+// Card #993 P5-3: nothing in the dialog changes the schedule any more (an Undo is the page's own
+// onUndone), so closing never reloads.
+describe("closing the merge dialog", () => {
+  it("never reloads", () => {
+    expect(body("const close = ", ";\n")).not.toMatch(/reload|scheduleChanged/);
   });
 });
 
-// Review #3659: a recorded download appears in the "Mark as saved" list at once; an open
-// history panel reloads after a confirmation.
+// Review #3659: a recorded download appears in the "Mark as saved" list at once. Card #993 P5-3: the
+// history is its own window (it loads when opened); a confirmation drops what was read.
 describe("the merge dialog after a download or a confirmation", () => {
   it("adds the recorded download from the reply's header", () => {
     expect(body("async function downloadMerged(", "\n  }\n")).toMatch(/r\.headers\.get\("x-merge-export-id"\)[\s\S]*setReview\(/);
   });
-  it("reloads an open history after a confirmation", () => {
-    expect(body("async function confirmSaved(", "\n  }\n")).toMatch(/if \(historyOpen\) setHistoryRefresh\(\(n\) => n \+ 1\);/);
+  it("a confirmation drops the review (and with it the panel)", () => {
+    expect(body("async function confirmSaved(", "\n  }\n")).toMatch(/invalidate\(\);/);
   });
 });

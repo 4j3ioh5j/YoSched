@@ -26,9 +26,11 @@ export function pendingNotImported(imports: readonly { notImported?: number }[])
 /** Card #993 P3c (review #7115 W4): the note the schedule keeps after Show closes the dialog. An upload
  *  with nothing to show is stored closed, so the bar's count (open imports) never has its cells: the
  *  note says them. */
-export function stagedMergeNote(r: { pending: number; notes: number; notRemembered?: string; notImported?: number }): string | null {
+export function stagedMergeNote(r: { pending: number; notes: number; notRemembered?: string; notImported?: number; agreementUnrecorded?: boolean }): string | null {
   const parts: string[] = [];
   if (r.notRemembered) parts.push(r.notRemembered);
   if (r.pending === 0 && r.notes === 0 && (r.notImported ?? 0) > 0) parts.push(`Nothing to show from the file. ${notImportedText(r.notImported!)}`);
+  // Card #993 P5-3 (review #7168 W4): a server before P5-1 records no agreement on Show.
+  if (r.agreementUnrecorded) parts.push("This YoSched did not record where the file already agrees: the next merge of this file may call those cells a first merge.");
   return parts.length ? parts.join(" · ") : null;
 }

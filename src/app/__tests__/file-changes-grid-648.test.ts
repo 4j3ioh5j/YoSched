@@ -45,11 +45,11 @@ describe("the merge window's Show on the schedule", () => {
     expect(body(dialog, "async function post(", "\n  }\n")).not.toMatch(/stageKey/);
     expect(body(dialog, "const invalidate = useCallback", "}, [")).toMatch(/stageKeys\.current\.reset\(\);/);
   });
-  it("needs a named file and a compared review", () => {
-    const btn = dialog.slice(dialog.lastIndexOf("<button", dialog.indexOf('onClick={() => void stage(review, "stay")}')), dialog.indexOf('onClick={() => void stage(review, "stay")}'));
-    expect(btn).toMatch(/!named/);
-    expect(btn).toMatch(/notCompared/);
-    expect(dialog).toContain("Show on the schedule");
+  it("needs a named file; Show compares first and stops for what must be answered (card #993 P5-3: one Show button)", () => {
+    const off = body(dialog, "const showOff =", ";");
+    expect(off).toMatch(/!named/);
+    expect(body(dialog, "async function showNow(", "\n  }\n")).toMatch(/mayStage\(needsAnswer\(rv/);
+    expect(dialog).toContain("Show on schedule");
   });
 });
 
@@ -66,7 +66,6 @@ describe("a late Show on the schedule reply", () => {
     // Card #993 P3a: "current" is the same check (review #7064).
     expect(s).toMatch(/const current = my === stageSeq\.current;/);
     expect(s).toMatch(/if \(!current\) return;[^\n]*\n[\s\S]*setChoice\(\{ fileId: id, name, by: "made" \}\)/);
-    expect(s.indexOf("if (!current) return;")).toBeLessThan(s.indexOf("setStageNote(["));
     // The changes are stored either way: the schedule still reads them again.
     expect(s.indexOf("onStaged?.(")).toBeLessThan(s.indexOf("if (!current) return;"));
   });
@@ -78,8 +77,8 @@ describe("renaming during Show on the schedule", () => {
   it("a new name is a new stage key, so a retry never replays the earlier name's file", () => {
     expect(dialog).toMatch(/onChange=\{\(e\) => \{ stageSeq\.current\+\+; stageKeys\.current\.reset\(\); setChoice\(\{ fileId: "", name: e\.target\.value, by: "user" \}\); \}\}/);
   });
-  it("Show on the schedule and Apply label a new file with the server's name, else the name they sent", () => {
-    for (const fn of ["async function stage(", "async function apply("]) {
+  it("Show on the schedule labels a new file with the server's name, else the name it sent", () => {
+    for (const fn of ["async function stage("]) {
       const s = body(dialog, fn, "\n  }\n");
       // Card #993 P2: the name sent is the box's, else the file's own name (never empty).
       expect(s).toMatch(/const sentName = newName;/);

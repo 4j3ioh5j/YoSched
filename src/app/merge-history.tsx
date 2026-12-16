@@ -2,7 +2,7 @@
 
 /**
  * Card #993 P5-2: the merge history and its Undo, one list shared by the Merge with a file dialog
- * (its "Merge history" section) and the orange FM bar's More ▾ menu (MergeHistoryDialog). Moved from
+ * and the orange FM bar's More ▾ menu (both open MergeHistoryDialog since P5-3). Moved from
  * the dialog unchanged in what it sends and says. The list loads itself (again when `refresh`
  * changes); a reply for an older load, or for a closed list, is dropped. An Undo changes the
  * schedule: the host says what then happens (`onUndone`: the page reloads).
@@ -140,8 +140,15 @@ export function MergeHistoryList({ disabled, refresh = 0, onBeforeUndo, onBusy, 
   );
 }
 
-/** The history as a window of its own, opened from the FM bar's More ▾ menu. */
-export function MergeHistoryDialog({ onClose, onUndone }: { onClose: () => void; onUndone: () => void }) {
+/** The history as a window of its own, opened from the FM bar's More ▾ menu and (card #993 P5-3) the
+ *  merge dialog's, which passes its own busy state and what an Undo makes stale. */
+export function MergeHistoryDialog({ onClose, onUndone, disabled, onBeforeUndo, onBusy }: {
+  onClose: () => void;
+  onUndone: () => void;
+  disabled?: boolean;
+  onBeforeUndo?: () => void;
+  onBusy?: (busy: boolean) => void;
+}) {
   useEscape(onClose);
   return (
     <div data-print-hide className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50" onClick={onClose}>
@@ -151,7 +158,7 @@ export function MergeHistoryDialog({ onClose, onUndone }: { onClose: () => void;
           <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} onClick={onClose}>Close</button>
         </div>
         <p className="text-xs text-slate-400">Undo puts back what a merge changed. Cells changed since the merge are left as they are.</p>
-        <MergeHistoryList onUndone={onUndone} />
+        <MergeHistoryList onUndone={onUndone} disabled={disabled} onBeforeUndo={onBeforeUndo} onBusy={onBusy} />
       </div>
     </div>
   );

@@ -104,7 +104,7 @@ describe("the Pairings dialog", () => {
 });
 
 describe("opened from the merge dialog's More ▾", () => {
-  const more = () => body(dialog, "Compare here first</button>", "</details>");
+  const more = () => body(dialog, "data-merge-more", "</details>");
   it("Pairings… (count once loaded) and Save these columns as a layout sit in More ▾", () => {
     expect(more()).toMatch(/data-merge-pairings[^\n]*onClick=\{\(\) => setPairingsOpen\(true\)\}>\{pairingsCount === null \? "Pairings…" : `Pairings… \(\$\{pairingsCount\}\)`\}<\/button>/);
     expect(more()).toContain("Save these columns as a layout</button>");
@@ -112,7 +112,7 @@ describe("opened from the merge dialog's More ▾", () => {
     expect(body(dialog, "data-merge-reconcile", "data-merge-asks")).not.toContain("Save these columns");
   });
   it("the dialog ignores Escape while the list is open; closing after a change invalidates the review", () => {
-    expect(dialog).toContain("useEscape(() => { if (!pairingsOpen) close(); });");
+    expect(dialog).toContain("useEscape(() => { if (!pairingsOpen && !historyOpen) close(); });");
     expect(dialog).not.toMatch(/useEscape\(close\)/);
     expect(dialog).toMatch(/<MergePairingsDialog staff=\{staff\} shiftTypes=\{shiftTypes\} onLoaded=\{setPairingsCount\}\n\s*onClose=\{\(changed\) => \{ setPairingsOpen\(false\); if \(changed\.length\) forgetPairings\(changed\); \}\} \/>/);
     // Review #7143 W1: the upload's own choices for those texts and the stale remembered copies go too.

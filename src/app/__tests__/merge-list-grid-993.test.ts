@@ -52,7 +52,7 @@ describe("the page's own download (review #7168 W3)", () => {
   it("the dialog hands over the export form after a Show, naming the file the Show made", () => {
     const st = body(dialog, "async function stage(", "async function showNow(");
     expect(st).toMatch(/const form = exportForm\(\);\s*if \(b\?\.fileId && !fileId\) form\.set\("fileId", String\(b\.fileId\)\);/);
-    expect(st.indexOf("onMergeForm({")).toBeLessThan(st.indexOf("if (o.close) { close(); return; }"));
+    expect(st.indexOf("onMergeForm({")).toBeLessThan(st.indexOf("if (o.close) close();"));
     expect(grid).toContain("onMergeForm={(f) => { dropMergeForm(); setMergeForm(f); }}");
   });
   it("is dropped with FM off and Live; a late reply never starts a download", () => {
