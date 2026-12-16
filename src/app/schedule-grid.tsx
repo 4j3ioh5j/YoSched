@@ -116,7 +116,7 @@ import { ExportDialog } from "./export-dialog";
 import { scopeLabel, scopeMonths, type ExportScope } from "@/lib/export-scope";
 import { MergeFileDialog } from "./merge-file-dialog";
 import MergePairingsDialog from "./merge-pairings-dialog";
-import { MergeHistoryDialog } from "./merge-history";
+import { MergeHistoryDialog, undoneOnPage } from "./merge-history";
 import { MergeListPanel } from "./merge-list-panel";
 import { FmMoreMenu } from "./fm-more-menu";
 import { listRows, rowAction } from "@/lib/file-merge-list";
@@ -1096,6 +1096,9 @@ export function ScheduleGrid({
   const [showMergeHistory, setShowMergeHistory] = useState(false);
   // The FM bar's More ▾ menu is open: like the Import/Export menu, a key typed then must not edit a cell.
   const [fmMoreOpen, setFmMoreOpen] = useState(false);
+  // An Undo from either history (the dialog's or the bar's) may finish after its window closed: Live is
+  // read then, so a reload never drops the Live sandbox (review #7182).
+  const mergeUndone = useCallback(() => undoneOnPage(() => liveModeRef.current), []);
   // Transient highlight on the day-row a user jumps to from the Alerts modal.
   const [flashDate, setFlashDate] = useState<string | null>(null);
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -6418,7 +6421,7 @@ export function ScheduleGrid({
           schedule: the page reloads, never over a Live sandbox opened meanwhile. */}
       {showMergeHistory && (
         <MergeHistoryDialog onClose={() => setShowMergeHistory(false)}
-          onUndone={() => { if (liveModeRef.current) { window.alert("The merge was undone. Leave Live mode and reload the page to see it."); return; } window.location.reload(); }} />
+          onUndone={mergeUndone} />
       )}
 
       {/* Card #611: Merge with a file (read only in this release). */}
@@ -6428,6 +6431,7 @@ export function ScheduleGrid({
           onStaged={(r) => { setFileChangesShown(true); setFileRefresh((n) => n + 1); if (r.first) goToFileChange(r.first); const note = stagedMergeNote(r); if (note) setMergeNote(note); }}
           onPreview={(p) => { outboundSeq.current++; outboundAsked.current = p ? assignmentMap : null; setOutbound(p); setOutboundNote(null); if (p) setFileChangesShown(true); dropMergeForm(); if (p) setMergeForm({ rebuild: p.rebuild, fileLabel: "the file" }); }}
           onMergeForm={(f) => { dropMergeForm(); setMergeForm(f); }}
+          onUndone={mergeUndone}
           staff={staff}
           shiftTypes={shiftTypes}
         />

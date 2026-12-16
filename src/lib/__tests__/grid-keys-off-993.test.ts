@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { gridModalOpen, keysStayOut } from "@/lib/grid-modal-guard";
-import { runUndo, type UndoDeps } from "@/app/merge-history";
+import { runUndo, undoneOnPage, type UndoDeps } from "@/app/merge-history";
 
 // Card #993 P5-2 review #7179: two follow-ups.
 // W1: an Undo whose list is collapsed or closed mid-flight still frees its host and reloads.
@@ -103,5 +103,32 @@ describe("W2: grid keys stay out of the FM List panel and the More menu", () => 
     const eff = m.slice(m.indexOf("if (!open) return;"), m.indexOf("}, [open]);"));
     expect(eff).toContain("onOpenChangeRef.current?.(true);");
     expect(eff).toMatch(/return \(\) => \{[^}]*onOpenChangeRef\.current\?\.\(false\); \};/);
+  });
+});
+
+describe("review #7182: an Undo that finishes after the dialog closed never reloads over Live", () => {
+  it("undoneOnPage reads Live when the Undo finishes: alert in Live, reload otherwise", () => {
+    let live = false;
+    const calls: string[] = [];
+    const d = { alert: (t: string) => calls.push(`alert:${t}`), reload: () => calls.push("reload") };
+    const done = () => undoneOnPage(() => live, d);
+    live = true; // entered Live after the Undo was sent
+    done();
+    expect(calls).toEqual(["alert:The merge was undone. Leave Live mode and reload the page to see it."]);
+    live = false;
+    done();
+    expect(calls.at(-1)).toBe("reload");
+  });
+
+  it("the dialog's history and the bar's history use the one Live-aware handler", () => {
+    const g = src("src/app/schedule-grid.tsx");
+    expect(g).toContain("const mergeUndone = useCallback(() => undoneOnPage(() => liveModeRef.current), []);");
+    const hist = g.slice(g.indexOf("<MergeHistoryDialog"), g.indexOf("/>", g.indexOf("<MergeHistoryDialog")));
+    expect(hist).toContain("onUndone={mergeUndone}");
+    const dlg = g.slice(g.indexOf("<MergeFileDialog"), g.indexOf("/>", g.indexOf("<MergeFileDialog")));
+    expect(dlg).toContain("onUndone={mergeUndone}");
+    const m = src("src/app/merge-file-dialog.tsx");
+    expect(m).toContain("onUndone={() => (onUndone ? onUndone() : window.location.reload())}");
+    expect(m).not.toContain("onUndone={() => window.location.reload()}");
   });
 });

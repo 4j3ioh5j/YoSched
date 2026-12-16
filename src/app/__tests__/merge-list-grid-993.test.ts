@@ -66,6 +66,8 @@ describe("the page's own download (review #7168 W3)", () => {
     expect(ask).toContain("if (my !== mergeCountSeq.current || !printMountedRef.current) return;");
   });
   it("a history Undo reloads, never over a Live sandbox", () => {
-    expect(grid).toContain('onUndone={() => { if (liveModeRef.current) { window.alert("The merge was undone. Leave Live mode and reload the page to see it."); return; } window.location.reload(); }}');
+    // Review #7182: one Live-aware handler (undoneOnPage, tested in grid-keys-off-993) for both histories.
+    expect(grid).toContain("const mergeUndone = useCallback(() => undoneOnPage(() => liveModeRef.current), []);");
+    expect(grid).toContain("onUndone={mergeUndone} />");
   });
 });

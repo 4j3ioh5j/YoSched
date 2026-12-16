@@ -88,7 +88,7 @@ function reconcileQ(k: Pick<Review, "unknownCodes" | "unknownNames" | "unmatched
 }
 const pickFrom = (v: string): ReviewPick => (v.startsWith("option:") ? { option: Number(v.slice(7)) } : (v as ReviewPick));
 
-export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, staff, shiftTypes }: {
+export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onUndone, staff, shiftTypes }: {
   onClose: () => void;
   /** Card #842: what the merged file will change, and how to ask again (the same file and choices);
    *  null when it no longer holds (a new file or choice, Apply, Undo), so the schedule drops it too. */
@@ -97,6 +97,9 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, sta
    *  (exportForm, naming the file the Show made, if it made one), so the page can download the
    *  merged file after the dialog closes. The page owns that download. */
   onMergeForm?: (p: { rebuild: () => FormData; fileLabel: string }) => void;
+  /** An Undo from the history is done (it may finish after this dialog closed): the page's own handler,
+   *  which knows about Live (review #7182). Without one, the page reloads. */
+  onUndone?: () => void;
   /** Card #648: the file's differences were stored as changes shown on the schedule. */
   /** Card #993 P3a: `first`, the change to go to (null for a stale reply or an older server). */
   /** Card #993 P3b (review #7102): `notRemembered`, the pairings this merge could not remember, sent
@@ -812,7 +815,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, sta
           <summary className="cursor-pointer text-slate-400">Merge history</summary>
           {historyOpen && (
             <MergeHistoryList disabled={applying} refresh={historyRefresh} onBeforeUndo={dropPreview} onBusy={setApplying}
-              onUndone={() => window.location.reload()} />
+              onUndone={() => (onUndone ? onUndone() : window.location.reload())} />
           )}
         </details>
 

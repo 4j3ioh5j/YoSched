@@ -53,6 +53,16 @@ export async function runUndo(runId: string, d: UndoDeps): Promise<void> {
   }
 }
 
+/** What the page does once an Undo is done. It reads Live when the Undo FINISHES, not when it was sent:
+ *  the list may have closed and the page entered Live meanwhile, and a reload would drop the Live
+ *  sandbox (review #7182). */
+export function undoneOnPage(isLive: () => boolean, d: { alert: (t: string) => void; reload: () => void } = {
+  alert: (t) => window.alert(t), reload: () => window.location.reload(),
+}): void {
+  if (isLive()) { d.alert("The merge was undone. Leave Live mode and reload the page to see it."); return; }
+  d.reload();
+}
+
 export function MergeHistoryList({ disabled, refresh = 0, onBeforeUndo, onBusy, onUndone }: {
   /** The host is busy (an Apply on its way): Undo waits. */
   disabled?: boolean;
