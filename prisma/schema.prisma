@@ -1302,6 +1302,8 @@ model MergeImport {
   closedByRunId String?
   /// Card #993 P3c: cells of the file not read because their text is "Don't import".
   notImported   Int                 @default(0)
+  /// Card #1015: cells changed only in YoSched that the Show kept (Settings: Keep YoSched's), not staged.
+  keptYosched   Int                 @default(0)
   cells         MergePendingCell[]
   notes         MergePendingNote[]
 

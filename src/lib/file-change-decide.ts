@@ -42,13 +42,22 @@ export function conflictNow(x: FileMark["cells"][number], now: string | null): b
   return now !== f && now !== x.baseline && f !== x.baseline;
 }
 
+/** Card #1015: the file still holds the last agreed value and the page shows something else: only YoSched changed it. */
+export function yoschedOnlyNow(x: FileMark["cells"][number], now: string | null): boolean {
+  if (!x.baselineKnown || x.proposal.kind === "options") return false;
+  const f = x.proposal.kind === "shift" ? x.proposal.id : null;
+  return f === x.baseline && now !== f;
+}
+
 /**
  * Card #993 P5-2 (review #7168 W2): whether a mark needs a choice for this action, the one rule
  * behind the decision, the bar's counts, the List's Conflicts filter and its ✓ / ✕ routing. A
  * change both sides made since they last agreed is kind "change" but needs a choice to approve.
  */
 export function needsChoice(m: FileMark, now: string | null, action: "approve" | "reject"): boolean {
-  return m.kind === "files-disagree" || (action === "approve" && (m.kind === "conflict" || m.cells.some((x) => conflictNow(x, now))));
+  return m.kind === "files-disagree" || (action === "approve" && (m.kind === "conflict" || m.cells.some((x) => conflictNow(x, now))
+    // Card #1015: taking the file's old value over YoSched's own change needs the choice too (unless Settings say Take the file's).
+    || ((m.askYoschedOnly ?? true) && m.cells.some((x) => yoschedOnlyNow(x, now)))));
 }
 
 export function planFileDecisions(marks: ReadonlyMap<string, FileMark>, cells: readonly Target[], action: "approve" | "reject", nowOf: (staffId: string, date: string) => string | null): FilePlan {

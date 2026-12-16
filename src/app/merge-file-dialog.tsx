@@ -100,7 +100,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
   /** Card #993 P3c (review #7115 W4): `notImported`, the cells Don't import left unread (0 or absent
    *  from an older server), so the schedule says so even when nothing else was stored. */
   /** Card #993 P5-3 (review #7168 W4): `agreementUnrecorded`, a server before P5-1 recorded no agreement. */
-  onStaged?: (r: { pending: number; notes: number; rejectedEarlier: number; first: { date: string; staffId: string } | null; notRemembered?: string; notImported?: number; agreementUnrecorded?: boolean }) => void;
+  onStaged?: (r: { pending: number; notes: number; rejectedEarlier: number; first: { date: string; staffId: string } | null; notRemembered?: string; notImported?: number; agreementUnrecorded?: boolean; keptYosched?: number }) => void;
   staff: readonly Person[];
   shiftTypes: readonly ShiftLite[];
 }) {
@@ -399,9 +399,9 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
       // Review #7064: acted on (jump, close, the key) only while no input changed since it was sent.
       const current = my === stageSeq.current;
       const o = afterStage(r.ok ? { kind: "ok", body: b } : { kind: "refused", status: r.status }, current, "close");
-      const n = Number(b?.pending ?? 0), notes = Number(b?.notes ?? 0), earlier = Number(b?.rejectedEarlier ?? 0), notImported = Number(b?.notImported ?? 0) || 0;
+      const n = Number(b?.pending ?? 0), notes = Number(b?.notes ?? 0), earlier = Number(b?.rejectedEarlier ?? 0), notImported = Number(b?.notImported ?? 0) || 0, keptYosched = Number(b?.keptYosched ?? 0) || 0;
       // The changes are stored whatever happened since: the schedule reads them again.
-      if (o.refresh) onStaged?.({ pending: n, notes, rejectedEarlier: earlier, first: o.first, ...(o.close && notRememberedRef.current ? { notRemembered: notRememberedRef.current } : {}), ...(o.close && notImported > 0 ? { notImported } : {}), ...(o.close && r.ok && !agreedRecorded(b) ? { agreementUnrecorded: true } : {}) });
+      if (o.refresh) onStaged?.({ pending: n, notes, rejectedEarlier: earlier, first: o.first, ...(o.close && notRememberedRef.current ? { notRemembered: notRememberedRef.current } : {}), ...(o.close && notImported > 0 ? { notImported } : {}), ...(o.close && keptYosched > 0 ? { keptYosched } : {}), ...(o.close && r.ok && !agreedRecorded(b) ? { agreementUnrecorded: true } : {}) });
       if (o.spendKey) stageKeys.current.reset();
       if (!current) return; // the file, its name or the review changed meanwhile
       if (!r.ok) {

@@ -14,7 +14,8 @@ async function handleGET(req: NextRequest) {
   const p = parsePendingRange(req.nextUrl.searchParams.get("start"), req.nextUrl.searchParams.get("end"));
   if (!p.ok) return bad(p.error);
   const view = await prisma.$transaction((tx) => loadPending(tx, p.range), { isolationLevel: "RepeatableRead" });
-  return NextResponse.json(view);
+  // Card #1015: whether approving a change only YoSched made needs the cell's choice (decide checks it again).
+  return NextResponse.json({ ...view, askYoschedOnly: a.settings.pickYoschedOnly !== "file" });
 }
 
 export const GET = gated(handleGET);

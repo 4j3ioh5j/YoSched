@@ -46,7 +46,7 @@ describe("the merge window's Show on schedule", () => {
     const s = body(dialog, "async function stage(", "\n  }\n");
     expect(s).toMatch(/const current = my === stageSeq\.current;/);
     expect(s).toMatch(/afterStage\(/);
-    expect(s).toMatch(/if \(o\.refresh\) onStaged\?\.\(\{[^}]*first: o\.first, \.\.\.\(o\.close && notRememberedRef\.current \? \{ notRemembered: notRememberedRef\.current \} : \{\}\), \.\.\.\(o\.close && notImported > 0 \? \{ notImported \} : \{\}\), \.\.\.\(o\.close && r\.ok && !agreedRecorded\(b\) \? \{ agreementUnrecorded: true \} : \{\}\) \}\);/);
+    expect(s).toMatch(/if \(o\.refresh\) onStaged\?\.\(\{[^}]*first: o\.first, \.\.\.\(o\.close && notRememberedRef\.current \? \{ notRemembered: notRememberedRef\.current \} : \{\}\), \.\.\.\(o\.close && notImported > 0 \? \{ notImported \} : \{\}\), \.\.\.\(o\.close && keptYosched > 0 \? \{ keptYosched \} : \{\}\), \.\.\.\(o\.close && r\.ok && !agreedRecorded\(b\) \? \{ agreementUnrecorded: true \} : \{\}\) \}\);/);
     expect(s.indexOf("if (!current) return;")).toBeGreaterThan(s.indexOf("onStaged?.("));
     expect(s.indexOf("if (!current) return;")).toBeLessThan(s.indexOf('setChoice({ fileId: id, name, by: "made" })'));
     expect(s).toMatch(/if \(o\.close\) close\(\);/);

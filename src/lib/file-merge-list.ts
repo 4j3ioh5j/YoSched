@@ -9,7 +9,7 @@
  * cell changed since the Show, or that already match the file.
  */
 import type { FileMark } from "./file-change-marks";
-import { conflictNow, needsChoice } from "./file-change-decide";
+import { conflictNow, needsChoice, yoschedOnlyNow } from "./file-change-decide";
 
 export type ListFilter = "all" | "conflicts" | "warnings";
 
@@ -37,6 +37,7 @@ function reasonOf(m: FileMark, now: string | null): string {
   if (m.kind === "files-disagree") return "The files disagree";
   if (m.kind === "conflict") return "The file disagrees with itself";
   if (m.cells.some((x) => conflictNow(x, now))) return "YoSched changed it too";
+  if (m.cells.some((x) => yoschedOnlyNow(x, now))) return "Only YoSched changed it";
   if (m.changedSince) return "Changed since shown";
   if (m.matchesNow) return "Already matches";
   return "Changed in the file";

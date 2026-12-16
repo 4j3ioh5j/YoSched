@@ -39,7 +39,9 @@ export type StageOk = { ok: true; replay: boolean; importId: string | null; file
   /** Card #993 P3c: cells of the file not read because their text is "Don't import". */
   notImported: number;
   /** Card #993 P5-1: cells recorded as the file's agreed values by this Show (0: none, or a server before P5-1 sends none). */
-  agreed: number };
+  agreed: number;
+  /** Card #1015: cells changed only in YoSched that were not staged (Settings › File merge: Keep YoSched's). */
+  keptYosched: number };
 
 export const NAME_FIRST = "Changes shown on the schedule are remembered per file. Give this file a name first.";
 const asDate = (s: string) => new Date(`${s}T00:00:00Z`);
@@ -48,7 +50,7 @@ const asDate = (s: string) => new Date(`${s}T00:00:00Z`);
 const runKeyOf = (stageKey: string) => `stage:${stageKey}`;
 
 async function replayOf(client: Pick<typeof prisma, "mergeImport" | "mergePendingCell" | "mergeRun">, stageKey: string): Promise<StageOk | null> {
-  const imp = await client.mergeImport.findUnique({ where: { stageKey }, select: { id: true, fileId: true, notImported: true, _count: { select: { cells: true, notes: true } } } });
+  const imp = await client.mergeImport.findUnique({ where: { stageKey }, select: { id: true, fileId: true, notImported: true, keptYosched: true, _count: { select: { cells: true, notes: true } } } });
   if (!imp) return null;
   const empty = imp._count.cells + imp._count.notes === 0;
   // A replay's first change: its earliest cell still waiting (cells decided or superseded since are not).
@@ -57,7 +59,7 @@ async function replayOf(client: Pick<typeof prisma, "mergeImport" | "mergePendin
   // The run commits with the import (one transaction), so a stored import without a run recorded nothing.
   const run = await client.mergeRun.findUnique({ where: { applyKey: runKeyOf(stageKey) }, select: { counts: true } });
   const agreed = Number((run?.counts as { agreed?: unknown } | null | undefined)?.agreed ?? 0) || 0;
-  return { ok: true, replay: true, importId: empty ? null : imp.id, fileId: imp.fileId, pending: imp._count.cells, notes: imp._count.notes, rejectedEarlier: 0, first, notImported: imp.notImported, agreed };
+  return { ok: true, replay: true, importId: empty ? null : imp.id, fileId: imp.fileId, pending: imp._count.cells, notes: imp._count.notes, rejectedEarlier: 0, first, notImported: imp.notImported, agreed, keptYosched: imp.keptYosched ?? 0 };
 }
 
 /** The earliest of the cells just staged (date, then person id), as a replay reads it. */
@@ -114,9 +116,14 @@ export async function stageMerge(a: StageArgs): Promise<StageOk | ApplyFail> {
       }
 
       const rejectedEarlier = Number(c.review.rejectedEarlier ?? 0);
+      // Card #1015: a cell changed only in YoSched (the file still holds the last agreed value) is
+      // kept as YoSched has it when Settings say so: not staged, counted; no agreed value moves (as Apply).
+      const keep = a.settings.pickYoschedOnly === "yosched";
+      let keptYosched = 0;
       const cells = c.rows.flatMap((r) => {
         const p = proposalOf(r);
         if (!p) return [];
+        if (keep && r.class === "yosched-only") { keptYosched++; return []; }
         const now = c.live.get(`${r.staffId}|${r.date}`);
         return [{
           staffId: r.staffId, date: asDate(r.date), class: r.class, proposal: p, proposalKey: proposalKey(p),
@@ -143,6 +150,7 @@ export async function stageMerge(a: StageArgs): Promise<StageOk | ApplyFail> {
           userId: a.user.id, userName: a.user.name, generation: importGeneration, stageKey: a.stageKey,
           closedAt: empty ? new Date() : null,
           notImported: c.match.notImported,
+          keptYosched,
         },
         select: { id: true },
       });
@@ -161,7 +169,7 @@ export async function stageMerge(a: StageArgs): Promise<StageOk | ApplyFail> {
           agreed, baselines: snap.baselines ?? [], rejects: [], historyDays: a.settings.historyDays,
         });
       }
-      return { ok: true as const, replay: false, importId: empty ? null : imp.id, fileId, pending: cells.length, notes: notes.length, rejectedEarlier, first: firstOf(cells), notImported: c.match.notImported, agreed: agreed.length };
+      return { ok: true as const, replay: false, importId: empty ? null : imp.id, fileId, pending: cells.length, notes: notes.length, rejectedEarlier, first: firstOf(cells), notImported: c.match.notImported, agreed: agreed.length, keptYosched };
     }, DAY_CAP_TX);
   } catch (e) {
     if (e instanceof MergeRefused) return e.fail;

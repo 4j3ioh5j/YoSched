@@ -23,13 +23,15 @@ async function inSchedule<T>(fn: () => Promise<T>): Promise<T> {
   return gateFor(SID).shared(() => runInScheduleId(SID, fn));
 }
 const base = { fileName: "Shared.csv", bytes: FILE, range: RANGE, fileId: "mf", settings: MERGE_SETTINGS_DEFAULTS };
-async function show(stageKey: string) {
+// Card #1015: "Ask each time" stages a change only YoSched made (the default keeps it, unstaged).
+const ASK = { ...base, settings: { ...MERGE_SETTINGS_DEFAULTS, pickYoschedOnly: "ask" as const } };
+async function show(stageKey: string, b: typeof base = base) {
   const { runReview } = await import("../merge-review-run");
   const { stageMerge } = await import("../merge-stage");
   return inSchedule(async () => {
-    const r = await runReview(base);
+    const r = await runReview(b);
     if (!r.ok) throw new Error(r.error);
-    return stageMerge({ ...base, importKey: r.review.importKey as string, stageKey, newFileName: null, user: USER });
+    return stageMerge({ ...b, importKey: r.review.importKey as string, stageKey, newFileName: null, user: USER });
   });
 }
 const baselines = async () => (await q(`SELECT "staffId", to_char(date, 'YYYY-MM-DD') AS date, value, revision FROM public.merge_baselines WHERE "fileId" = 'mf' ORDER BY "staffId", date`)).rows;
@@ -96,7 +98,7 @@ describe("card #993 P5-1: Show records what already agrees (real database)", () 
   it("the next Show classes a cell YoSched changed since as yosched-only, with the agreed value it knew", async () => {
     await show("k1");
     await q(`UPDATE public.assignments SET "shiftTypeId" = 'e', "updatedAt" = now() WHERE id = 'a1'`);
-    const second = await show("k2");
+    const second = await show("k2", ASK);
     const cell = (await q(`SELECT c.class, c."baselineKnown", c.baseline FROM public.merge_pending_cells c JOIN public.merge_imports i ON i.id = c."importId"
       WHERE i."stageKey" = 'k2' AND c."staffId" = 's1' AND c.date = '2027-01-04'`)).rows;
     expect(cell).toEqual([{ class: "yosched-only", baselineKnown: true, baseline: "d" }]);

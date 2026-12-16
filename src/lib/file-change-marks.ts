@@ -20,6 +20,9 @@ export type PendingView = {
   }[];
   notes: { id: string; importId: string; kind: string; columnId: string | null; staffId: string | null; date: string; detail: unknown }[];
   truncated: boolean;
+  /** Card #1015: approving a change only YoSched made needs the cell's choice (Settings › File merge
+   *  "Changed only in YoSched" is not Take the file's). Absent from an older server: ask. */
+  askYoschedOnly?: boolean;
 };
 type Cell = PendingView["cells"][number];
 
@@ -31,6 +34,8 @@ export type FileMark = {
   cells: Cell[];
   matchesNow: boolean;
   changedSince: boolean;
+  /** Card #1015: the view's askYoschedOnly; absent (a mark built elsewhere) asks. */
+  askYoschedOnly?: boolean;
 };
 
 const proposalText = (p: Proposal, code: (id: string | null) => string, or: string) =>
@@ -48,6 +53,7 @@ export function fileChangeMarks(view: PendingView, codeOf: (id: string) => strin
     byCell.set(k, [...(byCell.get(k) ?? []), c]);
   }
   const marks = new Map<string, FileMark>();
+  const askYoschedOnly = view.askYoschedOnly ?? true;
   for (const [k, list] of byCell) {
     const cells = [...list].sort((a, b) => order.get(a.importId)! - order.get(b.importId)!);
     const first = cells[0];
@@ -59,18 +65,21 @@ export function fileChangeMarks(view: PendingView, codeOf: (id: string) => strin
     const files = [...new Set(cells.map((c) => label.get(c.importId)!))].join(", ");
     if (new Set(cells.map((c) => c.proposalKey)).size > 1) {
       const lines = cells.map((c) => `${label.get(c.importId)}: ${proposalText(c.proposal, code, " or ")}`);
-      marks.set(k, { kind: "files-disagree", label: `→ ${cells.length} files`, cells, matchesNow: false, changedSince, tip: `Files disagree\nNow ${code(now)} · ${lines.join(" · ")} · ${agreed}${since}` });
+      marks.set(k, { kind: "files-disagree", label: `→ ${cells.length} files`, cells, matchesNow: false, changedSince, askYoschedOnly, tip: `Files disagree\nNow ${code(now)} · ${lines.join(" · ")} · ${agreed}${since}` });
       continue;
     }
     const p = first.proposal;
     if (p.kind === "options") {
-      marks.set(k, { kind: "conflict", label: `→ ${proposalText(p, code, "/")}`, cells, matchesNow: false, changedSince, tip: `The file disagrees with itself (${files})\nNow ${code(now)} · File ${proposalText(p, code, " or ")} · ${agreed}${since}` });
+      marks.set(k, { kind: "conflict", label: `→ ${proposalText(p, code, "/")}`, cells, matchesNow: false, changedSince, askYoschedOnly, tip: `The file disagrees with itself (${files})\nNow ${code(now)} · File ${proposalText(p, code, " or ")} · ${agreed}${since}` });
       continue;
     }
     const matchesNow = p.kind === "shift" ? now === p.id : now === null;
+    // Card #1015: the file still holds the last agreed value; only YoSched changed it since.
+    const fv = p.kind === "shift" ? p.id : null;
+    const onlyYoSched = first.baselineKnown && fv === first.baseline && now !== fv ? "\nYoSched changed this since the file last agreed; the file still has the old value" : "";
     marks.set(k, {
-      kind: "change", label: `→ ${proposalText(p, code, "/")}`, cells, matchesNow, changedSince,
-      tip: `File change (${files})\nNow ${code(now)} · File ${proposalText(p, code, "/")} · ${agreed}${matchesNow ? "\nYoSched already has this" : ""}${since}`,
+      kind: "change", label: `→ ${proposalText(p, code, "/")}`, cells, matchesNow, changedSince, askYoschedOnly,
+      tip: `File change (${files})\nNow ${code(now)} · File ${proposalText(p, code, "/")} · ${agreed}${matchesNow ? "\nYoSched already has this" : ""}${onlyYoSched}${since}`,
     });
   }
   return marks;

@@ -163,6 +163,7 @@ export async function decidePending(a: DecideArgs): Promise<DecideOk | DecideFai
       let refusedCompetitors: Competitor[] | null = null;
       const conflictAck = new Set(a.conflictAck ?? []);
       const needChoice: string[] = [];
+      let yoschedOnlyAsked = false;
       for (const d of a.decisions) {
         const c = byId.get(d.cellId)!;
         const date = day(c.date);
@@ -201,6 +202,9 @@ export async function decidePending(a: DecideArgs): Promise<DecideOk | DecideFai
         const b = baseline.has(k) ? baseline.get(k)! : undefined;
         const cls: DiffClass = p.kind === "options" ? "in-file-conflict" : b === undefined ? "first-sync" : y === b ? "file-only" : value === b ? "yosched-only" : "conflict";
         if (cls === "conflict" && !conflictAck.has(c.id)) { needChoice.push(c.id); continue; }
+        // Card #1015: the file's value where only YoSched changed puts back the old value: that needs
+        // the cell's explicit choice unless Settings › File merge says Take the file's (fail closed).
+        if (cls === "yosched-only" && a.settings.pickYoschedOnly !== "file" && !conflictAck.has(c.id)) { needChoice.push(c.id); yoschedOnlyAsked = true; continue; }
         rows.push({ staffId: c.staffId, date, class: cls, yosched: y, file: fv.file, fileOptions: fv.options, baseline: b, from: ["staff"], at: [] } as DiffRow);
         picks.set(k, typeof d.action === "object" ? d.action : "file");
         writes.push({ key: k, staffId: c.staffId, date, shiftTypeId: value });
@@ -208,7 +212,7 @@ export async function decidePending(a: DecideArgs): Promise<DecideOk | DecideFai
         outcome.set(c.id, "approved");
       }
       if (refusedCompetitors) throw new Refused({ ok: false, status: 409, error: "Another file proposes something else here. Choose between the files.", competitors: refusedCompetitors });
-      if (needChoice.length) throw new Refused({ ok: false, status: 409, error: "YoSched and the file both changed here since they last agreed. Choose which value to keep.", needChoice });
+      if (needChoice.length) throw new Refused({ ok: false, status: 409, error: yoschedOnlyAsked ? "YoSched changed some of these since they last agreed with the file. Choose which value to keep." : "YoSched and the file both changed here since they last agreed. Choose which value to keep.", needChoice });
 
       const warnings = rows.length ? checkRows(snap, rows, picks, live, a.settings) : new Map();
       const run = await commitMerge(tx, {

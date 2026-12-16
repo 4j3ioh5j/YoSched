@@ -26,10 +26,15 @@ export function pendingNotImported(imports: readonly { notImported?: number }[])
 /** Card #993 P3c (review #7115 W4): the note the schedule keeps after Show closes the dialog. An upload
  *  with nothing to show is stored closed, so the bar's count (open imports) never has its cells: the
  *  note says them. */
-export function stagedMergeNote(r: { pending: number; notes: number; notRemembered?: string; notImported?: number; agreementUnrecorded?: boolean }): string | null {
+export function stagedMergeNote(r: { pending: number; notes: number; notRemembered?: string; notImported?: number; agreementUnrecorded?: boolean; keptYosched?: number }): string | null {
   const parts: string[] = [];
   if (r.notRemembered) parts.push(r.notRemembered);
-  if (r.pending === 0 && r.notes === 0 && (r.notImported ?? 0) > 0) parts.push(`Nothing to show from the file. ${notImportedText(r.notImported!)}`);
+  const ni = r.notImported ?? 0;
+  const kept = r.keptYosched ?? 0;
+  // Card #1015: cells changed only in YoSched that the Show kept (Settings › File merge); the bar never has them.
+  const keptText = kept > 0 ? `${kept} ${kept === 1 ? "cell" : "cells"} changed only in YoSched ${kept === 1 ? "was" : "were"} kept as YoSched has ${kept === 1 ? "it" : "them"} (Settings › File merge)` : "";
+  if (r.pending === 0 && r.notes === 0 && (ni > 0 || kept > 0)) parts.push(["Nothing to show from the file.", ni > 0 ? notImportedText(ni) : "", keptText].filter(Boolean).join(" "));
+  else if (keptText) parts.push(keptText);
   // Card #993 P5-3 (review #7168 W4): a server before P5-1 records no agreement on Show.
   if (r.agreementUnrecorded) parts.push("This YoSched did not record where the file already agrees: the next merge of this file may call those cells a first merge.");
   return parts.length ? parts.join(" · ") : null;

@@ -41,7 +41,7 @@ vi.mock("../prisma", () => {
     mergeImport: {
       findUnique: async (a: { where: { stageKey: string } }) => {
         const i = h.imports.find((x) => x.stageKey === a.where.stageKey);
-        return i ? { id: i.id, fileId: i.fileId, notImported: i.notImported, _count: (i._count as { cells: number; notes: number }) ?? { cells: 2, notes: 1 } } : null;
+        return i ? { id: i.id, fileId: i.fileId, notImported: i.notImported, keptYosched: i.keptYosched, _count: (i._count as { cells: number; notes: number }) ?? { cells: 2, notes: 1 } } : null;
       },
       update: async (a: { where: { id: string }; data: Row }) => { h.log.push(`close:${a.where.id}`); return {}; },
       create: async (a: { data: Row }) => { h.log.push("import"); const i = { id: `imp${h.imports.length + 1}`, ...a.data }; h.imports.push(i); return { id: i.id }; },
@@ -98,6 +98,13 @@ describe("stageMerge", () => {
     expect(await stageMerge(args())).toMatchObject({ ok: true, importId: null, pending: 0, notes: 0, notImported: 2 });
     expect(h.imports[0]).toMatchObject({ closedAt: expect.any(Date), notImported: 2 });
   });
+  it("card #1015: by default (Keep YoSched's) a change only YoSched made is not staged, but counted and stored for a replay", async () => {
+    const r = await stageMerge(args());
+    expect(r).toMatchObject({ ok: true, pending: 2, keptYosched: 1 });
+    expect(h.cells.map((c) => c.staffId)).toEqual(["a", "c"]);
+    expect(h.imports[0]).toMatchObject({ keptYosched: 1 });
+    expect(await stageMerge(args())).toMatchObject({ ok: true, replay: true, keptYosched: 1 });
+  });
   it("an unnamed file is told to name it; nothing is read or written", async () => {
     expect(await stageMerge(args({ fileId: null }))).toEqual({ ok: false, status: 400, error: NAME_FIRST });
     expect(h.log).toEqual([]);
@@ -106,8 +113,9 @@ describe("stageMerge", () => {
   it("locks days, then the file, then its open import; supersedes and closes it; moves the generation on; stages proposals and notes", async () => {
     h.open = [{ id: "old" }];
     h.shown = { listDiffs: [{ aggId: "other", date: "2026-12-05", onlyInFile: ["a"], onlyInYoSched: [], unknown: [], text: "AB" }], staffShown: [], dedShown: [] };
-    const r = await stageMerge(args());
-    expect(r).toEqual({ ok: true, replay: false, importId: "imp1", fileId: "f1", pending: 3, notes: 2, rejectedEarlier: 0, first: { date: "2026-12-05", staffId: "a" }, agreed: 0 });
+    // Card #1015: "Ask each time" stages the change only YoSched made (b); the default keeps it (tested below).
+    const r = await stageMerge(args({ settings: { ...MERGE_SETTINGS_DEFAULTS, pickYoschedOnly: "ask" } }));
+    expect(r).toEqual({ ok: true, replay: false, importId: "imp1", fileId: "f1", pending: 3, notes: 2, rejectedEarlier: 0, first: { date: "2026-12-05", staffId: "a" }, agreed: 0, keptYosched: 0 });
     expect(h.log).toEqual(["lock:2026-11-01..2027-02-28", "lockfile:f1", "read", "lockimport:f1", "supersede:old:pending->superseded", "close:old", "prune", "generation:f1", "import", "cells", "notes"]);
     expect(h.imports[0]).toMatchObject({ fileId: "f1", generation: 4, stageKey: "s1", importKey: "v2:k" });
     const byStaff = Object.fromEntries(h.cells.map((c) => [c.staffId as string, c]));
@@ -137,7 +145,7 @@ describe("stageMerge", () => {
   it("a retry with the same stage key returns the same import, without a transaction", async () => {
     h.imports = [{ id: "imp9", fileId: "f1", stageKey: "s1" }];
     h.firstRow = { date: new Date("2026-12-06T00:00:00Z"), staffId: "b" };
-    expect(await stageMerge(args())).toEqual({ ok: true, replay: true, importId: "imp9", fileId: "f1", pending: 2, notes: 1, rejectedEarlier: 0, first: { date: "2026-12-06", staffId: "b" }, agreed: 0 });
+    expect(await stageMerge(args())).toEqual({ ok: true, replay: true, importId: "imp9", fileId: "f1", pending: 2, notes: 1, rejectedEarlier: 0, first: { date: "2026-12-06", staffId: "b" }, agreed: 0, keptYosched: 0 });
     expect(h.log).toEqual([]);
     // Card #993 P3a: the replay's first change is its earliest cell still waiting (date, then person).
     expect(h.firstArgs).toEqual([{ where: { importId: "imp9", status: "pending" }, orderBy: [{ date: "asc" }, { staffId: "asc" }], select: { date: true, staffId: true } }]);
@@ -160,7 +168,7 @@ describe("stageMerge", () => {
     h.open = [{ id: "old" }];
     h.rows = [];
     h.rejectedEarlier = 2;
-    expect(await stageMerge(args())).toEqual({ ok: true, replay: false, importId: null, fileId: "f1", pending: 0, notes: 0, rejectedEarlier: 2, first: null, agreed: 0 });
+    expect(await stageMerge(args())).toEqual({ ok: true, replay: false, importId: null, fileId: "f1", pending: 0, notes: 0, rejectedEarlier: 2, first: null, agreed: 0, keptYosched: 0 });
     expect(h.log).toContain("close:old");
     expect(h.log).toContain("generation:f1");
     expect(h.imports[0]).toMatchObject({ stageKey: "s1", generation: 4, closedAt: expect.any(Date) });

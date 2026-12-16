@@ -111,7 +111,7 @@ describe("P3c: Don't import remembered, cells not imported, two columns on one t
   });
   it("W4: the cells not imported reach the schedule when Show closes the dialog (card #993 P5-3: Show always closes)", () => {
     const st = body(dialog, "async function stage(", "\n  }\n");
-    expect(st).toMatch(/notImported = Number\(b\?\.notImported \?\? 0\) \|\| 0;/);
+    expect(st).toMatch(/notImported = Number\(b\?\.notImported \?\? 0\) \|\| 0,/);
     expect(st).toMatch(/\.\.\.\(o\.close && notImported > 0 \? \{ notImported \} : \{\}\)/);
     // The schedule keeps one note for both (dismissed by its ×).
     expect(grid).toMatch(/const note = stagedMergeNote\(r\); if \(note\) setMergeNote\(note\);/);
