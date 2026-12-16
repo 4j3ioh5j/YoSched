@@ -17,8 +17,11 @@ describe("the merge window's Show on schedule", () => {
     const off = body(dialog, "const showOff =", ";");
     for (const t of ["!file", "!idReady", "!named", "!range.start", "!range.end", "busy", "staging", "saving", "long"]) expect(off).toContain(t);
     expect(dialog).not.toMatch(/\{busy \? "Reading…" : "Compare"\}/);
-    const more = body(dialog, "<summary", "</details>");
-    expect(more).toContain("More ▾");
+    // Card #1018 L1: the only Show; it and More ▾ form the mockup's bottom row.
+    expect(dialog.match(/void showNow\(\)/g)).toHaveLength(1);
+    const go = body(dialog, "data-merge-go", "\n        </div>\n");
+    expect(go).toContain("data-merge-show-now");
+    expect(go).toContain("<MergeMoreMenu");
     expect(dialog).not.toContain("Compare here first");
   });
   it("compares, then stages only its own reply, and only when nothing must be answered", () => {

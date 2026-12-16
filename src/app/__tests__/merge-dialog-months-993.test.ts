@@ -32,7 +32,9 @@ describe("the file's months", () => {
     expect(fm()).toMatch(/if \(!r\.ok\) \{ setFmNote\(`Could not tell which months the file holds: /);
   });
   it("choosing a file asks for its months", () => {
-    expect(body('<input type="file"', "/>")).toMatch(/void readFileMonths\(f\)/);
+    // Card #1018 L1: the input and a drop both go through pickFile.
+    expect(body("function pickFile(", "\n  }\n")).toMatch(/void readFileMonths\(f\)/);
+    expect(body('<input type="file"', "/>")).toContain("pickFile(");
   });
   it("closing and unmounting abort the request", () => {
     expect(body("const close = ", ";\n")).toMatch(/fmAbort\.current\?\.abort\(\);/);

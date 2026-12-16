@@ -21,7 +21,11 @@ import type { ExportPreview } from "@/lib/merge-export-diff";
 import { changesWord } from "@/lib/merge-preview-text";
 import { MAX_RANGE_DAYS, chipMonths, clickChip, inSpan, monthLabel, parseYmList, sameYm, spanOf, spanRange, tooLong, wholeMonthsSpan, yearChoices, yearRange, ymKey, type Span, type Ym } from "@/lib/merge-months";
 import { afterStage, agreedRecorded, makeStageKeys, mayStage, moreMenuReads, mustAnswer, needText, needsAnswer } from "@/lib/merge-show-now";
-import { identityLine, parseIdentity, resolveIdentity, type FileChoice, type IdentReply } from "@/lib/merge-file-name";
+import { parseIdentity, resolveIdentity, type FileChoice, type IdentReply } from "@/lib/merge-file-name";
+import { chipDim, exportBox, fileBadge, importMeta, pairingsCountOf } from "@/lib/merge-dialog-look";
+import { MergeMoreMenu, type MoreItem } from "./merge-more-menu";
+import { useSchedHref } from "./schedule-providers";
+import { useTimeZone } from "./time-zone-provider";
 import { keepPickedNames, listsOnlyText, noColumnText, type NoColumn, type OnlyInLists } from "@/lib/merge-dialog-text";
 import { NOT_KEPT_TEXT, conflictText, duplicateVerdicts, footerText, forgetChangedPairings, notKeptWhy, pairingsToRemember, reconcileRows, rowsLeft, type ChangedPairing, type ReconcileInput } from "@/lib/merge-reconcile";
 import { MERGE_SKIP } from "@/lib/merge-skip";
@@ -74,6 +78,14 @@ type Person = { id: string; initials: string };
 type ShiftLite = { id: string; code: string; dedicatedColumn?: boolean };
 
 const INPUT = "bg-slate-800 border border-slate-600 rounded px-2 py-1 text-sm text-slate-100 disabled:opacity-50";
+/** Card #1018 L1: the approved mockup's look (template.html), exact hexes: Tailwind v4's names differ. */
+const SEL = "bg-[#1e293b] border border-[#475569] rounded-md px-2 py-1 text-[13px] text-[#e2e8f0] disabled:opacity-50";
+const LBL = "text-[12px] text-[#94a3b8] mb-1.5";
+const DROP = "flex items-center gap-[14px] rounded-[10px] border-2 border-dashed p-4";
+/** The file box's icon: green when it holds a file, faint when not. */
+function FileIcon({ text, empty }: { text: string; empty?: boolean }) {
+  return <div aria-hidden className={`flex h-[46px] w-[38px] shrink-0 items-end justify-center rounded-[5px] pb-[5px] text-[11px] font-bold ${empty ? "bg-[#334155] text-[#64748b]" : "bg-[#14532d] text-[#bbf7d0]"}`}>{text}</div>;
+}
 const BTN = "px-3 py-1.5 text-xs rounded disabled:opacity-40";
 /** Card #993 P3b: what the file asks, from the dialog's kept copy of the last review. */
 function reconcileQ(k: Pick<Review, "unknownCodes" | "unknownNames" | "unmatched" | "headers"> & { dupAt?: Record<string, string> }): ReconcileInput {
@@ -116,6 +128,9 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
   const [dates, setDates] = useState({ start: "", end: "" });
   const [fileMonthList, setFileMonthList] = useState<Ym[]>([]);
   const [fmNote, setFmNote] = useState<string | null>(null);
+  // Card #1018 L1: what the Import file box's gray line says (from the same file-months reply, bound by fmSeq).
+  const [fileMeta, setFileMeta] = useState<{ sheets?: unknown; dates?: { start: string; end: string } | null; people?: unknown } | null>(null);
+  const [dragOver, setDragOver] = useState(false);
   const touched = useRef(false);
   const chosen = useRef(false);
   const fmSeq = useRef(0);
@@ -156,10 +171,16 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
   const stageKeys = useRef(makeStageKeys(() => crypto.randomUUID()));
   // Card #993 P5-3: a panel under More ▾, read from the review: File details, or Downloads not marked as saved.
   const [panel, setPanel] = useState<"details" | "exports" | null>(null);
-  const moreRef = useRef<HTMLDetailsElement>(null);
+  /** Card #1018 L1: the More ▾ menu is open (the dialog's Escape then closes only the menu). */
+  const [moreOpen, setMoreOpen] = useState(false);
+  const schedHref = useSchedHref();
+  const { zone } = useTimeZone();
   /** Card #993 P3c-2: the Pairings list, stacked above this dialog (which ignores Escape while it is open). */
   const [pairingsOpen, setPairingsOpen] = useState(false);
   const [pairingsCount, setPairingsCount] = useState<number | null>(null);
+  /** Card #1018 L1: the menu's count and the Pairings window's count share one sequence; the newest read wins. */
+  const pcSeq = useRef(0);
+  const pairingsLoaded = (n: number) => { pcSeq.current++; setPairingsCount(n); };
   // Bumped on every change of what a stage was made from (review #3829): a late reply then never
   // puts its file identity into the new choice.
   const stageSeq = useRef(0);
@@ -201,7 +222,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
 
   // Card #993 P5-3: nothing here changes the schedule (an Undo is the page's own onUndone).
   const close = () => { abort.current?.abort(); fmAbort.current?.abort(); onClose(); };
-  useEscape(() => { if (!pairingsOpen && !historyOpen) close(); });
+  useEscape(() => { if (!pairingsOpen && !historyOpen && !moreOpen) close(); });
 
   useEffect(() => {
     let live = true;
@@ -265,6 +286,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
     touched.current = false;
     setFileMonthList([]);
     setFmNote(null);
+    setFileMeta(null);
     if (!f) return;
     const ac = new AbortController();
     fmAbort.current = ac;
@@ -278,6 +300,8 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
       if (!r.ok) { setFmNote(`Could not tell which months the file holds: ${b?.error ?? `the server answered ${r.status}.`}`); return; }
       const months = parseYmList(b?.months);
       setFileMonthList(months);
+      const dates = b?.dates && typeof b.dates.start === "string" && typeof b.dates.end === "string" ? { start: b.dates.start, end: b.dates.end } : null;
+      setFileMeta({ sheets: b?.sheets, dates, people: b?.people });
       if (touched.current || months.length === 0) return;
       invalidate();
       chosen.current = true;
@@ -558,6 +582,11 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
     const b = await r.json().catch(() => null);
     if (mounted.current) setNotice(r.ok ? `Saved the layout "${name}".` : (b?.error ?? `The server answered ${r.status}.`));
   }
+  /** A new upload, from the file input or a drop on the Import file box (card #1018 L1): everything
+   *  read for the last one is dropped, then the new one is read. */
+  function pickFile(f: File | null) {
+    invalidate(); setColumns({}); setDateCols({}); setKept(null); setCodes({}); setNames({}); setRememberNote(null); notRememberedRef.current = null; setIdent(null); setChoice(null); setChanging(false); setFile(f); void readFileMonths(f);
+  }
   const need = review ? needsAnswer(review, { codes, names, dateCols }) : null;
   // Card #993 P3b: one row per question; Show waits for a choice on each ("Don't import" is one).
   const rstate = { codes, names, columns, dateCols };
@@ -572,125 +601,153 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
     const need = moreMenuReads({ file: !!file, idReady, rangeStart: range.start, rangeEnd: range.end, long, review: review !== null, busy, preview: preview !== null, previewing });
     if (need.review) void post();
     if (need.preview) void previewMerged();
+    void readPairingsCount();
   };
+  /** Card #1018 L1: "Pairings… · N" from the first open (the mockup's count), not only after Pairings was opened. */
+  const readPairingsCount = async () => {
+    const my = ++pcSeq.current;
+    try {
+      const r = await fetch("/api/settings/file-merge/pairing");
+      const b = await r.json().catch(() => null);
+      if (my !== pcSeq.current || !mounted.current) return;
+      const n = pairingsCountOf(r.ok, b);
+      if (n !== null) setPairingsCount(n);
+    } catch {
+      // The count is only a hint: the item still opens Pairings, which shows its own load error.
+    }
+  };
+  /** Card #1018 L1: More ▾ in the mockup's order; items the mockup does not draw only when they apply. */
+  const exportsLeft = review?.exports?.length ?? 0;
+  const moreItems: MoreItem[] = [
+    { key: "pairings", data: "data-merge-pairings", label: <>Pairings…{pairingsCount !== null && <small className="text-[#64748b]"> · {pairingsCount}</small>}</>, onSelect: () => setPairingsOpen(true) },
+    { key: "download", data: "data-merge-download", disabled: !file || !idReady || !range.start || !range.end || long || notCompared || downloading || saving,
+      title: notCompared ? "Nothing was compared yet: choose the date column, or other months." : undefined,
+      label: downloading ? "Making the file…" : preview ? `Download the merged file (${changesWord(preview.total)})` : "Download the merged file", onSelect: () => void downloadMerged() },
+    { key: "history", data: "data-merge-history-open", label: "Merge history and Undo", onSelect: () => setHistoryOpen(true) },
+    // The link leaves the schedule: the dialog closes first, so none is left over the Settings page.
+    { key: "layouts", data: "data-merge-layouts", label: "Saved layouts", href: schedHref("/settings#file-merge"), title: "Settings › File Merge: the saved column layouts", onSelect: close },
+    ...(exportsLeft > 0 ? [{ key: "exports", data: "data-merge-exports-open" as const, extra: true, label: `Downloads not marked as saved (${exportsLeft})`, onSelect: () => setPanel("exports") }] : []),
+    ...(review ? [{ key: "details", data: "data-merge-details-open" as const, extra: true, label: "File details", onSelect: () => setPanel("details") }] : []),
+    // Card #993 P3c-2: moved here from under the reconcile list (P3b plan note).
+    ...(askRows.some((r) => r.kind === "column") ? [{ key: "layout", data: "data-merge-save-layout" as const, extra: true, disabled: busy || Object.keys(columns).length === 0, label: "Save these columns as a layout", onSelect: () => void saveLayout() }] : []),
+  ];
+  const box = file ? exportBox({ auto, choice, files: fileChoices, autoName }, zone) : null;
 
   return (
     <div data-print-hide className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={close}>
-      <div className="bg-slate-900 border border-slate-700 rounded-lg w-[min(72rem,95vw)] max-h-[90vh] overflow-y-auto p-5 space-y-4" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Merge with a file">
+      {/* Card #1018 L1: the approved mockup M1 (template.html .dlg): 560px, exact hexes. */}
+      <div className="w-[560px] max-w-[95vw] max-h-[90vh] overflow-y-auto rounded-xl border border-[#334155] bg-[#111827] px-[22px] py-5 shadow-[0_20px_50px_rgba(0,0,0,.5)] text-[#e2e8f0]" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Merge with file">
         <div className="flex items-center justify-between">
-          <h2 className="text-lg font-semibold text-slate-100">Merge with a file</h2>
-          <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} onClick={close}>Close</button>
+          <h2 className="text-[18px] font-semibold text-[#e2e8f0]">Merge with file</h2>
+          <button type="button" className="rounded-md bg-[#334155] px-2.5 py-1 text-[12px] font-medium text-[#cbd5e1] hover:bg-[#475569]" onClick={close}>Close</button>
         </div>
-        <p className="text-xs text-slate-400">Compare the schedule with an Excel or CSV file. Show on schedule puts the file&apos;s changes on the schedule, to approve or reject there: nothing on the schedule changes until then.</p>
 
-        <div className="flex flex-wrap items-end gap-3 text-sm text-slate-300">
-          {/* Card #625: a real button; the browser's own "Choose File / No file chosen" is hidden but
-              still focusable, so the keyboard reaches it through the button's focus ring. */}
-          <div className="flex flex-col gap-1">File
-            <div className="flex items-center gap-2">
-              <label className={`${BTN} bg-slate-700 text-slate-100 hover:bg-slate-600 cursor-pointer focus-within:ring-2 focus-within:ring-blue-500`}>
-                Select file
-                <input type="file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="sr-only"
-                  onChange={(e) => { invalidate(); setColumns({}); setDateCols({}); setKept(null); setCodes({}); setNames({}); setRememberNote(null); notRememberedRef.current = null; setIdent(null); setChoice(null); setChanging(false); const f = e.target.files?.[0] ?? null; setFile(f); void readFileMonths(f); }} />
-              </label>
-              <span className="text-xs text-slate-400 max-w-[16rem] truncate" title={file?.name}>{file ? file.name : "No file selected"}</span>
+        {/* Card #1018 L1: Import file (mockup .drop). The box is the file input's label, so a click or the
+            keyboard (the input stays focusable, sr-only) opens the browser's picker; a drop runs the same pickFile. */}
+        <div className="mt-[14px]" data-merge-import>
+          <div className={LBL}>Import file</div>
+          <label data-merge-drop className={`${DROP} cursor-pointer focus-within:ring-2 focus-within:ring-blue-500 ${dragOver ? "border-[#93c5fd] bg-[#0f172a]" : "border-[#334155]"}`}
+            onDragOver={(e) => { e.preventDefault(); setDragOver(true); }} onDragLeave={() => setDragOver(false)}
+            onDrop={(e) => {
+              e.preventDefault(); setDragOver(false);
+              const f = e.dataTransfer.files?.[0];
+              if (!f) return;
+              if (!/\.(xlsx|csv)$/i.test(f.name)) { setError("Drop an Excel (.xlsx) or CSV file."); return; }
+              setError(null); pickFile(f);
+            }}>
+            <FileIcon text={file ? fileBadge(file.name) : "XLSX"} empty={!file} />
+            <div className="min-w-0">
+              <div className="truncate font-semibold" title={file?.name}>{file ? file.name : "No file selected"}</div>
+              <div className="text-[12px] text-[#94a3b8]">{file ? importMeta(fileMeta ?? {}) : "Excel (.xlsx) or CSV"}</div>
             </div>
-          </div>
-          {/* Card #993 P2: the file names itself; Change only when YoSched got it wrong. */}
-          {file && (() => {
-            const line = identityLine({ auto, choice, files: fileChoices, autoName }, (iso) => `of ${new Date(iso).toLocaleString(undefined, { hour12: false })}`);
-            return (
-              <div className="flex flex-col gap-1" data-merge-identity>File in YoSched
-                <div className="flex items-center gap-2 py-1">
-                  {line.name && <span className="text-slate-100 max-w-[16rem] truncate" title={line.name}>{line.name}</span>}
-                  <span className="text-xs text-slate-400">{line.note}</span>
-                  <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} aria-expanded={changing} onClick={() => setChanging((c) => !c)}>Change</button>
-                </div>
-              </div>
-            );
-          })()}
-          {file && changing && (
-            <label className="flex flex-col gap-1">Which file is this?
-              <select className={INPUT} value={fileId} onChange={(e) => { const v = e.target.value; invalidate(); setChoice({ fileId: v, name: v ? "" : autoName, by: "user" }); }}>
-                <option value="">A file not merged before</option>
-                {fileChoices.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
-              </select>
-            </label>
-          )}
-          {file && changing && fileId === "" && (
-            <label className="flex flex-col gap-1">Name
-              <input type="text" className={INPUT} maxLength={80} value={choice && choice.fileId === "" ? choice.name : newName} placeholder={autoName} onChange={(e) => { stageSeq.current++; stageKeys.current.reset(); setChoice({ fileId: "", name: e.target.value, by: "user" }); }} />
-            </label>
-          )}
-          {/* Card #993 P3a: one button compares and shows the changes on the schedule. */}
-          <button data-merge-show-now type="button" className={`${BTN} bg-orange-700 text-orange-50`} disabled={showOff} onClick={() => void showNow()}>
-            {busy ? "Reading…" : staging ? "Storing…" : "Show on schedule"}
-          </button>
-          {/* Card #993 P5-3: what the second screen held. Opening it reads what its items need; a
-              click on an item closes it. */}
-          <details ref={moreRef} data-merge-more className="relative" onToggle={(e) => { if ((e.target as HTMLDetailsElement).open) openMore(); }}>
-            <summary className={`${BTN} bg-slate-700 text-slate-200 cursor-pointer list-none`}>More ▾</summary>
-            <div className="absolute z-10 mt-1 flex flex-col gap-1 rounded border border-slate-600 bg-slate-800 p-1" onClick={() => { if (moreRef.current) moreRef.current.open = false; }}>
-              <button type="button" data-merge-pairings className={`${BTN} bg-slate-700 text-slate-200 hover:bg-slate-600 whitespace-nowrap text-left`} onClick={() => setPairingsOpen(true)}>{pairingsCount === null ? "Pairings…" : `Pairings… (${pairingsCount})`}</button>
-              <button type="button" data-merge-download className={`${BTN} bg-slate-700 text-slate-200 hover:bg-slate-600 whitespace-nowrap text-left`} disabled={!file || !idReady || !range.start || !range.end || long || notCompared || downloading || saving}
-                title={notCompared ? "Nothing was compared yet: choose the date column, or other months." : undefined} onClick={() => void downloadMerged()}>
-                {downloading ? "Making the file…" : preview ? `Download the merged file (${changesWord(preview.total)})` : "Download the merged file"}
-              </button>
-              <button type="button" data-merge-history-open className={`${BTN} bg-slate-700 text-slate-200 hover:bg-slate-600 whitespace-nowrap text-left`} onClick={() => setHistoryOpen(true)}>Merge history and Undo</button>
-              {(review?.exports?.length ?? 0) > 0 && (
-                <button type="button" data-merge-exports-open className={`${BTN} bg-slate-700 text-slate-200 hover:bg-slate-600 whitespace-nowrap text-left`} onClick={() => setPanel("exports")}>Downloads not marked as saved ({review!.exports!.length})</button>
-              )}
-              <button type="button" data-merge-details-open className={`${BTN} bg-slate-700 text-slate-200 hover:bg-slate-600 whitespace-nowrap text-left`} disabled={!review} title={review ? undefined : "Choose a file and its months first."} onClick={() => setPanel("details")}>File details</button>
-              {/* Card #993 P3c-2: moved here from under the reconcile list (P3b plan note). */}
-              {askRows.some((r) => r.kind === "column") && (
-                <button type="button" className={`${BTN} bg-slate-700 text-slate-200 hover:bg-slate-600 whitespace-nowrap text-left`} disabled={busy || Object.keys(columns).length === 0} onClick={() => void saveLayout()}>Save these columns as a layout</button>
-              )}
-            </div>
-          </details>
+            <span className="ml-auto shrink-0 text-[12px] text-[#93c5fd]">Drag or select</span>
+            <input type="file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="sr-only"
+              onChange={(e) => pickFile(e.target.files?.[0] ?? null)} />
+          </label>
         </div>
-        {/* Card #993 P1: Months to compare (mockup M1): Months | Whole year | Dates. */}
-        <fieldset className="space-y-2 text-sm text-slate-300">
-          <legend className="text-xs text-slate-400 mb-1">Months to compare</legend>
-          <div className="flex items-center gap-4">
+
+        {/* Card #993 P1: Months to compare (mockup M1): Months | Whole year | Dates (#1018: the .seg switch,
+            each part still a real radio). */}
+        <fieldset className="mt-4 text-[13px] text-[#cbd5e1]">
+          <legend className={LBL}>Months to compare</legend>
+          <div className="mb-2 inline-flex overflow-hidden rounded-lg border border-[#334155] text-[12px]">
             {(["months", "year", "dates"] as const).map((m) => (
-              <label key={m} className="flex items-center gap-2">
-                <input type="radio" name="merge-months-mode" value={m} checked={mode === m} onChange={() => choose(() => setMode(m))} />
+              <label key={m} className={`cursor-pointer border-r border-[#334155] px-[11px] py-[5px] last:border-r-0 focus-within:ring-2 focus-within:ring-inset focus-within:ring-blue-500 ${mode === m ? "bg-[#334155] text-white" : "text-[#94a3b8] hover:text-[#e2e8f0]"}`}>
+                <input type="radio" name="merge-months-mode" value={m} checked={mode === m} className="sr-only" onChange={() => choose(() => setMode(m))} />
                 {m === "months" ? "Months" : m === "year" ? "Whole year" : "Dates"}
               </label>
             ))}
           </div>
-          {mode === "months" && start && (
-            <div className="flex flex-wrap gap-1.5">
-              {chipMonths(start.today, fileMonthList, span).map((m) => {
-                const on = inSpan(span, m);
-                const inFile = fileMonthList.some((x) => sameYm(x, m));
-                return (
-                  <button key={ymKey(m)} type="button" aria-pressed={on} onClick={() => choose(() => setSpan(clickChip(span, m)))}
-                    className={`rounded-full border px-3 py-1 text-xs ${on ? "bg-blue-700 border-blue-500 text-white font-semibold" : "bg-slate-800 border-slate-600 text-slate-300 hover:bg-slate-700"}`}>
-                    {monthLabel(m)}{inFile && <span className={on ? "font-normal text-blue-200" : "text-slate-400"}> · in file</span>}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+          {mode === "months" && start && (() => {
+            const chips = chipMonths(start.today, fileMonthList, span);
+            return (
+              <div className="flex flex-wrap gap-1.5">
+                {chips.map((m, i) => {
+                  const on = inSpan(span, m);
+                  const inFile = fileMonthList.some((x) => sameYm(x, m));
+                  const dim = chipDim(i, chips.length, on, inFile);
+                  return (
+                    <button key={ymKey(m)} type="button" aria-pressed={on} onClick={() => choose(() => setSpan(clickChip(span, m)))}
+                      className={`rounded-full border px-3 py-[5px] text-[13px] ${on ? "bg-[#1d4ed8] border-[#3b82f6] text-white font-semibold" : dim ? "border-dashed border-[#334155] bg-[#1e293b] text-[#64748b] hover:text-[#cbd5e1]" : "bg-[#1e293b] border-[#334155] text-[#cbd5e1] hover:bg-[#334155]"}`}>
+                      {monthLabel(m)}{inFile && <small className={`text-[11px] font-normal ${on ? "text-[#bfdbfe]" : "text-[#94a3b8]"}`}> · in file</small>}
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })()}
           {mode === "year" && start && (
-            <select aria-label="Year" className={INPUT} value={year} onChange={(e) => choose(() => setYear(Number(e.target.value)))}>
+            <select aria-label="Year" className={SEL} value={year} onChange={(e) => choose(() => setYear(Number(e.target.value)))}>
               {yearChoices(start.today, fileMonthList, year).map((y) => <option key={y} value={y}>{y}</option>)}
             </select>
           )}
           {mode === "dates" && (
             <div className="flex flex-wrap items-end gap-3">
-              <label className="flex flex-col gap-1">From
-                <input type="date" className={INPUT} value={dates.start} onChange={(e) => choose(() => setDates({ ...dates, start: e.target.value }))} />
+              <label className="flex flex-col gap-1 text-[12px] text-[#94a3b8]">From
+                <input type="date" className={SEL} value={dates.start} onChange={(e) => choose(() => setDates({ ...dates, start: e.target.value }))} />
               </label>
-              <label className="flex flex-col gap-1">To
-                <input type="date" className={INPUT} value={dates.end} onChange={(e) => choose(() => setDates({ ...dates, end: e.target.value }))} />
+              <label className="flex flex-col gap-1 text-[12px] text-[#94a3b8]">To
+                <input type="date" className={SEL} value={dates.end} onChange={(e) => choose(() => setDates({ ...dates, end: e.target.value }))} />
               </label>
             </div>
           )}
-          {long && <p className="text-xs text-red-400">Merge at most {MAX_RANGE_DAYS} days at a time.</p>}
-          {fmNote && <p className="text-xs text-slate-400">{fmNote}</p>}
+          {long && <p className="mt-1 text-xs text-red-400">Merge at most {MAX_RANGE_DAYS} days at a time.</p>}
+          {fmNote && <p className="mt-1 text-xs text-[#94a3b8]">{fmNote}</p>}
         </fieldset>
+
+        {/* Card #993 P2 / #1018 L1: Export file, the YoSched file this upload is (mockup notes g-i); Change
+            only when YoSched got it wrong. */}
+        {file && box && (
+          <div className="mt-4 text-[13px]" data-merge-identity>
+            <div className={LBL}>Export file</div>
+            <div className={`${DROP} border-[#334155]`}>
+              <FileIcon text={fileBadge(/\.(csv|xlsx)$/i.test(box.name) ? box.name : file.name)} empty={!box.name} />
+              <div className="min-w-0">
+                <div className="truncate text-[15px] font-semibold" title={box.name}>{box.name || "…"}</div>
+                <div className="text-[12px] text-[#94a3b8]">{box.meta}</div>
+              </div>
+              <button type="button" className="ml-auto shrink-0 rounded text-[12px] text-[#93c5fd] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500" aria-expanded={changing} onClick={() => setChanging((c) => !c)}>Change</button>
+            </div>
+            {changing && (
+              <div className="mt-2 flex flex-wrap items-end gap-3 text-[12px] text-[#94a3b8]">
+                <label className="flex flex-col gap-1">Which file is this?
+                  <select className={SEL} value={fileId} onChange={(e) => { const v = e.target.value; invalidate(); setChoice({ fileId: v, name: v ? "" : autoName, by: "user" }); }}>
+                    <option value="">A file not merged before</option>
+                    {fileChoices.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+                  </select>
+                </label>
+                {fileId === "" && (
+                  <label className="flex flex-col gap-1">Name
+                    <input type="text" className={SEL} maxLength={80} value={choice && choice.fileId === "" ? choice.name : newName} placeholder={autoName} onChange={(e) => { stageSeq.current++; stageKeys.current.reset(); setChoice({ fileId: "", name: e.target.value, by: "user" }); }} />
+                  </label>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Notes, panels and the reconcile rows sit above the bottom row (L2 restyles the rows). */}
+        <div className="mt-4 space-y-3 empty:hidden">
         {error && <p className="text-sm text-red-400">{error}</p>}
         {notice && <p className="text-sm text-amber-300">{notice}</p>}
         {stageNote && <p className="text-sm text-amber-300">{stageNote}</p>}
@@ -847,14 +904,22 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
         )}
         {kept && askRows.length === 0 && rememberNote && <p className="text-xs text-amber-300">{rememberNote}</p>}
         {file && (askRows.length > 0 || (need !== null && mustAnswer(need))) && (
-          <div data-merge-asks className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-800">
-            <button type="button" className={`${BTN} bg-orange-700 text-orange-50`} disabled={showOff} onClick={() => void showNow()}>{staging ? "Storing…" : "Show on schedule"}</button>
-            <span className="text-xs text-slate-400">{need?.nothingCompared ? needText(need) : left > 0 ? footerText(askRows) : need && mustAnswer(need) ? needText(need) : ""}</span>
-          </div>
+          <p data-merge-asks className="text-[12px] text-[#64748b]">{need?.nothingCompared ? needText(need) : left > 0 ? footerText(askRows) : need && mustAnswer(need) ? needText(need) : ""}</p>
         )}
+        </div>
+
+        {/* Card #1018 L1: the mockup's bottom row (.go): the one Show button, and More ▾ (portaled menu). */}
+        <div data-merge-go className="mt-5 flex items-center gap-3">
+          {/* Card #993 P3a: one button compares and shows the changes on the schedule. */}
+          <button data-merge-show-now type="button" className="rounded-lg bg-[#c2410c] px-4 py-[9px] text-[14px] font-semibold text-[#ffedd5] hover:bg-[#9a3412] disabled:opacity-40 disabled:hover:bg-[#c2410c]" disabled={showOff} onClick={() => void showNow()}>
+            {busy ? "Reading…" : staging ? "Storing…" : "Show on schedule"}
+          </button>
+          {/* Card #993 P5-3: what the second screen held. Opening it reads what its items need. */}
+          <MergeMoreMenu className="ml-auto" items={moreItems} onOpen={openMore} onOpenChange={setMoreOpen} />
+        </div>
 
         {pairingsOpen && (
-          <MergePairingsDialog staff={staff} shiftTypes={shiftTypes} onLoaded={setPairingsCount}
+          <MergePairingsDialog staff={staff} shiftTypes={shiftTypes} onLoaded={pairingsLoaded}
             onClose={(changed) => { setPairingsOpen(false); if (changed.length) forgetPairings(changed); }} />
         )}
         {/* Card #993 P5-3: the history window the FM bar opens too; an Undo drops what was read here. */}

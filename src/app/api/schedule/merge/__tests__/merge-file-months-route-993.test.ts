@@ -15,6 +15,9 @@ const h = vi.hoisted(() => ({
   // Card #993 P2: rows the identity reads find, by model; and the where clauses they were asked.
   rows: {} as Record<string, { findMany?: unknown[]; findFirst?: unknown }>,
   asked: {} as Record<string, unknown>,
+  // Card #1018 L1: the staff and remembered names the people count reads.
+  staff: [] as unknown[],
+  aliases: [] as unknown[],
 }));
 
 vi.mock("@/lib/auth-guard", () => ({
@@ -36,7 +39,9 @@ vi.mock("@/lib/prisma", () => {
   const IDENTITY = new Set(["mergeExport", "mergeRun", "mergeImport", "mergeFile"]);
   return {
     prisma: new Proxy({}, {
-      get: (_t, model: string) => (IDENTITY.has(model)
+      get: (_t, model: string) => (model === "staff" ? { ...reads, findMany: async () => h.staff }
+        : model === "mergeStaffAlias" ? { ...reads, findMany: async () => h.aliases }
+        : IDENTITY.has(model)
         ? {
           ...reads,
           findMany: async (a: { where: unknown }) => { h.asked[`${model}.findMany`] = a.where; return h.rows[model]?.findMany ?? []; },
@@ -71,6 +76,8 @@ beforeEach(() => {
   h.bodyRead = false;
   h.rows = {};
   h.asked = {};
+  h.staff = [];
+  h.aliases = [];
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date("2026-12-16T12:00:00Z"));
 });
@@ -81,13 +88,23 @@ describe("POST /api/schedule/merge/file-months", () => {
     const csv = "DATE,AA\n2027-01-15,OR\n2027-01-16,OR\n";
     const r = await POST(upload({ name: "jan.csv", body: csv }));
     expect(r.status).toBe(200);
-    expect(await r.json()).toEqual({ months: [{ year: 2027, month: 1 }], unknownSheets: 0, identity: { kind: "new", name: "jan" } });
+    expect(await r.json()).toEqual({ months: [{ year: 2027, month: 1 }], unknownSheets: 0, identity: { kind: "new", name: "jan" }, sheets: 1, dates: { start: "2027-01-01", end: "2027-01-31" }, people: 0 });
     expect(h.writes).toEqual([]);
   });
   it("a sheet whose month cannot be told is counted, never guessed", async () => {
     const r = await POST(upload({ name: "x.csv", body: "DATE,AA\n01-15,OR\n" }));
     expect(r.status).toBe(200);
-    expect(await r.json()).toEqual({ months: [], unknownSheets: 1, identity: { kind: "new", name: "x" } });
+    expect(await r.json()).toEqual({ months: [], unknownSheets: 1, identity: { kind: "new", name: "x" }, sheets: 1, dates: null, people: 0 });
+  });
+  it("card #1018 L1: counts the people the file has a column for (initials or a remembered name), once each", async () => {
+    h.staff = [{ id: "s1", initials: "AA", name: "Ann A" }, { id: "s2", initials: "BB", name: "Bo B" }, { id: "s3", initials: "CC", name: "Cy C" }];
+    h.aliases = [{ staffId: "s2", alias: "Bo" }];
+    const r = await POST(upload({ name: "jan.csv", body: "DATE,AA,bo,ZZ\n2027-01-15,OR,OR,OR\n2027-02-02,OR,OR,OR\n2027-02-03,OR,OR,OR\n" }));
+    expect(r.status).toBe(200);
+    const b = await r.json();
+    expect(b.people).toBe(2);
+    expect(b.sheets).toBe(1);
+    expect(h.writes).toEqual([]);
   });
   it("someone who may not merge gets 403 and the upload is never read", async () => {
     h.perms = ["schedule:view"];
@@ -121,9 +138,9 @@ describe("POST /api/schedule/merge/file-months: which file it is (card #993 P2)"
   const csv = "DATE,AA\n2027-01-15,OR\n";
   const sha = createHash("sha256").update(csv).digest("hex");
   it("YoSched's merged download, saved again by the browser, is that download's file", async () => {
-    h.rows.mergeExport = { findMany: [{ fileId: "f1", fileName: "Shared MD merged 2026-12-16.csv", exportedAt: new Date("2026-12-16T10:00:00Z"), file: { name: "Shared MD" } }] };
+    h.rows.mergeExport = { findMany: [{ fileId: "f1", fileName: "Shared MD merged 2026-12-16.csv", exportedAt: new Date("2026-12-16T10:00:00Z"), rangeStart: new Date("2027-01-01T00:00:00Z"), rangeEnd: new Date("2027-01-31T00:00:00Z"), file: { name: "Shared MD" } }] };
     const r = await POST(upload({ name: "Shared MD merged 2026-12-16 (1).csv", body: csv }));
-    expect((await r.json()).identity).toEqual({ kind: "export", fileId: "f1", name: "Shared MD", exportedAt: "2026-12-16T10:00:00.000Z", exportFileName: "Shared MD merged 2026-12-16.csv" });
+    expect((await r.json()).identity).toEqual({ kind: "export", fileId: "f1", name: "Shared MD", exportedAt: "2026-12-16T10:00:00.000Z", exportFileName: "Shared MD merged 2026-12-16.csv", range: { start: "2027-01-01", end: "2027-01-31" } });
     expect(h.asked["mergeExport.findMany"]).toEqual({ fileName: { in: ["Shared MD merged 2026-12-16 (1).csv", "Shared MD merged 2026-12-16.csv"] } });
   });
   it("the same bytes merged before: the file they were merged as, by the upload's hash", async () => {

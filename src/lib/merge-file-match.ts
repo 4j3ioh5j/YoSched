@@ -368,12 +368,33 @@ function targetExists(t: ColumnTarget, ctx: MatchContext): boolean {
   }
 }
 
+/** Whether a column header (normalizeHeader'd) names this person: their initials or name, as
+ *  Settings say, or a remembered other name. The review's column matcher and filePeople share it. */
+export function headerNamesStaff(s: { initials: string; name: string; aliases: readonly string[] }, norm: string, key: MatchSettings["staffMatchKey"]): boolean {
+  return normalizeHeader(key === "name" ? s.name : s.initials) === norm || s.aliases.some((al) => normalizeHeader(al) === norm);
+}
+
+/** Card #1018 L1: how many people the file's dated sheets have a column for, read as the review reads
+ *  a header (headerNamesStaff), each person once. For the dialog's "· 33 people" when a file is picked. */
+export function filePeople(sheets: readonly RawSheet[], settings: MatchSettings, staff: readonly { id: string; initials: string; name: string; aliases: readonly string[] }[]): number {
+  const found = new Set<string>();
+  for (const h of findHeaders(sheets, settings)) {
+    if (h.headerRow < 0) continue;
+    h.headers.forEach((text, col) => {
+      if (h.dateCols.includes(col)) return;
+      const norm = normalizeHeader(text);
+      if (norm === "") return;
+      for (const s of staff) if (headerNamesStaff(s, norm, settings.staffMatchKey)) found.add(s.id);
+    });
+  }
+  return found.size;
+}
+
 function candidatesFor(norm: string, ctx: MatchContext): ColumnTarget[] {
   const out = new Map<string, ColumnTarget>();
   const add = (t: ColumnTarget) => out.set(targetKey(t), t);
   for (const s of ctx.staff) {
-    const key = ctx.settings.staffMatchKey === "name" ? s.name : s.initials;
-    if (normalizeHeader(key) === norm || s.aliases.some((al) => normalizeHeader(al) === norm)) add({ kind: "staff", staffId: s.id });
+    if (headerNamesStaff(s, norm, ctx.settings.staffMatchKey)) add({ kind: "staff", staffId: s.id });
   }
   for (const st of ctx.shiftTypes) if (st.dedicatedColumn && normalizeHeader(st.code) === norm) add({ kind: "ded", shiftTypeId: st.id });
   for (const a of ctx.aggColumns) if (normalizeHeader(a.label) === norm) add({ kind: "agg", aggId: a.id });

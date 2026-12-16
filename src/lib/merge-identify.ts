@@ -11,7 +11,7 @@ export async function identifyUpload(uploadName: string, bytes: Uint8Array, patt
   const autoName = autoFileName(uploadName, pattern);
   const names = [...new Set([uploadName, withoutCopyMark(uploadName)])];
   const [exports, run, imp, files] = await Promise.all([
-    prisma.mergeExport.findMany({ where: { fileName: { in: names } }, select: { fileId: true, fileName: true, exportedAt: true, file: { select: { name: true } } } }),
+    prisma.mergeExport.findMany({ where: { fileName: { in: names } }, select: { fileId: true, fileName: true, exportedAt: true, rangeStart: true, rangeEnd: true, file: { select: { name: true } } } }),
     prisma.mergeRun.findFirst({ where: { fileHash: hash, fileId: { not: null } }, orderBy: { createdAt: "desc" }, select: { fileId: true, createdAt: true, file: { select: { name: true } } } }),
     prisma.mergeImport.findFirst({ where: { fileHash: hash }, orderBy: { createdAt: "desc" }, select: { fileId: true, createdAt: true, file: { select: { name: true } } } }),
     prisma.mergeFile.findMany({ where: { name: { equals: autoName, mode: "insensitive" } }, select: { id: true, name: true } }),
@@ -23,7 +23,7 @@ export async function identifyUpload(uploadName: string, bytes: Uint8Array, patt
   return recognizeFile({
     uploadName,
     autoName,
-    exports: exports.map((e) => ({ fileId: e.fileId, fileName: e.fileName, exportedAt: e.exportedAt, fileLabel: e.file.name })),
+    exports: exports.map((e) => ({ fileId: e.fileId, fileName: e.fileName, exportedAt: e.exportedAt, fileLabel: e.file.name, range: { start: e.rangeStart.toISOString().slice(0, 10), end: e.rangeEnd.toISOString().slice(0, 10) } })),
     hashed,
     files,
   });

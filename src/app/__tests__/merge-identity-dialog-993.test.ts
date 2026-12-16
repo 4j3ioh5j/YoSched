@@ -32,17 +32,22 @@ describe("the file in YoSched", () => {
     expect(fm).toMatch(/if \(my === fmSeq\.current && mounted\.current && !\(e instanceof DOMException && e\.name === "AbortError"\)\) \{\s*setIdent\(\{ value: "fallback" \}\);/);
   });
   it("choosing a file forgets the earlier file's identity, choice and open Change", () => {
-    expect(body('<input type="file"', "/>")).toMatch(/setIdent\(null\); setChoice\(null\); setChanging\(false\); const f = e\.target\.files\?\.\[0\] \?\? null; setFile\(f\); void readFileMonths\(f\);/);
+    // Card #1018 L1: one pickFile for the input and a drop on the Import file box.
+    expect(body("function pickFile(", "\n  }\n")).toMatch(/setIdent\(null\); setChoice\(null\); setChanging\(false\); setFile\(f\); void readFileMonths\(f\);/);
+    expect(body('<input type="file"', "/>")).toMatch(/onChange=\{\(e\) => pickFile\(e\.target\.files\?\.\[0\] \?\? null\)\}/);
   });
-  it("shows one line with the name, how it was known, and Change", () => {
-    const line = body("{file && (() => {", "})()}");
-    expect(line).toMatch(/identityLine\(\{ auto, choice, files: fileChoices, autoName \}/);
-    expect(line).toContain("File in YoSched");
-    expect(line).toMatch(/>Change<\/button>/);
+  it("shows the Export file box: the name, how it was known, and Change (card #1018 L1)", () => {
+    expect(src).toMatch(/const box = file \? exportBox\(\{ auto, choice, files: fileChoices, autoName \}, zone\) : null;/);
+    const line = body("data-merge-identity", "{changing && (");
+    expect(line).toContain("Export file");
+    expect(line).toContain("{box.meta}");
+    expect(line).toMatch(/aria-expanded=\{changing\} onClick=\{\(\) => setChanging\(\(c\) => !c\)\}>Change<\/button>/);
   });
   it("the file list and the name box only under Change", () => {
-    expect(src).toMatch(/\{file && changing && \(\s*<label className="flex flex-col gap-1">Which file is this\?/);
-    expect(src).toMatch(/\{file && changing && fileId === "" && \(\s*<label className="flex flex-col gap-1">Name\n/);
+    const under = body("{changing && (", "\n            )}\n          </div>\n        )}");
+    expect(under).toMatch(/<label className="flex flex-col gap-1">Which file is this\?/);
+    expect(under).toMatch(/\{fileId === "" && \(\s*<label className="flex flex-col gap-1">Name\n/);
+    expect(body("{file && box && (", "{changing && (")).not.toMatch(/<select|<input/);
     expect(src).not.toContain("Name it, to merge with it again");
   });
   it("the Change list holds a file the server recognized even when /start does not (review #7034)", () => {

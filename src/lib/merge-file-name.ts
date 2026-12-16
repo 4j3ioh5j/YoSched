@@ -53,7 +53,8 @@ export function autoFileName(uploadName: string, pattern: string): string {
 }
 
 export type FileIdentity =
-  | { kind: "export"; fileId: string; name: string; exportedAt: string; exportFileName: string }
+  /** `range` (card #1018 L1): the download's dates, for the dialog's Export file line; absent from an older server. */
+  | { kind: "export"; fileId: string; name: string; exportedAt: string; exportFileName: string; range?: { start: string; end: string } }
   | { kind: "same"; fileId: string; name: string }
   | { kind: "name"; fileId: string; name: string }
   | { kind: "new"; name: string };
@@ -62,7 +63,7 @@ export type RecognizeInput = {
   uploadName: string;
   autoName: string;
   /** Kept merged downloads whose recorded name may be this upload's (with its file's name). */
-  exports: readonly { fileId: string; fileName: string; exportedAt: Date; fileLabel: string }[];
+  exports: readonly { fileId: string; fileName: string; exportedAt: Date; fileLabel: string; range?: { start: string; end: string } }[];
   /** Earlier merges and shown uploads of the same bytes that kept a file. */
   hashed: readonly { fileId: string; fileLabel: string; at: Date }[];
   files: readonly { id: string; name: string }[];
@@ -76,7 +77,7 @@ export function recognizeFile(a: RecognizeInput): FileIdentity {
   // Review #7034: downloads of two different files can share a name; then the name proves nothing.
   const named = a.exports.filter((e) => e.fileName === a.uploadName || e.fileName === plain);
   const exp = new Set(named.map((e) => e.fileId)).size === 1 ? newest(named, (e) => e.exportedAt) : null;
-  if (exp) return { kind: "export", fileId: exp.fileId, name: exp.fileLabel, exportedAt: exp.exportedAt.toISOString(), exportFileName: exp.fileName };
+  if (exp) return { kind: "export", fileId: exp.fileId, name: exp.fileLabel, exportedAt: exp.exportedAt.toISOString(), exportFileName: exp.fileName, ...(exp.range ? { range: exp.range } : {}) };
   const same = newest(a.hashed, (h) => h.at);
   if (same) return { kind: "same", fileId: same.fileId, name: same.fileLabel };
   const exact = a.files.find((f) => f.name === a.autoName);
@@ -87,6 +88,7 @@ export function recognizeFile(a: RecognizeInput): FileIdentity {
 }
 
 const text = (v: unknown): v is string => typeof v === "string" && v !== "";
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 /** The server's `identity`, only when it is one this browser knows how to use; otherwise null (the
  *  dialog then reads the file itself, as for a server that sends none). */
@@ -98,7 +100,9 @@ export function parseIdentity(v: unknown): FileIdentity | null {
   if (!text(o.fileId)) return null;
   if (o.kind === "same" || o.kind === "name") return { kind: o.kind, fileId: o.fileId, name: o.name };
   if (o.kind === "export" && text(o.exportedAt) && text(o.exportFileName)) {
-    return { kind: "export", fileId: o.fileId, name: o.name, exportedAt: o.exportedAt, exportFileName: o.exportFileName };
+    const r = o.range as Record<string, unknown> | null | undefined;
+    const range = r && typeof r === "object" && ISO_DAY.test(String(r.start)) && ISO_DAY.test(String(r.end)) ? { start: String(r.start), end: String(r.end) } : null;
+    return { kind: "export", fileId: o.fileId, name: o.name, exportedAt: o.exportedAt, exportFileName: o.exportFileName, ...(range ? { range } : {}) };
   }
   return null;
 }

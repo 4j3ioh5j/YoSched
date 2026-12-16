@@ -173,6 +173,8 @@ const EXCEPTIONS: { file: string; contains: string; why: string }[] = [
   { file: "src/app/settings/settings-page.tsx", contains: "w-full flex items-start justify-between gap-3 p-6 text-left group", why: "a Settings section header: it opens and closes the section" },
   { file: "src/app/schedule-grid.tsx", contains: "jumpToDate(", why: "a day heading that moves the schedule to that day (like a link)" },
   { file: "src/app/schedule-grid.tsx", contains: "setCollapsedAlertSections(", why: "an Alerts section header: it opens and closes the section" },
+  { file: "src/app/merge-file-dialog.tsx", contains: "setChanging(", why: "card #1018: the approved mockup draws the Export file box's Change as a link" },
+  { file: "src/app/merge-more-menu.tsx", contains: "data-merge-more", why: "card #1018: the approved mockup draws the Merge dialog's More ▾ as a link" },
 ];
 
 function appSources() {

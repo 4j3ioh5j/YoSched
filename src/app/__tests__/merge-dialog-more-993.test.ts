@@ -14,7 +14,8 @@ const body = (src: string, start: string, end: string) => {
   if (j < 0) throw new Error(`end marker not found after ${start}: ${JSON.stringify(end)}`);
   return src.slice(i, j);
 };
-const more = () => body(dialog, "data-merge-more", "</details>");
+// Card #1018 L1: the items are a list handed to MergeMoreMenu (a portaled menu), not a <details>.
+const more = () => body(dialog, "const moreItems: MoreItem[] = [", "\n  ];\n");
 
 describe("the second screen is gone", () => {
   it("no Compare here first, pick table, bulk picks, kind filter, Check again or Apply", () => {
@@ -40,16 +41,18 @@ describe("More ▾", () => {
     expect(t).toMatch(/moreMenuReads\(\{/);
     expect(t).toMatch(/if \(need\.review\) void post\(\);/);
     expect(t).toMatch(/if \(need\.preview\) void previewMerged\(\);/);
-    expect(more()).toMatch(/onToggle=\{\(e\) => \{ if \(\(e\.target as HTMLDetailsElement\)\.open\) openMore\(\); \}\}/);
+    expect(dialog).toMatch(/<MergeMoreMenu className="ml-auto" items=\{moreItems\} onOpen=\{openMore\} onOpenChange=\{setMoreOpen\} \/>/);
+    expect(dialog).not.toContain("<details ref={moreRef}");
   });
   it("Pairings… stays, with its count", () => {
-    expect(more()).toMatch(/data-merge-pairings[^\n]*onClick=\{\(\) => setPairingsOpen\(true\)\}>\{pairingsCount === null \? "Pairings…" : `Pairings… \(\$\{pairingsCount\}\)`\}<\/button>/);
+    // Card #1018 L1: the mockup's "Pairings… · 14".
+    expect(more()).toMatch(/data: "data-merge-pairings", label: <>Pairings…\{pairingsCount !== null && <small className="text-\[#64748b\]"> · \{pairingsCount\}<\/small>\}<\/>, onSelect: \(\) => setPairingsOpen\(true\) \}/);
   });
   it("Download the merged file: today's download, with the count once known; off until compared", () => {
     const m = more();
-    expect(body(m, "data-merge-download", "</button>")).toMatch(/onClick=\{\(\) => void downloadMerged\(\)\}/);
+    expect(body(m, "data-merge-download", "\n    { key:")).toMatch(/onSelect: \(\) => void downloadMerged\(\) \}/);
     expect(m).toMatch(/downloading \? "Making the file…" : preview \? `Download the merged file \(\$\{changesWord\(preview\.total\)\}\)` : "Download the merged file"/);
-    const btn = body(m, "data-merge-download", "onClick");
+    const btn = body(m, "data-merge-download", "title:");
     // Review #7192: while the file identity loads, a known file would download untracked (no Mark as saved).
     for (const t of ["!file", "!idReady", "notCompared", "downloading", "saving", "long"]) expect(btn).toContain(t);
     expect(body(dialog, "async function downloadMerged(", "\n  }\n")).toMatch(/if \(!file \|\| !idReady \|\| !range\.start \|\| !range\.end\) return;/);
@@ -58,31 +61,33 @@ describe("More ▾", () => {
     expect(body(dialog, "async function previewMerged(", "\n  }\n")).not.toMatch(/onPreview\?\.\(\{/);
   });
   it("Merge history and Undo opens the shared history window, wired as the section was", () => {
-    expect(more()).toMatch(/data-merge-history-open[^\n]*onClick=\{\(\) => setHistoryOpen\(true\)\}>Merge history and Undo<\/button>/);
+    expect(more()).toMatch(/data: "data-merge-history-open", label: "Merge history and Undo", onSelect: \(\) => setHistoryOpen\(true\) \}/);
     expect(dialog).toMatch(/<MergeHistoryDialog onClose=\{\(\) => setHistoryOpen\(false\)\} disabled=\{saving\} onBeforeUndo=\{invalidate\} onBusy=\{setSaving\}\n\s*onUndone=\{\(\) => \(onUndone \? onUndone\(\) : window\.location\.reload\(\)\)\} \/>/);
     expect(dialog).not.toContain("<MergeHistoryList");
     // The dialog's Escape waits while the history (or the Pairings list) is open over it.
-    expect(dialog).toContain("useEscape(() => { if (!pairingsOpen && !historyOpen) close(); });");
+    // Card #1018 L1: and while the More ▾ menu is open (Escape closes only the menu).
+    expect(dialog).toContain("useEscape(() => { if (!pairingsOpen && !historyOpen && !moreOpen) close(); });");
   });
   it("the history window passes the host's busy, before-Undo and busy-callback to its list", () => {
     const d = body(history, "export function MergeHistoryDialog(", "\n}\n");
     expect(d).toMatch(/<MergeHistoryList onUndone=\{onUndone\} disabled=\{disabled\} onBeforeUndo=\{onBeforeUndo\} onBusy=\{onBusy\} \/>/);
   });
   it("Downloads not marked as saved: only when the file has some", () => {
-    expect(more()).toMatch(/\{\(review\?\.exports\?\.length \?\? 0\) > 0 && \(/);
-    expect(more()).toMatch(/data-merge-exports-open[^\n]*onClick=\{\(\) => setPanel\("exports"\)\}/);
+    expect(dialog).toMatch(/const exportsLeft = review\?\.exports\?\.length \?\? 0;/);
+    expect(more()).toMatch(/\.\.\.\(exportsLeft > 0 \? \[\{ key: "exports", data: "data-merge-exports-open" as const, extra: true, [^\n]*onSelect: \(\) => setPanel\("exports"\) \}\] : \[\]\)/);
     const p = body(dialog, 'panel === "exports" && (', "</div>\n            )}");
     expect(p).toMatch(/onClick=\{\(\) => void confirmSaved\(e\)\}>Mark as saved<\/button>/);
   });
   it("File details: read-only, from the review", () => {
-    expect(more()).toMatch(/data-merge-details-open[^\n]*disabled=\{!review\}[^\n]*onClick=\{\(\) => setPanel\("details"\)\}/);
+    // Card #1018 L1: listed only after a compare (an extra item; the mockup doesn't draw it).
+    expect(more()).toMatch(/\.\.\.\(review \? \[\{ key: "details", data: "data-merge-details-open" as const, extra: true, label: "File details", onSelect: \(\) => setPanel\("details"\) \}\] : \[\]\)/);
     expect(dialog).toContain("{panel !== null && review && (");
     const p = body(dialog, 'panel === "details" && (', "</div>\n            )}");
     expect(p).not.toMatch(/<button|<select|<input/);
     for (const t of ["review.layout", "listColumnsCompared", "listDiffs", "review.flags", "staffWithoutColumn", "staffOnlyInLists", "staffShown", "dedShown", "countDiffs", "rejectedEarlier"]) expect(p).toContain(t);
   });
   it("Save these columns as a layout stays, once, in More ▾", () => {
-    expect(more()).toContain("Save these columns as a layout</button>");
+    expect(more()).toMatch(/\.\.\.\(askRows\.some\(\(r\) => r\.kind === "column"\) \? \[\{ [^\n]*disabled: busy \|\| Object\.keys\(columns\)\.length === 0, label: "Save these columns as a layout", onSelect: \(\) => void saveLayout\(\) \}\] : \[\]\)/);
     expect(dialog.match(/Save these columns as a layout/g)).toHaveLength(1);
   });
   it("a recorded download joins the list at once; a confirmation drops the review (compare again)", () => {
