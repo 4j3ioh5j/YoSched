@@ -10,6 +10,10 @@
  * again. Differences rejected earlier with the same proposal are not staged (computeReview drops
  * them); a cell the file leaves blank proposes nothing and is staged as a note. The page's stage key
  * makes a retry after a lost reply return the same import.
+ *
+ * Card #993 P5-1: the cells where the file and YoSched already agree become the file's agreed values
+ * (Apply recorded them; Apply retires in P5-3): one zero-write merge run in the same transaction,
+ * undoable from the history, only when an agreed value would change or a rejection there is cleared.
  */
 import { createHash, randomUUID } from "node:crypto";
 import { prisma } from "./prisma";
@@ -18,9 +22,10 @@ import { readScheduleFile } from "./merge-file-read";
 import { readLimitsFrom } from "./merge-settings";
 import { computeReview, NOTHING_COMPARED, loadMergeData, liveSpan, type ReviewArgs } from "./merge-review-run";
 import { DAY_CAP_TX, lockDayCaps } from "./day-cap-db";
-import { monthDays, MergeRefused, type ApplyFail } from "./merge-apply";
+import { commitMerge, monthDays, MergeRefused, type ApplyFail } from "./merge-apply";
 import { lockMergeFiles } from "./merge-rejections";
 import { proposalKey, proposalOf } from "./merge-proposal";
+import { agreementAtShow } from "./merge-show-agree";
 
 export type StageArgs = ReviewArgs & {
   importKey: string | null;
@@ -32,19 +37,27 @@ export type StageArgs = ReviewArgs & {
 export type FirstPending = { date: string; staffId: string };
 export type StageOk = { ok: true; replay: boolean; importId: string | null; fileId: string; pending: number; notes: number; rejectedEarlier: number; first: FirstPending | null;
   /** Card #993 P3c: cells of the file not read because their text is "Don't import". */
-  notImported: number };
+  notImported: number;
+  /** Card #993 P5-1: cells recorded as the file's agreed values by this Show (0: none, or a server before P5-1 sends none). */
+  agreed: number };
 
 export const NAME_FIRST = "Changes shown on the schedule are remembered per file. Give this file a name first.";
 const asDate = (s: string) => new Date(`${s}T00:00:00Z`);
 
-async function replayOf(client: Pick<typeof prisma, "mergeImport" | "mergePendingCell">, stageKey: string): Promise<StageOk | null> {
+/** Card #993 P5-1: the merge run a Show writes for its agreed values; its key is the stage key's. */
+const runKeyOf = (stageKey: string) => `stage:${stageKey}`;
+
+async function replayOf(client: Pick<typeof prisma, "mergeImport" | "mergePendingCell" | "mergeRun">, stageKey: string): Promise<StageOk | null> {
   const imp = await client.mergeImport.findUnique({ where: { stageKey }, select: { id: true, fileId: true, notImported: true, _count: { select: { cells: true, notes: true } } } });
   if (!imp) return null;
   const empty = imp._count.cells + imp._count.notes === 0;
   // A replay's first change: its earliest cell still waiting (cells decided or superseded since are not).
   const f = await client.mergePendingCell.findFirst({ where: { importId: imp.id, status: "pending" }, orderBy: [{ date: "asc" }, { staffId: "asc" }], select: { date: true, staffId: true } });
   const first = f ? { date: f.date.toISOString().slice(0, 10), staffId: f.staffId } : null;
-  return { ok: true, replay: true, importId: empty ? null : imp.id, fileId: imp.fileId, pending: imp._count.cells, notes: imp._count.notes, rejectedEarlier: 0, first, notImported: imp.notImported };
+  // The run commits with the import (one transaction), so a stored import without a run recorded nothing.
+  const run = await client.mergeRun.findUnique({ where: { applyKey: runKeyOf(stageKey) }, select: { counts: true } });
+  const agreed = Number((run?.counts as { agreed?: unknown } | null | undefined)?.agreed ?? 0) || 0;
+  return { ok: true, replay: true, importId: empty ? null : imp.id, fileId: imp.fileId, pending: imp._count.cells, notes: imp._count.notes, rejectedEarlier: 0, first, notImported: imp.notImported, agreed };
 }
 
 /** The earliest of the cells just staged (date, then person id), as a replay reads it. */
@@ -135,11 +148,24 @@ export async function stageMerge(a: StageArgs): Promise<StageOk | ApplyFail> {
       });
       if (cells.length) await tx.mergePendingCell.createMany({ data: cells.map((x) => ({ ...x, importId: imp.id })) });
       if (notes.length) await tx.mergePendingNote.createMany({ data: notes.map((x) => ({ ...x, importId: imp.id })) });
-      return { ok: true as const, replay: false, importId: empty ? null : imp.id, fileId, pending: cells.length, notes: notes.length, rejectedEarlier, first: firstOf(cells), notImported: c.match.notImported };
+
+      // Card #993 P5-1: where both sides already agree, the agreed value moves there, as Apply did
+      // (equal cells are never differences, so no pending cell is touched). The baselines and
+      // rejections were read under the locks above; the run is the before-image Undo uses.
+      const agreed = agreementAtShow(c.equal, snap.baselines ?? [], snap.rejections ?? []);
+      if (agreed.length) {
+        const name = snap.file?.name ?? a.newFileName!;
+        await commitMerge(tx, {
+          file: { id: fileId, name }, newFileName: null, label: name, user: a.user, fileName: a.fileName, fileHash,
+          range: a.range, direction: "into-yosched", applyKey: runKeyOf(a.stageKey), writes: [], live: c.live, warnings: new Map(), seenWarnings: [],
+          agreed, baselines: snap.baselines ?? [], rejects: [], historyDays: a.settings.historyDays,
+        });
+      }
+      return { ok: true as const, replay: false, importId: empty ? null : imp.id, fileId, pending: cells.length, notes: notes.length, rejectedEarlier, first: firstOf(cells), notImported: c.match.notImported, agreed: agreed.length };
     }, DAY_CAP_TX);
   } catch (e) {
     if (e instanceof MergeRefused) return e.fail;
-    if ((e as { code?: string }).code === "P2002" && String((e as { meta?: { target?: unknown } }).meta?.target ?? "").includes("stageKey")) {
+    if ((e as { code?: string }).code === "P2002" && /stageKey|applyKey/.test(String((e as { meta?: { target?: unknown } }).meta?.target ?? ""))) {
       const r = await replayOf(prisma, a.stageKey);
       if (r) return r;
     }

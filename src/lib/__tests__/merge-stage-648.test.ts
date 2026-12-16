@@ -13,6 +13,8 @@ const h = vi.hoisted(() => ({
   open: [] as { id: string }[], imports: [] as Row[], cells: [] as Row[], notes: [] as Row[], generation: 3,
   live: new Map<string, unknown>(), importKey: "v2:k", rejectedEarlier: 0, firstArgs: [] as unknown[], firstRow: null as { date: Date; staffId: string } | null,
   shown: { listDiffs: [] as Row[], staffShown: [] as Row[], dedShown: [] as Row[] }, notImported: undefined as number | undefined,
+  equal: [] as { staffId: string; date: string; shiftTypeId: string | null }[], baselines: [] as Row[], rejections: [] as Row[],
+  commits: [] as Row[], runs: [] as Row[],
 }));
 vi.mock("../merge-file-read", async (orig) => ({ ...(await orig<typeof import("../merge-file-read")>()), readScheduleFile: async () => ({ ok: true, sheets: [] }) }));
 vi.mock("../pay-periods-server", () => ({ getPayPeriods: async () => [] }));
@@ -22,8 +24,13 @@ vi.mock("../day-cap-db", async (orig) => ({
 }));
 vi.mock("../merge-review-run", async (orig) => ({
   ...(await orig<typeof import("../merge-review-run")>()),
-  loadMergeData: async () => { h.log.push("read"); return { file: h.file }; },
-  computeReview: () => ({ ok: true, review: { rejectedEarlier: h.rejectedEarlier }, rows: h.rows, picks: new Map(), warnings: new Map(), live: h.live, equal: [], match: { datesSeen: h.datesSeen, notImported: h.notImported }, importKey: h.importKey, shown: h.shown }),
+  loadMergeData: async () => { h.log.push("read"); return { file: h.file, baselines: h.baselines, rejections: h.rejections }; },
+  computeReview: () => ({ ok: true, review: { rejectedEarlier: h.rejectedEarlier }, rows: h.rows, picks: new Map(), warnings: new Map(), live: h.live, equal: h.equal, match: { datesSeen: h.datesSeen, notImported: h.notImported }, importKey: h.importKey, shown: h.shown }),
+}));
+// Card #993 P5-1: the commit is apply's own (tested there); here only when and with what it is called.
+vi.mock("../merge-apply", async (orig) => ({
+  ...(await orig<typeof import("../merge-apply")>()),
+  commitMerge: async (_tx: unknown, k: Row) => { h.log.push("commit"); h.commits.push(k); h.runs.push({ applyKey: k.applyKey, counts: { agreed: (k.agreed as unknown[]).length } }); return { runId: "run1", fileId: (k.file as { id: string }).id }; },
 }));
 vi.mock("../prisma", () => {
   const tx = {
@@ -45,6 +52,7 @@ vi.mock("../prisma", () => {
       createMany: async (a: { data: Row[] }) => { h.log.push("cells"); h.cells.push(...a.data); return { count: a.data.length }; },
       findFirst: async (a: unknown) => { h.firstArgs.push(a); return h.firstRow; },
     },
+    mergeRun: { findUnique: async (a: { where: { applyKey: string } }) => (h.runs.find((r) => r.applyKey === a.where.applyKey) as Row | undefined) ?? null },
     mergePendingNote: { createMany: async (a: { data: Row[] }) => { h.log.push("notes"); h.notes.push(...a.data); return { count: a.data.length }; } },
     mergeFile: {
       create: async (a: { data: Row }) => { h.log.push(`file:${a.data.name}`); return { id: "newfile" }; },
@@ -67,6 +75,7 @@ beforeEach(() => {
   h.log = []; h.file = { id: "f1", name: "Shared" }; h.datesSeen = ["2026-12-05"]; h.open = []; h.imports = []; h.cells = []; h.notes = [];
   h.generation = 3; h.live = new Map(); h.importKey = "v2:k"; h.rejectedEarlier = 0; h.firstArgs = []; h.firstRow = null;
   h.shown = { listDiffs: [], staffShown: [], dedShown: [] }; h.notImported = undefined;
+  h.equal = []; h.baselines = []; h.rejections = []; h.commits = []; h.runs = [];
   h.rows = [
     row("a", "2026-12-05", { class: "conflict", yosched: "call", baseline: "x", file: { kind: "shift", shiftTypeId: "or" }, dedIds: ["icu"] }),
     row("b", "2026-12-06", { class: "yosched-only", yosched: "call", baseline: null, file: { kind: "none" } }),
@@ -98,7 +107,7 @@ describe("stageMerge", () => {
     h.open = [{ id: "old" }];
     h.shown = { listDiffs: [{ aggId: "other", date: "2026-12-05", onlyInFile: ["a"], onlyInYoSched: [], unknown: [], text: "AB" }], staffShown: [], dedShown: [] };
     const r = await stageMerge(args());
-    expect(r).toEqual({ ok: true, replay: false, importId: "imp1", fileId: "f1", pending: 3, notes: 2, rejectedEarlier: 0, first: { date: "2026-12-05", staffId: "a" } });
+    expect(r).toEqual({ ok: true, replay: false, importId: "imp1", fileId: "f1", pending: 3, notes: 2, rejectedEarlier: 0, first: { date: "2026-12-05", staffId: "a" }, agreed: 0 });
     expect(h.log).toEqual(["lock:2026-11-01..2027-02-28", "lockfile:f1", "read", "lockimport:f1", "supersede:old:pending->superseded", "close:old", "prune", "generation:f1", "import", "cells", "notes"]);
     expect(h.imports[0]).toMatchObject({ fileId: "f1", generation: 4, stageKey: "s1", importKey: "v2:k" });
     const byStaff = Object.fromEntries(h.cells.map((c) => [c.staffId as string, c]));
@@ -128,7 +137,7 @@ describe("stageMerge", () => {
   it("a retry with the same stage key returns the same import, without a transaction", async () => {
     h.imports = [{ id: "imp9", fileId: "f1", stageKey: "s1" }];
     h.firstRow = { date: new Date("2026-12-06T00:00:00Z"), staffId: "b" };
-    expect(await stageMerge(args())).toEqual({ ok: true, replay: true, importId: "imp9", fileId: "f1", pending: 2, notes: 1, rejectedEarlier: 0, first: { date: "2026-12-06", staffId: "b" } });
+    expect(await stageMerge(args())).toEqual({ ok: true, replay: true, importId: "imp9", fileId: "f1", pending: 2, notes: 1, rejectedEarlier: 0, first: { date: "2026-12-06", staffId: "b" }, agreed: 0 });
     expect(h.log).toEqual([]);
     // Card #993 P3a: the replay's first change is its earliest cell still waiting (date, then person).
     expect(h.firstArgs).toEqual([{ where: { importId: "imp9", status: "pending" }, orderBy: [{ date: "asc" }, { staffId: "asc" }], select: { date: true, staffId: true } }]);
@@ -151,7 +160,7 @@ describe("stageMerge", () => {
     h.open = [{ id: "old" }];
     h.rows = [];
     h.rejectedEarlier = 2;
-    expect(await stageMerge(args())).toEqual({ ok: true, replay: false, importId: null, fileId: "f1", pending: 0, notes: 0, rejectedEarlier: 2, first: null });
+    expect(await stageMerge(args())).toEqual({ ok: true, replay: false, importId: null, fileId: "f1", pending: 0, notes: 0, rejectedEarlier: 2, first: null, agreed: 0 });
     expect(h.log).toContain("close:old");
     expect(h.log).toContain("generation:f1");
     expect(h.imports[0]).toMatchObject({ stageKey: "s1", generation: 4, closedAt: expect.any(Date) });
@@ -175,5 +184,79 @@ describe("stageMerge", () => {
     const r = await stageMerge(args({ fileId: null, newFileName: "Shared MD" }));
     expect(r).toMatchObject({ ok: true, fileId: "newfile" });
     expect(h.log).toContain("file:Shared MD");
+  });
+});
+
+describe("card #993 P5-1: Show records what already agrees", () => {
+  const eq = (staffId: string, date: string, shiftTypeId: string | null) => ({ staffId, date, shiftTypeId });
+  const d = (s: string) => new Date(`${s}T00:00:00Z`);
+
+  it("cells where both sides agree become the file's agreed values: one zero-write run in the same transaction, after staging", async () => {
+    h.equal = [eq("e", "2026-12-10", "call"), eq("f", "2026-12-11", null), eq("g", "2026-12-12", "or")];
+    h.baselines = [{ staffId: "g", date: d("2026-12-12"), value: "or", revision: "r0" }, { staffId: "f", date: d("2026-12-11"), value: "x", revision: "r1" }];
+    const r = await stageMerge(args());
+    expect(r).toMatchObject({ ok: true, replay: false, agreed: 2 });
+    expect(h.log.slice(-3)).toEqual(["cells", "notes", "commit"]);
+    expect(h.commits).toHaveLength(1);
+    expect(h.commits[0]).toMatchObject({
+      file: { id: "f1", name: "Shared" }, newFileName: null, label: "Shared", user: { id: "u1", name: "The owner" }, fileName: "MD.xlsx",
+      range: { start: "2026-12-01", end: "2026-12-31" }, direction: "into-yosched", applyKey: "stage:s1", writes: [], seenWarnings: [], rejects: [],
+      agreed: [{ staffId: "e", date: "2026-12-10", value: "call" }, { staffId: "f", date: "2026-12-11", value: null }],
+      baselines: h.baselines, historyDays: MERGE_SETTINGS_DEFAULTS.historyDays,
+    });
+    expect(h.commits[0].fileHash).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("a re-Show of a file that already agrees writes no run", async () => {
+    h.equal = [eq("g", "2026-12-12", "or")];
+    h.baselines = [{ staffId: "g", date: d("2026-12-12"), value: "or", revision: "r0" }];
+    expect(await stageMerge(args())).toMatchObject({ ok: true, agreed: 0 });
+    expect(h.log).not.toContain("commit");
+  });
+
+  it("review #7168 W1: the same agreed value with an active rejection there still writes the run (it clears the rejection)", async () => {
+    h.equal = [eq("g", "2026-12-12", "or")];
+    h.baselines = [{ staffId: "g", date: d("2026-12-12"), value: "or", revision: "r0" }];
+    h.rejections = [{ staffId: "g", date: d("2026-12-12"), proposalKey: "none" }];
+    expect(await stageMerge(args())).toMatchObject({ ok: true, agreed: 1 });
+    expect(h.commits[0]).toMatchObject({ agreed: [{ staffId: "g", date: "2026-12-12", value: "or" }] });
+  });
+
+  it("an upload with no differences still records the agreement (stored closed)", async () => {
+    h.rows = [];
+    h.equal = [eq("e", "2026-12-10", "call")];
+    expect(await stageMerge(args())).toMatchObject({ ok: true, importId: null, pending: 0, agreed: 1 });
+    expect(h.log).toContain("commit");
+  });
+
+  it("a retry with the same stage key returns the run's agreed count and records nothing again", async () => {
+    h.equal = [eq("e", "2026-12-10", "call")];
+    expect(await stageMerge(args())).toMatchObject({ replay: false, agreed: 1 });
+    h.log = [];
+    expect(await stageMerge(args())).toMatchObject({ replay: true, agreed: 1 });
+    expect(h.log).toEqual([]);
+    expect(h.commits).toHaveLength(1);
+  });
+
+  it("a replay of a Show that recorded nothing says 0", async () => {
+    h.imports = [{ id: "imp9", fileId: "f1", stageKey: "s1" }];
+    expect(await stageMerge(args())).toMatchObject({ replay: true, agreed: 0 });
+  });
+
+  it("a refused Show (the review key moved; the file was forgotten) records nothing", async () => {
+    h.equal = [eq("e", "2026-12-10", "call")];
+    h.importKey = "v2:other";
+    expect(await stageMerge(args())).toMatchObject({ ok: false, status: 409 });
+    h.importKey = "v2:k";
+    h.file = null;
+    expect(await stageMerge(args())).toMatchObject({ ok: false, status: 409 });
+    expect(h.commits).toEqual([]);
+  });
+
+  it("a new file name: the agreement goes to the file created in this transaction", async () => {
+    h.file = null;
+    h.equal = [eq("e", "2026-12-10", "call")];
+    expect(await stageMerge(args({ fileId: null, newFileName: "Shared MD" }))).toMatchObject({ ok: true, fileId: "newfile", agreed: 1 });
+    expect(h.commits[0]).toMatchObject({ file: { id: "newfile", name: "Shared MD" }, newFileName: null, label: "Shared MD", baselines: [] });
   });
 });
