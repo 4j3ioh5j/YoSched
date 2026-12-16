@@ -89,11 +89,10 @@ describe("print layout (card #173)", () => {
   });
 });
 
-describe("Approve requests button (card #173, now the approval bar of card #841)", () => {
-  it("runs the same approve action as the + key, on the selection, outside Live", () => {
-    // Card #841: "Approve selected" became the bar's "Approve requests" (request mode).
+describe("Approve requests (card #173; card #841's bar; card #993 P6's violet bar)", () => {
+  it("runs the same approve action as the + key, outside Live", () => {
     expect(grid).not.toContain("Approve selected");
-    expect(grid).toContain('else if (barMode === "requests") void requestApproveRef.current(yes ? "approved" : "declined");');
-    expect(grid).toContain("const barTarget = !activeDedCol && (selection.size > 0 || !!(activeRow && activeCol));");
+    expect(grid).toContain('onClick: () => void requestApproveRef.current("approved", { cells: requestBar.targets, scope: requestBar.scope }),');
+    expect(grid).toContain('requestApproveRef.current(e.key === "+" ? "approved" : e.key === "!" ? "declined" : "pending");');
   });
 });

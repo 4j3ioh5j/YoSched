@@ -47,7 +47,10 @@ describe("StatusOpRecorder — operation order", () => {
 describe("the grid records and replays through it (card #70)", () => {
   const src = readFileSync(join(__dirname, "../../app/schedule-grid.tsx"), "utf8");
   it("records with StatusOpRecorder, replays multi-undo newest-first, and asks for the restore on approvals", () => {
-    expect(src).toMatch(/new StatusOpRecorder<RequestStatus>\(preStatus, "pending"\)/);
+    // Card #993 P6: the batch loop moved to request-batch.ts, which records with the recorder.
+    expect(src).toMatch(/runRequestStatusBatch<RequestStatus>\(\{\s*ids: explicit, target, preStatus, fallback: "pending",/);
+    const batch = readFileSync(join(__dirname, "../request-batch.ts"), "utf8");
+    expect(batch).toContain("new StatusOpRecorder<S>(o.preStatus, o.fallback)");
     expect(src).toMatch(/for \(const it of undoOrder\(entry\.items\)\)/);
     expect(src).toMatch(/undoApproval: it\.to === "approved"/);
     expect(src).toMatch(/undoApproval: entry\.item\.to === "approved"/);

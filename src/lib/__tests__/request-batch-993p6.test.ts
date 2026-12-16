@@ -1,0 +1,100 @@
+import { describe, it, expect } from "vitest";
+import { runRequestStatusBatch, type BatchPatchResult } from "../request-batch";
+import { undoOrder } from "../request-undo-ops";
+
+// Card #993 slice P6: the request batch, with answers that arrive late and out of step.
+
+type S = "pending" | "approved" | "declined";
+
+/** A PATCH whose answer the test releases by hand. */
+function deferredPatch() {
+  const calls: { id: string; target: S; resolve: (r: BatchPatchResult<S>) => void; reject: (e: unknown) => void }[] = [];
+  const patch = (id: string, target: S) => new Promise<BatchPatchResult<S>>((resolve, reject) => { calls.push({ id, target, resolve, reject }); });
+  return { calls, patch };
+}
+const tick = () => new Promise((r) => setTimeout(r, 0));
+const pre = new Map<string, S>([["r1", "pending"], ["r2", "pending"], ["r3", "pending"], ["n1", "pending"]]);
+
+describe("runRequestStatusBatch", () => {
+  it("one PATCH at a time, in order; progress follows the frozen batch", async () => {
+    const { calls, patch } = deferredPatch();
+    const progress: [number, number][] = [];
+    const run = runRequestStatusBatch<S>({ ids: ["r1", "r2"], target: "approved", preStatus: pre, fallback: "pending", patch, staffOf: () => "a", onProgress: (d, t) => progress.push([d, t]) });
+    await tick();
+    expect(calls.map((c) => c.id)).toEqual(["r1"]); // the second waits for the first answer
+    calls[0].resolve({ ok: true });
+    await tick();
+    expect(calls.map((c) => c.id)).toEqual(["r1", "r2"]);
+    expect(progress).toEqual([[1, 2]]);
+    calls[1].resolve({ ok: true });
+    const res = await run;
+    expect(progress).toEqual([[1, 2], [2, 2]]);
+    expect(res.ops).toEqual([{ id: "r1", from: "pending", to: "approved" }, { id: "r2", from: "pending", to: "approved" }]);
+  });
+
+  it("partial failure: Undo gets only what the server applied, with the cascade after its cause", async () => {
+    const { calls, patch } = deferredPatch();
+    const results: [string, string][] = [];
+    const run = runRequestStatusBatch<S>({ ids: ["r1", "r2", "r3"], target: "approved", preStatus: pre, fallback: "pending", patch, staffOf: () => "a", onResult: (id, o) => results.push([id, o]) });
+    await tick();
+    calls[0].resolve({ ok: true, affected: { requests: [{ id: "n1", status: "approved" }] } }); // co-approved a neighbor
+    await tick();
+    calls[1].resolve({ ok: false, refusal: "busy", refusalText: "Another save is running" });
+    await tick();
+    calls[2].reject(new Error("network")); // a thrown PATCH is a failure, not an abort
+    const res = await run;
+    expect(results).toEqual([["r1", "ok"], ["r2", "failed"], ["r3", "failed"]]);
+    expect(res.failed).toBe(2);
+    expect(res.busy).toBe(1);
+    expect(res.busyText).toBe("Another save is running");
+    expect(res.ops).toEqual([{ id: "r1", from: "pending", to: "approved" }, { id: "n1", from: "pending", to: "approved" }]);
+    // Undo replays newest first: the neighbor before the approval that moved it.
+    expect(undoOrder(res.ops).map((o) => o.id)).toEqual(["n1", "r1"]);
+  });
+
+  it("a flagged approval records nothing for Undo and keeps its reason", async () => {
+    const { calls, patch } = deferredPatch();
+    const run = runRequestStatusBatch<S>({ ids: ["r1", "r2"], target: "approved", preStatus: pre, fallback: "pending", patch, staffOf: () => "a" });
+    await tick();
+    calls[0].resolve({ ok: true, flagged: true, flaggedReason: "Over the maximum" });
+    await tick();
+    calls[1].resolve({ ok: true, flagged: true, flaggedReason: "Second reason" });
+    const res = await run;
+    expect(res.flagged).toBe(2);
+    expect(res.flaggedReason).toBe("Over the maximum");
+    expect(res.ops).toEqual([]);
+  });
+
+  it("a shift still on the schedule after a reset is reported with the request's person", async () => {
+    const { calls, patch } = deferredPatch();
+    const run = runRequestStatusBatch<S>({ ids: ["r1"], target: "pending", preStatus: new Map([["r1", "approved"]]), fallback: "pending", patch, staffOf: (id) => (id === "r1" ? "b" : "?") });
+    await tick();
+    calls[0].resolve({ ok: true, stillScheduled: [{ date: "2027-01-03", code: "D" }] });
+    const res = await run;
+    expect(res.stillScheduled).toEqual([{ staffId: "b", date: "2027-01-03", code: "D" }]);
+    expect(res.ops).toEqual([{ id: "r1", from: "approved", to: "pending" }]);
+  });
+
+  it("finishes the batch when the page moves on (month change / unmount): every answer is handled, the promise settles", async () => {
+    const { calls, patch } = deferredPatch();
+    let mounted = true;
+    const seen: string[] = [];
+    const run = runRequestStatusBatch<S>({ ids: ["r1", "r2"], target: "declined", preStatus: pre, fallback: "pending", patch, staffOf: () => "a",
+      onResult: (id) => { if (mounted) seen.push(id); } });
+    await tick();
+    mounted = false; // the grid went away while r1 was on its way
+    calls[0].resolve({ ok: true });
+    await tick();
+    calls[1].resolve({ ok: true });
+    const res = await run; // settles, so the caller's finally clears its busy flag
+    expect(seen).toEqual([]);
+    expect(res.ops.map((o) => o.id)).toEqual(["r1", "r2"]);
+  });
+
+  it("an empty batch makes no PATCH and settles at once", async () => {
+    const { calls, patch } = deferredPatch();
+    const res = await runRequestStatusBatch<S>({ ids: [], target: "approved", preStatus: pre, fallback: "pending", patch, staffOf: () => "a" });
+    expect(calls).toEqual([]);
+    expect(res).toMatchObject({ ops: [], failed: 0, flagged: 0 });
+  });
+});

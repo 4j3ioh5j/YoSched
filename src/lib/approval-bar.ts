@@ -1,7 +1,7 @@
 /**
- * Card #841: one approval bar on the schedule for requests and for file merge (FM).
- * Approve (+) and Reject (!) act only on the selected cells; "Select all" selects every cell of the
- * shown month holding an undecided item of the mode in effect. FM wins when both are on.
+ * Card #841: one approval mode on the schedule for requests and for file merge (FM); FM wins when
+ * both are on. Card #993: each has its own bar under the toolbar (file-merge-bar.ts, request-bar.ts);
+ * selectAllKeys is the month's cells in shown columns holding an undecided item of the mode.
  */
 
 export type BarMode = "file" | "requests" | null;
@@ -72,12 +72,6 @@ export function selectAllKeys(mode: BarMode, o: {
   return out;
 }
 
-export function sameKeys(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
-  if (a.size !== b.size) return false;
-  for (const k of a) if (!b.has(k)) return false;
-  return true;
-}
-
 /**
  * The month to restore from the tab's memory (sessionStorage) after the first paint: none when the
  * page address names a month (the address wins), else the remembered month when it is valid.
@@ -97,19 +91,6 @@ export function monthToRestore(urlMonth: { year: number; month: number } | null,
 /** What "+" / "!" / "^" act on: with FM on, + and ! always decide file changes; ^ only resets requests. */
 export function plusBangTarget(key: string, mode: BarMode): "file" | "requests" {
   return mode === "file" && key !== "^" ? "file" : "requests";
-}
-
-/**
- * When the bar's mode changes (FM off, RQ hidden, Live), a selection made by Select all is
- * cleared; a selection the user changed by hand since then is kept.
- */
-export function selectAllCleanup(
-  owner: { mode: BarMode; keys: ReadonlySet<string> } | null,
-  mode: BarMode,
-  selection: ReadonlySet<string>,
-): { clearSelection: boolean; dropOwner: boolean } {
-  if (!owner || owner.mode === mode) return { clearSelection: false, dropOwner: false };
-  return { clearSelection: selection.size > 0 && sameKeys(selection, owner.keys), dropOwner: true };
 }
 
 function* daysOf(start: string, end: string): Generator<string> {

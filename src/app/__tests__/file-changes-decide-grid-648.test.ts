@@ -45,7 +45,10 @@ describe("deciding file changes on the grid", () => {
     expect(fn).toMatch(/if \(wrote\) \{[\s\S]*\}\s*setFileRefresh\(\(n\) => n \+ 1\);/);
   });
   it("the bar's Approve / Reject decide file changes while FM is on, for editors outside Live (card #841)", () => {
-    expect(grid).toContain('if (barMode === "file") void fileDecideRef.current(yes ? "approve" : "reject");');
+    // Card #993: FM has its own orange bar (shown only in barMode "file"); its buttons decide the bar's cells.
+    expect(grid).toContain('{barMode === "file" && fileBar && (');
+    expect(grid).toContain('onClick: () => void fileDecideRef.current("approve", fileBar.targets),');
+    expect(grid).toContain('onClick: () => void fileDecideRef.current("reject", fileBar.targets),');
   });
 });
 

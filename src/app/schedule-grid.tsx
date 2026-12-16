@@ -5,7 +5,9 @@ import { useZonedToday } from "@/app/use-zoned-today";
 import { formatClock, zonedCalendarDate } from "@/lib/time-zone";
 import { columnHoverText } from "@/lib/column-hover";
 import { isWeekendDow } from "@/lib/scheduler-tuning";
-import { StatusOpRecorder, undoOrder } from "@/lib/request-undo-ops";
+import { undoOrder } from "@/lib/request-undo-ops";
+import { runRequestStatusBatch, type BatchResult } from "@/lib/request-batch";
+import { requestBarModel, requestBarShown } from "@/lib/request-bar";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ShiftPicker } from "./shift-picker";
 import { checkCellWarnings, checkDayStaffing, checkStaffPPHours, type Warning } from "@/lib/constraints";
@@ -115,10 +117,10 @@ import { MergeFileDialog } from "./merge-file-dialog";
 import type { ExportPreview } from "@/lib/merge-export-diff";
 import { changesWord, outboundMarks, previewAnswerApplies, previewSummary } from "@/lib/merge-preview-text";
 import { fileChangeMarks, type FileMark, type PendingView } from "@/lib/file-change-marks";
-import { pendingMonthCount, autoOnDecision, fileBarModel, barActions, barOnlyDone, badgeText, filesText, type BarRead } from "@/lib/file-merge-bar";
+import { pendingMonthCount, autoOnDecision, fileBarModel, barActions, barOnlyDone, badgeText, filesText, monthLabel, type BarRead } from "@/lib/file-merge-bar";
 import { ScheduleApprovalBar } from "./schedule-approval-bar";
 import { decidedText, planFileDecisions, targetCells } from "@/lib/file-change-decide";
-import { barModeOf, monthParam, monthToRestore, plusBangTarget, requestsBeyondCells, selectAllCleanup, selectAllKeys, sameKeys, type BarMode } from "@/lib/approval-bar";
+import { barModeOf, monthParam, monthToRestore, plusBangTarget, requestsBeyondCells, type BarMode } from "@/lib/approval-bar";
 import { ConfirmGate, type ConfirmAsk } from "@/lib/confirm-gate";
 import { ConfirmDialog } from "./confirm-dialog";
 import { sendFileBatches, type SendDeps } from "@/lib/file-change-send";
@@ -619,6 +621,11 @@ export function ScheduleGrid({
       try { schedSet(localStorage, "yosched:showRequests", String(next)); } catch { /* private mode / quota */ }
       return next;
     });
+  }, []);
+  // Card #993 P6: the violet bar's Done hides requests (RQ off), as the RQ button does; RQ or "?" brings them back.
+  const turnRequestsOff = useCallback(() => {
+    setShowRequests(false);
+    try { schedSet(localStorage, "yosched:showRequests", "false"); } catch { /* private mode / quota */ }
   }, []);
   // Card #648: file changes shown on the schedule ("FM", file merge; card #841: was FM): a display toggle beside RQ, remembered
   // per browser; off on the server and the first render, restored before paint.
@@ -2054,7 +2061,6 @@ export function ScheduleGrid({
   // a column that gets suppressed. Done in the event handlers (not an effect) to
   // avoid setState-in-effect cascades.
   function clearColFocus() {
-    selectAllOwnerRef.current = null; // card #841: a Select all belongs to its month
     setActiveCol(null);
     setActiveDedCol(null);
     setSelection(new Set());
@@ -3826,9 +3832,20 @@ export function ScheduleGrid({
   // order-dependent. Approving a single-shift request also places that shift
   // (server-side; mirrored locally), skipping requests whose covered days are
   // locked-and-unsatisfied (which the server would 409).
-  const handleRequestSetStatus = useCallback(async (target: "approved" | "declined" | "pending") => {
+  // Card #993 P6: one batch at a time, from the keys and the violet bar alike (two quick presses
+  // ran two overlapping batches before). requestBusy is the same, for rendering: the bar stays up
+  // with its buttons off, and says how far the batch has got.
+  const requestDeciding = useRef(false);
+  const [requestBusy, setRequestBusy] = useState<{ verb: string; done: number; total: number; month: string } | null>(null);
+  // Card #993 P6: the bar passes its own cells (the month's pending requests in shown columns, or
+  // the selection's), frozen at the click; eligibility is still decided here from the PRE-BATCH
+  // snapshot, so a request decided meanwhile in this browser is skipped.
+  const handleRequestSetStatus = useCallback(async (target: "approved" | "declined" | "pending", only?: { cells: readonly { staffId: string; date: string }[]; scope: "all" | "selected" }) => {
+    if (requestDeciding.current) return;
     const cells: { staffId: string; date: string }[] = [];
-    if (selection.size > 0) {
+    if (only) {
+      cells.push(...only.cells);
+    } else if (selection.size > 0) {
       for (const key of selection) { const [pid, d] = key.split(":"); cells.push({ staffId: pid, date: d }); }
     } else if (activeCol && activeRow) {
       cells.push({ staffId: activeCol, date: activeRow });
@@ -3849,47 +3866,44 @@ export function ScheduleGrid({
 
     // Capture every request's status BEFORE the batch so we can record the FULL
     // set that changes — explicit approvals/denials AND any co-approved/reverted
-    // neighbours — so undo reverts the whole cascade, not just the keys pressed.
+    // neighbors — so undo reverts the whole cascade, not just the keys pressed.
     const preStatus = new Map(localRequests.map((r) => [r.id, r.status]));
-    // Card #70: every status change IN THE ORDER IT HAPPENED — each explicit change, then the
-    // neighbours its cascade moved — so Undo can replay them newest-first and each approval's
-    // stored inverse meets the grid it left (a co-approval it caused is undone before it).
-    const recorder = new StatusOpRecorder<RequestStatus>(preStatus, "pending");
-    const recordOp = (id: string, to: RequestStatus) => recorder.record(id, to);
-    const ops = recorder.ops;
+    const staffOfId = new Map(localRequests.map((r) => [r.id, r.staffId]));
+    const verb = target === "approved" ? "Approving" : target === "declined" ? "Denying" : "Resetting";
+    const month = monthLabel(viewYear, viewMonth);
 
+    requestDeciding.current = true;
+    setRequestBusy({ verb, done: 0, total: explicit.length, month });
     setLocalRequests((prev) => prev.map((r) => (explicit.includes(r.id) ? { ...r, status: target } : r)));
-    let failed = 0, busy = 0, flagged = 0;
-    let busyText: string | undefined;
-    let flaggedReason: string | undefined;
-    // Reset-to-pending only: days a reset request still satisfies via a shift it
-    // didn't place (auto/manual) — it will re-approve unless that shift is cleared.
-    const stillScheduled: { staffId: string; date: string; code: string }[] = [];
-    for (const id of explicit) {
-      const staffId = localRequests.find((r) => r.id === id)?.staffId ?? "";
-      const { ok, refusal, refusalText, affected, stillScheduled: still, flagged: wasFlagged, flaggedReason: why } = await patchRequestStatus(id, target);
-      if (ok && wasFlagged) {
-        // Card #67: the approval could not be honoured without breaking a hard rule. The
-        // request stayed pending on the server and is marked "needs resolving" with the
-        // reason; snap the optimistic status back and keep the sentence.
-        flagged++;
-        flaggedReason ??= why ?? undefined;
-        setLocalRequests((prev) => prev.map((r) => (r.id === id ? { ...r, status: preStatus.get(id) ?? "pending", flaggedReason: why ?? null } : r)));
-      } else if (ok) {
-        recordOp(id, target);
-        for (const ar of affected?.requests ?? []) recordOp(ar.id, ar.status); // co-approved neighbours, after the change that moved them
-        if (still) for (const s of still) stillScheduled.push({ staffId, date: s.date, code: s.code });
-      } else {
-        failed++;
-        if (refusal === "busy") { busy++; busyText ??= refusalText; } // waited out behind another save: retry
-        setLocalRequests((prev) => prev.map((r) => (r.id === id ? { ...r, status: preStatus.get(id) ?? "pending" } : r))); // revert to prior
-      }
+    let result: BatchResult<RequestStatus>;
+    try {
+      // Card #70: every status change IN THE ORDER IT HAPPENED — each explicit change, then the
+      // neighbors its cascade moved — so Undo can replay them newest-first.
+      result = await runRequestStatusBatch<RequestStatus>({
+        ids: explicit, target, preStatus, fallback: "pending",
+        patch: (id, t) => patchRequestStatus(id, t),
+        staffOf: (id) => staffOfId.get(id) ?? "",
+        onResult: (id, outcome, r) => {
+          // Card #67: a flagged approval stayed pending on the server and is marked "needs
+          // resolving" with the reason; a failed one goes back to what it was.
+          if (outcome === "flagged") setLocalRequests((prev) => prev.map((x) => (x.id === id ? { ...x, status: preStatus.get(id) ?? "pending", flaggedReason: r.flaggedReason ?? null } : x)));
+          else if (outcome === "failed") setLocalRequests((prev) => prev.map((x) => (x.id === id ? { ...x, status: preStatus.get(id) ?? "pending" } : x)));
+        },
+        onProgress: (done, total) => { if (printMountedRef.current) setRequestBusy({ verb, done, total, month }); },
+      });
+    } finally {
+      requestDeciding.current = false;
+      if (printMountedRef.current) setRequestBusy(null);
     }
+    // The page was left while the batch ran: nothing to show.
+    if (!printMountedRef.current) return;
+    const { ops, failed, busy, busyText, flagged, flaggedReason, stillScheduled } = result;
 
     // Record undo by blast radius: a change confined to ONE request is a single
     // PATCH to reverse; a multi-cell batch or a co-approval cascade that moved
-    // neighbours records the FULL change set (request-status-multi) so undo/redo
-    // replays every request — sequentially, letting reconcile converge.
+    // neighbors records the FULL change set (request-status-multi) so undo/redo
+    // replays every request — sequentially, letting reconcile converge. Only what
+    // the server applied is recorded (a failed or flagged request records nothing).
     if (ops.length === 1) pushUndoEntry({ kind: "request-status", item: ops[0] });
     else if (ops.length > 1) pushUndoEntry({ kind: "request-status-multi", items: ops });
     if (stillScheduled.length > 0) {
@@ -3901,18 +3915,18 @@ export function ScheduleGrid({
       anchorPopover(`${first.staffId}:${first.date}`, `${first.code} still here — re-approves unless you delete this shift.${more}`, "advisory");
     }
     if (failed > 0) {
-      const verb = target === "approved" ? "approved" : target === "declined" ? "denied" : "reset to pending";
-      setRequestError(requestFailureText({ failed, busy, busyText, verb }));
+      const done = target === "approved" ? "approved" : target === "declined" ? "denied" : "reset to pending";
+      setRequestError(requestFailureText({ failed, busy, busyText, verb: done }));
     } else if (flagged > 0) {
       setRequestError(requestFlaggedText(flagged, flaggedReason));
     } else if (target !== "pending") {
-      // Card #841: a request is decided as a whole; say so when it reaches past the selection
+      // Card #841: a request is decided as a whole; say so when it reaches past the cells acted on
       // (another month included).
       const decided = ops.filter((o) => explicit.includes(o.id)).map((o) => o.id);
       const beyond = requestsBeyondCells(localRequests, decided, cells);
-      if (beyond > 0) setPasteToast(`${target === "approved" ? "Approved" : "Denied"} ${beyond === 1 ? "1 request" : `${beyond} requests`} as a whole, including ${beyond === 1 ? "its days" : "their days"} outside the selection.`);
+      if (beyond > 0) setPasteToast(`${target === "approved" ? "Approved" : "Denied"} ${beyond === 1 ? "1 request" : `${beyond} requests`} as a whole, including ${beyond === 1 ? "its days" : "their days"} outside ${only?.scope === "all" ? "this month" : "the selection"}.`);
     }
-  }, [selection, activeCol, activeRow, localRequests]);
+  }, [selection, activeCol, activeRow, localRequests, viewYear, viewMonth]);
   const requestApproveRef = useRef(handleRequestSetStatus);
   useEffect(() => { requestApproveRef.current = handleRequestSetStatus; }, [handleRequestSetStatus]);
 
@@ -3975,11 +3989,6 @@ export function ScheduleGrid({
   const barMode = barModeOf({ canEdit, liveMode, showFileChanges, showRequests });
   const barModeRef = useRef<BarMode>(barMode);
   useEffect(() => { barModeRef.current = barMode; }, [barMode]);
-  const barTarget = !activeDedCol && (selection.size > 0 || !!(activeRow && activeCol));
-  const barDecide = useCallback((yes: boolean) => {
-    if (barMode === "file") void fileDecideRef.current(yes ? "approve" : "reject");
-    else if (barMode === "requests") void requestApproveRef.current(yes ? "approved" : "declined");
-  }, [barMode]);
   // Card #993: the orange FM bar. Its buttons act on the selection's file changes, else on the
   // month's in the shown columns; the counts follow the decision's own rule.
   const fileBar = useMemo(() => (barMode === "file" ? fileBarModel({
@@ -3992,37 +4001,17 @@ export function ScheduleGrid({
   const fileBarActs = fileBar ? barActions(fileBar, pendingReadState, !!pendingView?.truncated, fileBusy) : { approve: false, reject: false };
   // An empty month offers only Done, unless a selected shown day outside the month holds a change.
   const fileBarEmpty = !!fileBar && barOnlyDone(fileBar, pendingReadState, !!pendingView?.truncated);
-  // Select all: every cell of the shown month, in a shown column, holding an undecided item of the mode.
-  const selectAllOwnerRef = useRef<{ mode: BarMode; keys: ReadonlySet<string> } | null>(null);
-  const selectAllSet = useMemo(() => selectAllKeys(barMode, {
-    year: viewYear, month: viewMonth,
+  // Card #993 P6: the violet RQ bar. Its buttons act on the selection's pending requests, else on
+  // the month's in the shown columns; counts are requests (a request is decided as a whole). It
+  // shows while something is pending (or the selection holds a pending request) and stays up while
+  // a batch runs, since the batch marks its requests decided before the server answers.
+  const requestBar = useMemo(() => (barMode === "requests" ? requestBarModel({
+    requests: localRequests, year: viewYear, month: viewMonth,
     shownStaffIds: gridStaff.map((p) => p.id),
-    fileMarkKeys: fileMarks.keys(),
-    requests: localRequests,
-    requestFilter,
-  }), [barMode, viewYear, viewMonth, gridStaff, fileMarks, localRequests, requestFilter]);
-  const allSelected = selectAllSet.size > 0 && sameKeys(selection, selectAllSet);
-  const toggleSelectAll = useCallback(() => {
-    if (allSelected) {
-      setSelection(new Set());
-      setSelectionAnchor(null);
-      selectAllOwnerRef.current = null;
-      return;
-    }
-    setSelectionAnchor(null);
-    setActiveDedCol(null);
-    setDedSelection(null);
-    selectAllOwnerRef.current = { mode: barMode, keys: selectAllSet };
-    setSelection(new Set(selectAllSet));
-  }, [allSelected, barMode, selectAllSet]);
-  useEffect(() => {
-    // A selection Select all made goes when its mode closes (FM off, RQ hidden, Live); one changed by hand stays.
-    const owner = selectAllOwnerRef.current;
-    if (!owner || owner.mode === barMode) return;
-    selectAllOwnerRef.current = null;
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setSelection((sel) => selectAllCleanup(owner, barMode, sel).clearSelection ? new Set<string>() : sel);
-  }, [barMode]);
+    selection, requestFilter,
+  }) : null), [barMode, localRequests, viewYear, viewMonth, gridStaff, selection, requestFilter]);
+  const requestBarUp = !!requestBar && (requestBarShown(requestBar) || !!requestBusy);
+  const requestBarActs = !!requestBar && !requestBusy && requestBar.approve.count > 0;
 
   // Card #648 slice 4: the panel's choice, sent like the buttons' decisions. Busy while it is on
   // its way (one decision at a time, with the keys and buttons too). The reply is dropped if the
@@ -4925,38 +4914,6 @@ export function ScheduleGrid({
             )}
           </button>
         )}
-        {/* Card #841: the approval bar for requests (violet); card #993: file merge (FM) has its own orange bar under the toolbar, and FM wins when both are on.
-            Approve (+) and Reject (!) act on the selected cells only; Select all selects every cell of the
-            shown month holding an undecided item of that kind, and goes away with its mode. */}
-        {barMode === "requests" && (
-          <>
-            <button
-              onClick={toggleSelectAll}
-              disabled={!allSelected && selectAllSet.size === 0}
-              className="px-3 py-1 text-sm rounded transition-colors disabled:opacity-50 bg-slate-700 hover:bg-slate-600 text-violet-200"
-              title={allSelected ? "Clear the selection" : "Select every cell of this month with a pending request, in the columns shown"}
-            >
-              {allSelected ? "Deselect all" : `Select all (${selectAllSet.size})`}
-            </button>
-            <button
-              onClick={() => barDecide(true)}
-              disabled={!barTarget}
-              className="px-3 py-1 text-sm rounded transition-colors disabled:opacity-50 bg-violet-800 hover:bg-violet-700 text-violet-50"
-              title="Approve every pending request in the selected cells (+). A request is approved as a whole, its days outside the selection too."
-            >
-              Approve requests
-            </button>
-            <button
-              onClick={() => barDecide(false)}
-              disabled={!barTarget}
-              className="px-3 py-1 text-sm rounded transition-colors disabled:opacity-50 bg-slate-700 hover:bg-slate-600 text-violet-200"
-              title="Deny every pending request in the selected cells (!). A request is denied as a whole, its days outside the selection too."
-            >
-              Reject requests
-            </button>
-          </>
-        )}
-        {/* Card #841: end of the approval bar */}
         <button
           onClick={() => setShowVersions(true)}
           disabled={liveMode}
@@ -5163,6 +5120,36 @@ export function ScheduleGrid({
           }}
           doneTitle="Hide the file changes (FM off). They stay stored until approved or rejected."
           onDone={turnFileChangesOff}
+        />
+      )}
+
+      {/* Card #993 P6: the violet RQ bar: what's pending this month and Approve / Deny / Done (FM wins when both are on). */}
+      {barMode === "requests" && requestBar && requestBarUp && (
+        <ScheduleApprovalBar
+          tone="requests"
+          lead={<>Requests <span className="font-normal text-violet-300/80">· {requestBar.month}</span></>}
+          pills={requestBusy ? [] : [
+            ...(requestBar.pending > 0 ? [{ text: `${requestBar.pending} pending` }] : []),
+            ...(requestBar.needResolving > 0 ? [{ text: `${requestBar.needResolving} need${requestBar.needResolving === 1 ? "s" : ""} resolving`, warn: true, title: "Approving these broke a hard rule last time, so they stayed pending: approving may flag them again" }] : []),
+          ]}
+          note={<>
+            {requestBusy ? `${requestBusy.verb} ${requestBusy.done} of ${requestBusy.total}${requestBusy.month !== requestBar.month ? ` (${requestBusy.month})` : ""}…`
+              : requestBar.scope === "all" && requestBar.pending > 0 ? "The buttons act on the columns shown." : null}
+            {!requestBusy && requestBar.hidden > 0 && <span className="ml-2">+{requestBar.hidden} in hidden columns (not included)</span>}
+          </>}
+          // While a batch runs its requests already look decided: plain labels, no counts.
+          approve={{
+            label: requestBusy ? "Approve" : requestBar.approve.label, enabled: requestBarActs,
+            title: "Approve these pending requests (+). A request is approved as a whole, its days outside the month or selection too.",
+            onClick: () => void requestApproveRef.current("approved", { cells: requestBar.targets, scope: requestBar.scope }),
+          }}
+          reject={{
+            label: requestBusy ? "Deny" : requestBar.reject.label, enabled: requestBarActs,
+            title: "Deny these pending requests (!). A request is denied as a whole, its days outside the month or selection too.",
+            onClick: () => void requestApproveRef.current("declined", { cells: requestBar.targets, scope: requestBar.scope }),
+          }}
+          doneTitle="Hide the requests (RQ off). The RQ button or ? shows them again."
+          onDone={turnRequestsOff}
         />
       )}
 

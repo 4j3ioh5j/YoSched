@@ -14,42 +14,12 @@ describe("the bar", () => {
   it("has one mode, named apart from request entry (\"/\"), and FM wins", () => {
     expect(grid).toContain("const barMode = barModeOf({ canEdit, liveMode, showFileChanges, showRequests });");
   });
-  it("shows Select all / Deselect all and Approve / Reject for requests only (card #993: FM has its own bar)", () => {
-    const bar = body(grid, "{/* Card #841: the approval bar", "{/* Card #841: end of the approval bar */}");
-    expect(bar).toMatch(/^\{\/\* Card #841: the approval bar[\s\S]*?\*\/\}\n\s*\{barMode === "requests" && \(/);
-    expect(bar).toContain('allSelected ? "Deselect all" : `Select all (${selectAllSet.size})`');
-    expect(bar).toMatch(/>\s*Approve requests\s*</);
-    expect(bar).toMatch(/>\s*Reject requests\s*</);
-    expect(bar).not.toContain('barMode === "file"');
-    expect(bar).not.toMatch(/file changes/i);
-    expect(bar).toContain("onClick={() => barDecide(true)}");
-    expect(bar).toContain("onClick={() => barDecide(false)}");
-    // Approve and Reject act on the selection only: nothing to act on, nothing to click.
-    expect(bar.match(/disabled=\{!barTarget\}/g)).toHaveLength(2);
-    // A request is approved as a whole; the tooltip says so.
-    expect(bar).toContain("approved as a whole, its days outside the selection too");
-  });
-  it("Approve / Reject call the mode's own action", () => {
-    const fn = body(grid, "const barDecide = useCallback(", "}, [barMode]);");
-    expect(fn).toContain('if (barMode === "file") void fileDecideRef.current(yes ? "approve" : "reject");');
-    expect(fn).toContain('else if (barMode === "requests") void requestApproveRef.current(yes ? "approved" : "declined");');
-  });
-  it("Select all selects the shown month's undecided items of the mode, in shown columns; Deselect clears", () => {
-    const sel = body(grid, "const selectAllSet = useMemo(", "const toggleSelectAll");
-    expect(sel).toContain("selectAllKeys(barMode, {");
-    expect(sel).toContain("shownStaffIds: gridStaff.map((p) => p.id)");
-    expect(sel).toContain("fileMarkKeys: fileMarks.keys()");
-    expect(sel).toContain("requests: localRequests");
-    expect(sel).toContain("requestFilter");
-    const toggle = body(grid, "const toggleSelectAll = useCallback(", "}, [");
-    expect(toggle).toMatch(/if \(allSelected\) \{[\s\S]*setSelection\(new Set\(\)\);[\s\S]*selectAllOwnerRef\.current = null;/);
-    expect(toggle).toMatch(/selectAllOwnerRef\.current = \{ mode: barMode, keys: selectAllSet \};\s*setSelection\(new Set\(selectAllSet\)\);/);
-  });
-  it("a Select all selection is cleared when its mode closes; a hand selection never is", () => {
-    const eff = body(grid, "const owner = selectAllOwnerRef.current;", "}, [barMode]);");
-    expect(eff).toContain("selectAllCleanup(owner, barMode, sel).clearSelection ? new Set<string>() : sel");
-    // A month change already clears the selection; it forgets the Select all too.
-    expect(body(grid, "function clearColFocus()", "\n  }")).toContain("selectAllOwnerRef.current = null;");
+  it("card #993 P6: the toolbar's request trio and Select all are gone (requests have their own violet bar)", () => {
+    expect(grid).not.toContain("Card #841: the approval bar for requests");
+    expect(grid).not.toMatch(/>\s*Approve requests\s*</);
+    expect(grid).not.toMatch(/>\s*Reject requests\s*</);
+    expect(grid).not.toContain("Select all (");
+    for (const gone of ["toggleSelectAll", "selectAllSet", "allSelected", "selectAllOwnerRef", "selectAllCleanup", "barDecide", "barTarget"]) expect(grid).not.toContain(gone);
   });
   it("the old Approve selected and Approve file buttons are gone", () => {
     expect(grid).not.toContain("Approve selected");

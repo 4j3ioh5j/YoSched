@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { barModeOf, selectAllKeys, parseMonthParam, monthParam, sameKeys, monthToRestore, plusBangTarget, selectAllCleanup, requestsBeyondCells } from "../approval-bar";
+import { barModeOf, selectAllKeys, parseMonthParam, monthParam, monthToRestore, plusBangTarget, requestsBeyondCells } from "../approval-bar";
 
 // Card #841: one approval bar for requests and file merge (FM). FM wins when both are on.
 describe("barModeOf", () => {
@@ -59,14 +59,6 @@ describe("selectAllKeys", () => {
   });
 });
 
-describe("sameKeys", () => {
-  it("compares sets by content", () => {
-    expect(sameKeys(new Set(["a", "b"]), new Set(["b", "a"]))).toBe(true);
-    expect(sameKeys(new Set(["a"]), new Set(["a", "b"]))).toBe(false);
-    expect(sameKeys(new Set(), new Set())).toBe(true);
-  });
-});
-
 describe("the month in the page address", () => {
   it("parses YYYY-MM within 2000..2100", () => {
     expect(parseMonthParam("2027-01")).toEqual({ year: 2027, month: 0 });
@@ -112,23 +104,6 @@ describe("plusBangTarget: one key press acts on one kind of item", () => {
   it("outside file mode the keys act on requests, as before (also with RQ hidden)", () => {
     expect(plusBangTarget("+", "requests")).toBe("requests");
     expect(plusBangTarget("!", null)).toBe("requests");
-  });
-});
-
-describe("selectAllCleanup: only a selection Select all made is cleared when its mode closes", () => {
-  const keys = new Set(["a:2027-01-02", "b:2027-01-03"]);
-  const owner = { mode: "file" as const, keys };
-  it("clears the Select all selection when FM closes or the bar's mode changes", () => {
-    expect(selectAllCleanup(owner, null, new Set(keys))).toEqual({ clearSelection: true, dropOwner: true });
-    expect(selectAllCleanup(owner, "requests", new Set(keys))).toEqual({ clearSelection: true, dropOwner: true });
-  });
-  it("never clears a selection made by hand afterward", () => {
-    expect(selectAllCleanup(owner, null, new Set(["a:2027-01-02"]))).toEqual({ clearSelection: false, dropOwner: true });
-    expect(selectAllCleanup(owner, null, new Set())).toEqual({ clearSelection: false, dropOwner: true });
-  });
-  it("does nothing while the mode stays, or with no Select all", () => {
-    expect(selectAllCleanup(owner, "file", new Set(keys))).toEqual({ clearSelection: false, dropOwner: false });
-    expect(selectAllCleanup(null, null, new Set(keys))).toEqual({ clearSelection: false, dropOwner: false });
   });
 });
 
