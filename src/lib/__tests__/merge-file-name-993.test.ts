@@ -164,6 +164,9 @@ describe("identityLine", () => {
     expect(identityLine({ auto, choice: { fileId: "f2", name: "", by: "user" }, files: [...files, { id: "f2", name: "Other" }], autoName: "X" }, when)).toEqual({ name: "Other", note: "chosen by you" });
     expect(identityLine({ auto: null, choice: { fileId: "", name: "Mine", by: "user" }, files, autoName: "X" }, when)).toEqual({ name: "Mine", note: "new, named by you" });
   });
+  it("a new file under Change whose box still holds the file's own name is named after the file (review #7042 nit)", () => {
+    expect(identityLine({ auto: { kind: "name", fileId: "f1", name: "Shared MD" }, choice: { fileId: "", name: " Roster ", by: "user" }, files, autoName: "Roster" }, when)).toEqual({ name: "Roster", note: "new, named after the file" });
+  });
   it("an emptied name box falls back to the file's own name", () => {
     expect(identityLine({ auto: null, choice: { fileId: "", name: "  ", by: "user" }, files, autoName: "Roster" }, when)).toEqual({ name: "Roster", note: "new, named after the file" });
   });
@@ -214,6 +217,22 @@ describe("resolveIdentity", () => {
     const pick = { fileId: "f1", name: "", by: "user" } as const;
     expect(resolveIdentity({ uploadName: "Shared MD.xlsx", ident: null, choice: pick, start })).toMatchObject({ ready: true, fileId: "f1", newName: "" });
     expect(resolveIdentity({ uploadName: "Shared MD.xlsx", ident: { value: known }, choice: pick, start })).toMatchObject({ ready: true, fileId: "f1", newName: "" });
+  });
+  // Review #7042 WARNING: Show on the schedule / Apply made a file after /start was read; the
+  // file it made stays in the list (and stays chosen) until /start is read again.
+  it("a file made by Show or Apply is listed though a stale /start lacks it", () => {
+    const made = { fileId: "f7", name: "Roster", by: "made" } as const;
+    const r = resolveIdentity({ uploadName: "Roster.xlsx", ident: { value: { kind: "new", name: "Roster" } }, choice: made, start });
+    expect(r).toMatchObject({ ready: true, fileId: "f7", newName: "" });
+    expect(r.fileChoices).toEqual([{ id: "f1", name: "Other" }, { id: "f7", name: "Roster" }]);
+    expect(resolveIdentity({ uploadName: "Roster.xlsx", ident: { value: { kind: "new", name: "Roster" } }, choice: made, start: { files: [{ id: "f7", name: "Roster" }] } }).fileChoices).toEqual([{ id: "f7", name: "Roster" }]);
+    expect(resolveIdentity({ uploadName: "Roster.xlsx", ident: { value: { kind: "new", name: "Roster" } }, choice: made, start: null }).fileChoices).toEqual([{ id: "f7", name: "Roster" }]);
+  });
+  it("a recognized file and a made file are both listed, once each", () => {
+    const r = resolveIdentity({ uploadName: "Shared MD.xlsx", ident: { value: known }, choice: { fileId: "f7", name: "Roster", by: "made" }, start });
+    expect(r.fileChoices).toEqual([{ id: "f1", name: "Other" }, { id: "f9", name: "Shared MD" }, { id: "f7", name: "Roster" }]);
+    expect(resolveIdentity({ uploadName: "Shared MD.xlsx", ident: { value: known }, choice: { fileId: "f9", name: "Shared MD", by: "made" }, start }).fileChoices)
+      .toEqual([{ id: "f1", name: "Other" }, { id: "f9", name: "Shared MD" }]);
   });
   it("a new file chosen under Change: the box's name, else the file's own", () => {
     expect(resolveIdentity({ uploadName: "Shared MD.xlsx", ident: { value: known }, choice: { fileId: "", name: " Mine ", by: "user" }, start })).toMatchObject({ fileId: "", newName: "Mine" });

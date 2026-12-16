@@ -114,7 +114,8 @@ export function identityLine(
   const c = a.choice;
   if (c?.by === "made") return { name: c.name, note: "added to YoSched" };
   if (c && c.fileId) return { name: a.files.find((f) => f.id === c.fileId)?.name ?? c.name, note: "chosen by you" };
-  if (c) return c.name.trim() ? { name: c.name.trim(), note: "new, named by you" } : { name: a.autoName, note: "new, named after the file" };
+  // Review #7042 nit: the box prefilled with the file's own name (or emptied) is still named after the file.
+  if (c) return c.name.trim() && c.name.trim() !== a.autoName ? { name: c.name.trim(), note: "new, named by you" } : { name: a.autoName, note: "new, named after the file" };
   const i = a.auto;
   if (!i) return { name: "", note: "Reading the file…" };
   if (i.kind === "export") return { name: i.name, note: `your download ${when(i.exportedAt)} (${i.exportFileName})` };
@@ -141,9 +142,13 @@ export function resolveIdentity(a: {
   const auto: FileIdentity | null = a.uploadName === null || !a.ident ? null
     : a.ident.value !== "fallback" ? a.ident.value
     : a.start ? recognizeFile({ uploadName: a.uploadName, autoName, exports: [], hashed: [], files }) : null;
-  // Review #7034: a file the server recognized is trusted even when /start does not list it.
-  const fileChoices = auto && auto.kind !== "new" && !files.some((f) => f.id === auto.fileId) ? [...files, { id: auto.fileId, name: auto.name }] : [...files];
   const c = a.choice;
+  // Review #7034: a file the server recognized is trusted even when /start does not list it.
+  // Review #7042: so is a file chosen or made here (Show on the schedule / Apply) after /start was read.
+  const fileChoices = [...files];
+  const add = (id: string, name: string) => { if (id !== "" && !fileChoices.some((f) => f.id === id)) fileChoices.push({ id, name }); };
+  if (auto && auto.kind !== "new") add(auto.fileId, auto.name);
+  if (c) add(c.fileId, c.name);
   const fileId = c ? c.fileId : auto && auto.kind !== "new" ? auto.fileId : "";
   /** The name a new file is made under: never empty once the file is known. */
   const newName = fileId !== "" ? "" : c ? c.name.trim() || autoName : auto?.kind === "new" ? auto.name : "";
