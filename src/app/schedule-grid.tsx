@@ -91,7 +91,6 @@ const REQ_CAT_CLASSES: Record<RequestCategory | "mixed", { ring: string; ringFai
 
 // RQ overlay filter: show every request, or just one approval state. "denied" maps
 // to the declined status; "pending" is anything still awaiting a decision.
-type RequestFilter = "all" | "approved" | "pending" | "denied";
 const REQUEST_FILTERS: { value: RequestFilter; label: string; short: string }[] = [
   { value: "all", label: "All requests", short: "All" },
   { value: "approved", label: "Approved only", short: "Appr" },
@@ -140,6 +139,7 @@ import { FileChangePanelDialog, FileChangeGroupDialog } from "./file-change-pane
 import { exportYearChoices } from "@/lib/export-filename";
 import { BASE_PATH } from "@/lib/base-path";
 import { schedGet, schedSet } from "@/lib/sched-storage";
+import { readShowRequests, readRequestFilter, readShowPPRows, SHOW_REQUESTS_FIRST, REQUEST_FILTER_FIRST, SHOW_PP_ROWS_FIRST, type RequestFilter } from "./grid-stored-toggles";
 
 type AvailabilityRuleData = {
   type: string;
@@ -620,11 +620,9 @@ export function ScheduleGrid({
   // grid. Purely a display toggle — request data/editing are unaffected. Tied
   // to the "RQ" toolbar button and the "?" (Shift+/) hotkey. Persisted per
   // browser; defaults to shown.
-  const [showRequests, setShowRequests] = useState(() => {
-    if (typeof window === "undefined") return true;
-    const saved = schedGet(localStorage, "yosched:showRequests");
-    return saved !== null ? saved === "true" : true;
-  });
+  // Card #997: starts at the same value on the server and the first browser render; the saved
+  // choice is restored before paint (with requestFilter and showPPRows, in the layout effect below).
+  const [showRequests, setShowRequests] = useState<boolean>(SHOW_REQUESTS_FIRST);
   const toggleShowRequests = useCallback(() => {
     setShowRequests((v) => {
       const next = !v;
@@ -673,11 +671,7 @@ export function ScheduleGrid({
   // Which requests the RQ overlay draws: "all" (any non-terminal + denied), or one
   // status in isolation. Lets the scheduler see, e.g., only what's still unfulfilled,
   // or audit what was denied, without losing the others. Persisted per browser.
-  const [requestFilter, setRequestFilter] = useState<RequestFilter>(() => {
-    if (typeof window === "undefined") return "all";
-    const saved = schedGet(localStorage, "yosched:requestFilter");
-    return saved === "approved" || saved === "pending" || saved === "denied" ? saved : "all";
-  });
+  const [requestFilter, setRequestFilter] = useState<RequestFilter>(REQUEST_FILTER_FIRST);
   const [requestMenuOpen, setRequestMenuOpen] = useState(false);
   // Card #623: Print, Export year and Merge with a file sit under one Import/Export menu.
   const [ioMenuOpen, setIoMenuOpen] = useState(false);
@@ -828,11 +822,17 @@ export function ScheduleGrid({
   const pasteBusyRef = useRef(false);
   // "Show all staff" override (past months only) — not persisted, default off.
   const [showAllStaff, setShowAllStaff] = useState(false);
-  const [showPPRows, setShowPPRows] = useState(() => {
-    if (typeof window === "undefined") return true;
-    const saved = schedGet(localStorage, "yosched:showPPRows");
-    return saved !== null ? saved === "true" : false;
-  });
+  const [showPPRows, setShowPPRows] = useState<boolean>(SHOW_PP_ROWS_FIRST);
+  // Card #997: a one-time restore of the remembered toolbar toggles after hydration (the
+  // documented exception to this rule), before the browser paints.
+  useLayoutEffect(() => {
+    let ls: Storage | null = null;
+    try { ls = localStorage; } catch { /* storage refused (private mode): the first values stand */ }
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setShowRequests(readShowRequests(ls));
+    setRequestFilter(readRequestFilter(ls));
+    setShowPPRows(readShowPPRows(ls));
+  }, []);
   const monthPickerRef = useRef<HTMLDivElement>(null);
 
   // --- Versioning ---
