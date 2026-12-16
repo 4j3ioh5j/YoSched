@@ -107,10 +107,12 @@ export function tooLong(range: DayRange): boolean {
   return rangeDays(range) > MAX_RANGE_DAYS;
 }
 
-/** The Whole year menu: two years back to one ahead, plus the file's years, newest first. */
-export function yearChoices(today: string, fileMonths: readonly Ym[]): number[] {
+/** The Whole year menu: two years back to one ahead, plus the file's years and the year chosen
+ *  (so the menu always shows the year Compare sends; card #1002), newest first. */
+export function yearChoices(today: string, fileMonths: readonly Ym[], chosen = 0): number[] {
   const y = Number(today.slice(0, 4));
   const all = new Set<number>([y + 1, y, y - 1, y - 2, ...fileMonths.map((m) => m.year)]);
+  if (chosen > 0) all.add(chosen);
   return [...all].sort((a, b) => b - a);
 }
 

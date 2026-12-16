@@ -90,6 +90,11 @@ describe("the year menu", () => {
     expect(yearChoices("2026-12-16", [])).toEqual([2027, 2026, 2025, 2024]);
     expect(yearChoices("2026-12-16", [ym(2021, 5), ym(2026, 1)])).toEqual([2027, 2026, 2025, 2024, 2021]);
   });
+  it("always lists the year chosen, so the menu shows what Compare sends (card #1002)", () => {
+    expect(yearChoices("2026-12-16", [], 2021)).toEqual([2027, 2026, 2025, 2024, 2021]);
+    expect(yearChoices("2026-12-16", [ym(2021, 5)], 2021)).toEqual([2027, 2026, 2025, 2024, 2021]);
+    expect(yearChoices("2026-12-16", [], 0)).toEqual([2027, 2026, 2025, 2024]);
+  });
 });
 
 describe("the server's list of file months", () => {

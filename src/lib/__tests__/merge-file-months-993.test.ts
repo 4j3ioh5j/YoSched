@@ -45,6 +45,16 @@ describe("fileMonths", () => {
     const both = { ...S, dateColumnFormats: ["MM-DD", "DD-MM"] as typeof S.dateColumnFormats };
     expect(fileMonths([{ name: "x.csv", rows: [["DATE", "AA"], ["03/04/2027", "OR"]] }], both, WIN).map((m) => m.year)).toEqual([null]);
   });
+  it("a two-way text date is skipped whatever the window holds (card #1002)", () => {
+    // 03/11/2027: March 11 is inside the six-chip window, November 3 is not; both readings are allowed.
+    const both = { ...S, dateColumnFormats: ["MM-DD", "DD-MM"] as typeof S.dateColumnFormats };
+    expect(fileMonths([{ name: "x.csv", rows: [["DATE", "AA"], ["03/11/2027", "OR"], ["03/12/2027", "OR"]] }], both, WIN).map((m) => m.year)).toEqual([null]);
+    // One reading only (13 is no month): it counts.
+    expect(fileMonths([{ name: "x.csv", rows: [["DATE", "AA"], ["03/13/2027", "OR"]] }], both, WIN).map((m) => [m.year, m.month0])).toEqual([[2027, 2]]);
+  });
+  it("a dated text month outside the six-chip window still counts (card #1002)", () => {
+    expect(months([{ name: "schedule.csv", rows: [["DATE", "AA"], ["07/15/2027", "OR"], ["07/16/2027", "OR"]] }])).toEqual([["schedule.csv", 2027, 6]]);
+  });
   it("the month it reports is the one the review keeps for that month's dates", () => {
     const sheets: RawSheet[] = [
       { name: "DEC 2026", rows: [["DATE", "AA"], [{ date: "2026-12-05" }, "OR"]] },

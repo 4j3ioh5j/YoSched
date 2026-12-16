@@ -711,7 +711,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
           )}
           {mode === "year" && start && (
             <select aria-label="Year" className={INPUT} value={year} onChange={(e) => choose(() => setYear(Number(e.target.value)))}>
-              {yearChoices(start.today, fileMonthList).map((y) => <option key={y} value={y}>{y}</option>)}
+              {yearChoices(start.today, fileMonthList, year).map((y) => <option key={y} value={y}>{y}</option>)}
             </select>
           )}
           {mode === "dates" && (

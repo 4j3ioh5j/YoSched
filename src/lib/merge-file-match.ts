@@ -464,13 +464,17 @@ export function fileMonths(sheets: readonly RawSheet[], settings: MatchSettings,
     for (let r = h.headerRow + 1; r < sheet.rows.length; r++) {
       const v = scalarOf(sheet.rows[r]?.[dateCol]);
       if (typeof v !== "string" || !WRITTEN_YEAR.test(v.trim().replace(WEEKDAY_PREFIX, ""))) continue;
-      const p = parseDate(v, { year: null, month: null }, orders, window);
+      // Every reading counts, not only those inside the window: a date that reads two ways is
+      // skipped, never settled by which reading falls near today (card #1002).
+      const p = parseDate(v, { year: null, month: null }, orders, ANY_DAY);
       if (p.kind === "ok") tally.set(p.iso.slice(0, 7), (tally.get(p.iso.slice(0, 7)) ?? 0) + 1);
     }
     const top = [...tally.entries()].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0]))[0]?.[0];
     return top ? { sheet: sheet.name, year: Number(top.slice(0, 4)), month0: Number(top.slice(5, 7)) - 1 } : { sheet: sheet.name, year: null, month0: null };
   });
 }
+/** No day is outside it. */
+const ANY_DAY = { start: "0001-01-01", end: "9999-12-31" };
 /** A text date that carries its year: 2027-01-15, 01/15/2027, 15.01.27. */
 const WRITTEN_YEAR = /^(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.](\d{4}|\d{2}))$/;
 

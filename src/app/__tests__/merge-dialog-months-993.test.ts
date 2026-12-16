@@ -55,6 +55,9 @@ describe("the month, year and date controls", () => {
   it("a late /start reply never overrides months already chosen", () => {
     expect(body("setStart(b as Start);", "} catch")).toMatch(/if \(b\.range && !chosen\.current\)/);
   });
+  it("the Whole year menu always lists the year chosen (card #1002)", () => {
+    expect(src).toMatch(/yearChoices\(start\.today, fileMonthList, year\)/);
+  });
   it("Compare is refused past the server's 366 days, and says so", () => {
     expect(src).toMatch(/disabled=\{!file \|\| !range\.start \|\| !range\.end \|\| busy \|\| long\}/);
     expect(src).toMatch(/Merge at most \{MAX_RANGE_DAYS\} days at a time\./);
