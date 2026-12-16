@@ -91,3 +91,16 @@ export function requestBarModel(o: {
 export function requestBarShown(m: Pick<RequestBarModel, "pending" | "scope">): boolean {
   return m.pending > 0 || m.scope === "selected";
 }
+
+/**
+ * Card #841 / #998: the note after a decision that reached past the cells acted on (a request is
+ * decided as a whole). The bar's all-of-the-month batch names its own month (captured when it
+ * started: the page may show another month by the time it ends); a selection says the selection.
+ * Null when nothing reached past the cells, and for a reset to pending.
+ */
+export function wholeDecisionText(target: string, beyond: number, scope: "all" | "selected" | undefined, month: string): string | null {
+  if (beyond <= 0 || (target !== "approved" && target !== "declined")) return null;
+  const what = beyond === 1 ? "1 request" : `${beyond} requests`;
+  const days = beyond === 1 ? "its days" : "their days";
+  return `${target === "approved" ? "Approved" : "Denied"} ${what} as a whole, including ${days} outside ${scope === "all" ? month : "the selection"}.`;
+}

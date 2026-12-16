@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { requestBarModel, requestBarShown, filterShowsPending } from "../request-bar";
+import { requestBarModel, requestBarShown, filterShowsPending, wholeDecisionText } from "../request-bar";
 
 // Card #993 slice P6: the violet requests bar's model.
 
@@ -82,5 +82,22 @@ describe("requestBarShown", () => {
     const edge = requestBarModel({ requests: [requests[6]], year: 2027, month: 0, shownStaffIds: shown, selection: new Set(["b:2027-02-01"]), requestFilter: "all" });
     expect(requestBarShown(edge)).toBe(true);
     expect(requestBarShown(model())).toBe(true);
+  });
+});
+
+// Card #998: after the whole month is decided, the note names the batch's own month. The page may
+// show another month by the time the batch ends, so "this month" would point at the wrong one.
+describe("wholeDecisionText", () => {
+  it("the bar's all-of-the-month batch names its month, not \"this month\"", () => {
+    expect(wholeDecisionText("approved", 1, "all", "January 2027")).toBe("Approved 1 request as a whole, including its days outside January 2027.");
+    expect(wholeDecisionText("declined", 2, "all", "January 2027")).toBe("Denied 2 requests as a whole, including their days outside January 2027.");
+  });
+  it("a selection (the bar's, or + / ! on cells) says the selection", () => {
+    expect(wholeDecisionText("approved", 2, "selected", "January 2027")).toBe("Approved 2 requests as a whole, including their days outside the selection.");
+    expect(wholeDecisionText("declined", 1, undefined, "January 2027")).toBe("Denied 1 request as a whole, including its days outside the selection.");
+  });
+  it("nothing reaches past the cells, or a reset: no note", () => {
+    expect(wholeDecisionText("approved", 0, "all", "January 2027")).toBeNull();
+    expect(wholeDecisionText("pending", 3, "all", "January 2027")).toBeNull();
   });
 });

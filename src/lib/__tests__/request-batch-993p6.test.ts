@@ -98,3 +98,47 @@ describe("runRequestStatusBatch", () => {
     expect(res).toMatchObject({ ops: [], failed: 0, flagged: 0 });
   });
 });
+
+// Card #998: a request that fails or is flagged goes back to its latest CONFIRMED status. An
+// earlier PATCH of the same batch may have moved it on the server (a co-approval): putting back
+// the pre-batch "pending" would show a status the server no longer has.
+describe("runRequestStatusBatch: what a failed request goes back to (card #998)", () => {
+  it("a request co-approved earlier in the batch, whose own PATCH fails, stays approved", async () => {
+    const { calls, patch } = deferredPatch();
+    const back: [string, string, S][] = [];
+    const run = runRequestStatusBatch<S>({ ids: ["r1", "r2", "r3"], target: "approved", preStatus: pre, fallback: "pending", patch, staffOf: () => "a",
+      onResult: (id, o, _r, restoreTo) => back.push([id, o, restoreTo]) });
+    await tick();
+    calls[0].resolve({ ok: true, affected: { requests: [{ id: "r2", status: "approved" }] } }); // r1 co-approves r2
+    await tick();
+    calls[1].resolve({ ok: false, refusal: "busy" }); // r2's own PATCH fails
+    await tick();
+    calls[2].resolve({ ok: false, refusal: "other" }); // r3 was never moved: back to pending
+    await run;
+    expect(back).toEqual([["r1", "ok", "approved"], ["r2", "failed", "approved"], ["r3", "failed", "pending"]]);
+  });
+
+  it("a flagged request goes back to its latest confirmed status too", async () => {
+    const { calls, patch } = deferredPatch();
+    const back: [string, S][] = [];
+    const run = runRequestStatusBatch<S>({ ids: ["r1", "r2"], target: "declined", preStatus: new Map<string, S>([["r1", "approved"], ["r2", "approved"]]), fallback: "pending", patch, staffOf: () => "a",
+      onResult: (id, _o, _r, restoreTo) => back.push([id, restoreTo]) });
+    await tick();
+    calls[0].resolve({ ok: true, affected: { requests: [{ id: "r2", status: "pending" }] } }); // the cascade reset r2
+    await tick();
+    calls[1].resolve({ ok: true, flagged: true, flaggedReason: "Over the maximum" });
+    await run;
+    expect(back).toEqual([["r1", "declined"], ["r2", "pending"]]);
+  });
+
+  it("a request missing from the pre-batch statuses goes back to the fallback", async () => {
+    const { calls, patch } = deferredPatch();
+    const back: S[] = [];
+    const run = runRequestStatusBatch<S>({ ids: ["zz"], target: "approved", preStatus: pre, fallback: "pending", patch, staffOf: () => "a",
+      onResult: (_id, _o, _r, restoreTo) => back.push(restoreTo) });
+    await tick();
+    calls[0].resolve({ ok: false });
+    await run;
+    expect(back).toEqual(["pending"]);
+  });
+});

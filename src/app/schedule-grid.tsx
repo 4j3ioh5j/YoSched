@@ -7,7 +7,7 @@ import { columnHoverText } from "@/lib/column-hover";
 import { isWeekendDow } from "@/lib/scheduler-tuning";
 import { undoOrder } from "@/lib/request-undo-ops";
 import { runRequestStatusBatch, type BatchResult } from "@/lib/request-batch";
-import { requestBarModel, requestBarShown } from "@/lib/request-bar";
+import { requestBarModel, requestBarShown, wholeDecisionText } from "@/lib/request-bar";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ShiftPicker } from "./shift-picker";
 import { checkCellWarnings, checkDayStaffing, checkStaffPPHours, type Warning } from "@/lib/constraints";
@@ -3883,11 +3883,12 @@ export function ScheduleGrid({
         ids: explicit, target, preStatus, fallback: "pending",
         patch: (id, t) => patchRequestStatus(id, t),
         staffOf: (id) => staffOfId.get(id) ?? "",
-        onResult: (id, outcome, r) => {
-          // Card #67: a flagged approval stayed pending on the server and is marked "needs
-          // resolving" with the reason; a failed one goes back to what it was.
-          if (outcome === "flagged") setLocalRequests((prev) => prev.map((x) => (x.id === id ? { ...x, status: preStatus.get(id) ?? "pending", flaggedReason: r.flaggedReason ?? null } : x)));
-          else if (outcome === "failed") setLocalRequests((prev) => prev.map((x) => (x.id === id ? { ...x, status: preStatus.get(id) ?? "pending" } : x)));
+        onResult: (id, outcome, r, restoreTo) => {
+          // Card #67: a flagged approval kept its status on the server and is marked "needs
+          // resolving" with the reason; a failed one goes back. Card #998: back to its latest
+          // confirmed status (an earlier PATCH of this batch may have co-approved it).
+          if (outcome === "flagged") setLocalRequests((prev) => prev.map((x) => (x.id === id ? { ...x, status: restoreTo, flaggedReason: r.flaggedReason ?? null } : x)));
+          else if (outcome === "failed") setLocalRequests((prev) => prev.map((x) => (x.id === id ? { ...x, status: restoreTo } : x)));
         },
         onProgress: (done, total) => { if (printMountedRef.current) setRequestBusy({ verb, done, total, month }); },
       });
@@ -3921,10 +3922,11 @@ export function ScheduleGrid({
       setRequestError(requestFlaggedText(flagged, flaggedReason));
     } else if (target !== "pending") {
       // Card #841: a request is decided as a whole; say so when it reaches past the cells acted on
-      // (another month included).
+      // (another month included). Card #998: named by the month the batch started in.
       const decided = ops.filter((o) => explicit.includes(o.id)).map((o) => o.id);
       const beyond = requestsBeyondCells(localRequests, decided, cells);
-      if (beyond > 0) setPasteToast(`${target === "approved" ? "Approved" : "Denied"} ${beyond === 1 ? "1 request" : `${beyond} requests`} as a whole, including ${beyond === 1 ? "its days" : "their days"} outside ${only?.scope === "all" ? "this month" : "the selection"}.`);
+      const note = wholeDecisionText(target, beyond, only?.scope, month);
+      if (note) setPasteToast(note);
     }
   }, [selection, activeCol, activeRow, localRequests, viewYear, viewMonth]);
   const requestApproveRef = useRef(handleRequestSetStatus);

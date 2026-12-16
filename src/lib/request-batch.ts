@@ -9,6 +9,11 @@
  *
  * Undo gets only what the server applied: each successful change, then the neighbors its cascade
  * moved, in the order they happened (card #70). A failed or flagged request records nothing.
+ *
+ * Card #998: each answer comes with the request's latest CONFIRMED status (restoreTo): the
+ * pre-batch status, then whatever the server said since (this batch's own changes and their
+ * cascades). A failed or flagged request goes back to that, not to its pre-batch status: an
+ * earlier PATCH may have co-approved it.
  */
 import { StatusOpRecorder, type StatusOp } from "./request-undo-ops";
 
@@ -41,13 +46,15 @@ export async function runRequestStatusBatch<S extends string>(o: {
   fallback: S;
   patch: (id: string, target: S) => Promise<BatchPatchResult<S>>;
   staffOf: (id: string) => string;
-  /** After each answer: the caller puts the request back (failed), or marks it flagged. */
-  onResult?: (id: string, outcome: BatchOutcome, r: BatchPatchResult<S>) => void;
+  /** After each answer: the caller puts the request back to restoreTo (failed), or marks it flagged. */
+  onResult?: (id: string, outcome: BatchOutcome, r: BatchPatchResult<S>, restoreTo: S) => void;
   /** After each answer: how many of the batch have been answered. */
   onProgress?: (done: number, total: number) => void;
 }): Promise<BatchResult<S>> {
   const recorder = new StatusOpRecorder<S>(o.preStatus, o.fallback);
   const out: BatchResult<S> = { ops: recorder.ops, failed: 0, busy: 0, flagged: 0, stillScheduled: [] };
+  const confirmed = new Map(o.preStatus);
+  const confirmedOf = (id: string): S => confirmed.get(id) ?? o.fallback;
   let done = 0;
   for (const id of o.ids) {
     let r: BatchPatchResult<S>;
@@ -61,16 +68,17 @@ export async function runRequestStatusBatch<S extends string>(o: {
       // stayed pending on the server.
       out.flagged++;
       out.flaggedReason ??= r.flaggedReason ?? undefined;
-      o.onResult?.(id, "flagged", r);
+      o.onResult?.(id, "flagged", r, confirmedOf(id));
     } else if (r.ok) {
       recorder.record(id, o.target);
-      for (const ar of r.affected?.requests ?? []) recorder.record(ar.id, ar.status);
+      confirmed.set(id, o.target);
+      for (const ar of r.affected?.requests ?? []) { recorder.record(ar.id, ar.status); confirmed.set(ar.id, ar.status); }
       for (const s of r.stillScheduled ?? []) out.stillScheduled.push({ staffId: o.staffOf(id), date: s.date, code: s.code });
-      o.onResult?.(id, "ok", r);
+      o.onResult?.(id, "ok", r, confirmedOf(id));
     } else {
       out.failed++;
       if (r.refusal === "busy") { out.busy++; out.busyText ??= r.refusalText; }
-      o.onResult?.(id, "failed", r);
+      o.onResult?.(id, "failed", r, confirmedOf(id));
     }
     o.onProgress?.(++done, o.ids.length);
   }

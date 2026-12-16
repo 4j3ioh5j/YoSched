@@ -78,3 +78,19 @@ describe("one request batch at a time", () => {
     expect(fn).toContain('else if (ops.length > 1) pushUndoEntry({ kind: "request-status-multi", items: ops });');
   });
 });
+
+// Card #998: the grid restores what the batch says was last confirmed, and the note names the
+// batch's captured month.
+describe("after a batch (card #998)", () => {
+  const h = body(grid, "const handleRequestSetStatus = useCallback(", "const requestApproveRef");
+  it("a failed or flagged request goes back to its latest confirmed status, not the pre-batch one", () => {
+    expect(h).toContain("onResult: (id, outcome, r, restoreTo) => {");
+    expect(h).toContain('if (outcome === "flagged") setLocalRequests((prev) => prev.map((x) => (x.id === id ? { ...x, status: restoreTo, flaggedReason: r.flaggedReason ?? null } : x)));');
+    expect(h).toContain('else if (outcome === "failed") setLocalRequests((prev) => prev.map((x) => (x.id === id ? { ...x, status: restoreTo } : x)));');
+    expect(h).not.toContain("status: preStatus.get(id)");
+  });
+  it("the whole-request note uses the month captured when the batch started", () => {
+    expect(h).toContain("const note = wholeDecisionText(target, beyond, only?.scope, month);");
+    expect(h).not.toContain("this month");
+  });
+});
