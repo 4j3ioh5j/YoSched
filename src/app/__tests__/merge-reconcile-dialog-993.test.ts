@@ -105,14 +105,16 @@ describe("the compare and stage forms are unchanged (an old server reads them as
 describe("P3c: Don't import remembered, cells not imported, two columns on one target", () => {
   it("the remembered Don't import texts ride the kept review into the pairings sent (expect \"!skip\")", () => {
     const p = body(dialog, "async function post(", "\n  }\n");
-    expect(p).toMatch(/skipTexts: kept\.skipTexts,\n\s*\}\) : \[\];/);
+    // Card #1021: and whether the server keeps the file's column answers itself.
+    expect(p).toMatch(/skipTexts: kept\.skipTexts, remembersColumns: kept\.remembersColumns,\n\s*\}\) : \[\];/);
     expect(p).toMatch(/const nextKept = \{ unmatched, [^\n]*skipTexts: rv\.skipTexts,/);
   });
   it("#1011 W2: the server's duplicate verdict is keyed on the columns this compare was sent, from its own rows only", () => {
     const p = body(dialog, "async function post(", "\n  }\n");
     // Review #7123: verdicts come from this compare's own rows (rv.unmatched), never kept ones.
-    expect(p).toMatch(/dupAt: duplicateVerdicts\(rv\.unmatched, unmatched, columns\) \};/);
-    expect(lib).toMatch(/dateSheets: k\.headers\.filter\(\(h\) => h\.dateCols\.length > 1\), dupAt: k\.dupAt \};/);
+    // Card #1021: the kept review also carries remembersColumns and the date columns resolved from the file's memory.
+    expect(p).toMatch(/dupAt: duplicateVerdicts\(rv\.unmatched, unmatched, columns\), remembersColumns: rv\.remembersColumns, resolvedDateCols: rv\.resolvedDateCols \};/);
+    expect(lib).toMatch(/dateSheets: k\.headers\.filter\(\(h\) => h\.dateCols\.length > 1 && !resolved\(h\.sheet\)\), dupAt: k\.dupAt \};/);
   });
   it("#1011: a clashing column row says so in amber instead of its note", () => {
     const row = body(block(), 'data-merge-row="column"', "</label>");

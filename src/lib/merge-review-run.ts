@@ -17,6 +17,7 @@ import { findHeaders, matchScheduleFile, sheetsForRange, type ColumnTarget, type
 import { diffSchedule, type DedShown, type DiffRow, type ListDiff, type StaffShown } from "./merge-file-diff";
 import { rowProposalKey } from "./merge-proposal";
 import { parseLayout } from "./merge-layouts";
+import { effectiveColumns, FILE_COLUMNS_MAX, memoryOf, resolveDateCols, type FileMemory } from "./merge-file-columns";
 import { defaultPick, importKeyFor, importsFrom, matchSettingsFrom, readLimitsFrom, type MergeSettings } from "./merge-settings";
 import { chooseLayout, inReviewSnapshot, staffWithAliases } from "./merge-context";
 import { hardChecks, placedValue, type HardWarning, type ReviewPick } from "./merge-review";
@@ -44,7 +45,8 @@ export type ReviewArgs = {
   codes?: Record<string, string>;
   /** Card #628: this upload's picks for names in list cells (normalized text → staff id). */
   names?: Record<string, string>;
-  /** Card #629: the person may edit Settings, so the window offers "Remember this name". */
+  /** Card #629: the person may edit Settings, so the window offers "Remember this name". Card #1021:
+   *  and a Show remembers the file's column answers and date column. */
   mayRemember?: boolean;
 };
 export type ReviewResult = { ok: true; review: Record<string, unknown> } | { ok: false; status: number; error: string };
@@ -122,9 +124,13 @@ export async function loadMergeData(tx: Prisma.TransactionClient, a: Pick<Review
       select: { staffId: true, date: true, proposalKey: true },
     })
     : [];
+  // Card #1021: what this file's columns and date column were answered as (bounded per file).
+  const fileColumns = a.fileId
+    ? await tx.mergeFileColumn.findMany({ where: { fileId: a.fileId }, select: { role: true, normalized: true, target: true }, orderBy: [{ role: "asc" }, { normalized: "asc" }], take: FILE_COLUMNS_MAX })
+    : [];
   const auto = await buildAutoScheduleInput(a.range.start, a.range.end, { client: tx, payPeriods });
   const caps = await loadDayCaps(datesIn(a.range.start, a.range.end), tx);
-  return { prefs, staff, aliases, shiftTypes, aggColumns, countColumns, layouts, baselines, file, cells, auto, caps, printStaff, printRules, printAggs, exports, codeAliases, rejections, skips };
+  return { prefs, staff, aliases, shiftTypes, aggColumns, countColumns, layouts, baselines, file, cells, auto, caps, printStaff, printRules, printAggs, exports, codeAliases, rejections, skips, fileColumns };
 }
 export type MergeData = Awaited<ReturnType<typeof loadMergeData>>;
 export type LiveRow = MergeData["cells"][number];
@@ -149,6 +155,8 @@ export type Computed =
     importKey: string;
     /** Card #648: list, dedicated and staff columns shown only (for "Show on the schedule"). */
     shown: { listDiffs: ListDiff[]; staffShown: StaffShown[]; dedShown: DedShown[] };
+    /** Card #1021: what a Show of this upload remembers for its file. */
+    remember: FileMemory;
   };
 
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -205,9 +213,15 @@ export function reviewExpectedFor(snap: MergeData, span: { start: string; end: s
 
 export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fileHash: string, snap: MergeData, opts: { defaults: boolean; outside?: boolean }): Computed {
   const matchSettings = matchSettingsFrom(a.settings, printLayoutFrom(snap.prefs).dateColumnFormat);
+  // Card #1021: a sheet with two date columns and no choice in this upload takes the one the file's
+  // memory names; the upload's own choice always wins. The reply names the resolved ones.
+  const stored = snap.fileColumns ?? [];
+  const allHeaders = findHeaders(allSheets, matchSettings);
+  const resolvedDateCols = resolveDateCols(allHeaders, stored, a.dateCols);
+  const dateCols = Object.keys(resolvedDateCols).length ? { ...(a.dateCols ?? {}), ...resolvedDateCols } : a.dateCols;
   // Card #624: only the sheets that can hold a date in the range are read; a file with none says
   // so, and nothing can be compared, recorded or downloaded from it.
-  const fit = sheetsForRange(allSheets, matchSettings, a.range, a.dateCols);
+  const fit = sheetsForRange(allSheets, matchSettings, a.range, dateCols);
   if (fit.keep.length === 0) return { ok: false, status: 400, error: outsideRangeError(a.range, fit.outside) };
   const sheets = fit.keep;
   const headers = findHeaders(sheets, matchSettings);
@@ -230,18 +244,18 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
     aggIds: snap.aggColumns.map((c) => c.id),
     countIds: snap.countColumns.map((c) => c.id),
   };
-  let layout: { columns: Record<string, ColumnTarget> } | null = null;
-  let layoutInfo: Record<string, unknown>;
+  // Card #1021: per header, this upload's choice > the file's remembered answer > a matching saved
+  // layout (before, any choice in the upload set the whole layout aside).
+  let upload: Record<string, ColumnTarget> | null = null;
   if (a.columns) {
     const p = parseLayout({ name: "this upload", headers: [], columns: a.columns, dateCol: null }, targets);
     if (!p.ok) return { ok: false, status: 400, error: p.error };
-    layout = { columns: p.value.columns };
-    layoutInfo = { source: "chosen" };
-  } else {
-    const c = chooseLayout(headers, snap.layouts);
-    layout = c.layout ? { columns: c.layout.columns as Record<string, ColumnTarget> } : null;
-    layoutInfo = { source: "saved", why: c.why, id: c.layout?.id ?? null, name: c.layout?.name ?? null, sheets: c.sheets ?? null };
+    upload = p.value.columns;
   }
+  const saved = chooseLayout(headers, snap.layouts);
+  const layoutInfo: Record<string, unknown> = { source: a.columns ? "chosen" : "saved", why: saved.why, id: saved.layout?.id ?? null, name: saved.layout?.name ?? null, sheets: saved.sheets ?? null };
+  const merged = effectiveColumns(saved.layout ? (saved.layout.columns as Record<string, ColumnTarget>) : null, stored, upload, targets);
+  const layout: { columns: Record<string, ColumnTarget> } | null = merged ? { columns: merged } : null;
 
   // Card #624: only people who are active, or who work in the range, are expected to have a column.
   const worksInRange = new Set(snap.cells.filter((c) => day(c.date) >= a.range.start && day(c.date) <= a.range.end).map((c) => c.staffId));
@@ -263,7 +277,7 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
     countColumns: snap.countColumns,
     settings: matchSettings,
     layout,
-    dateCols: a.dateCols,
+    dateCols,
     range: a.range,
   };
   const match = matchScheduleFile(sheets, matchCtx);
@@ -384,9 +398,14 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
     staffShown: diff.staffShown.filter((x) => inRange(x.date)),
     dedShown: diff.dedShown.filter((x) => inRange(x.date)),
     importKey,
+    // Card #1021: this server remembers a named file's column answers and date column on Show (an
+    // older one omits both); the date columns it took from that memory, by sheet.
+    remembersColumns: true,
+    resolvedDateCols,
   };
   return { ok: true, review, rows, picks, warnings, live, equal: diff.equal.filter((e) => inRange(e.date)), match, initials: snap.staff.map((p) => p.initials), importKey,
-    shown: { listDiffs: diff.listDiffs, staffShown: diff.staffShown.filter((x) => inRange(x.date)), dedShown: diff.dedShown.filter((x) => inRange(x.date)) } };
+    shown: { listDiffs: diff.listDiffs, staffShown: diff.staffShown.filter((x) => inRange(x.date)), dedShown: diff.dedShown.filter((x) => inRange(x.date)) },
+    remember: memoryOf(a.columns, upload, allHeaders, a.dateCols) };
 }
 
 /** Cards #631 and #629: one key for what a review imported and how it read the file. It hashes the

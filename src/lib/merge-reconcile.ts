@@ -47,9 +47,12 @@ export type KeptQuestions = {
   unmatched: readonly Unmatched[];
   headers: readonly { sheet: string; dateCols: readonly number[] }[];
   dupAt?: Readonly<Record<string, string>>;
+  /** Card #1021: the sheets whose date column the server took from the file's memory (not asked). */
+  resolvedDateCols?: Readonly<Record<string, number>>;
 };
 export function reconcileQ(k: KeptQuestions): ReconcileInput {
-  return { unknownCodes: k.unknownCodes ?? [], unknownNames: k.unknownNames ?? [], unmatched: k.unmatched, dateSheets: k.headers.filter((h) => h.dateCols.length > 1), dupAt: k.dupAt };
+  const resolved = (sheet: string) => k.resolvedDateCols !== undefined && Object.prototype.hasOwnProperty.call(k.resolvedDateCols, sheet);
+  return { unknownCodes: k.unknownCodes ?? [], unknownNames: k.unknownNames ?? [], unmatched: k.unmatched, dateSheets: k.headers.filter((h) => h.dateCols.length > 1 && !resolved(h.sheet)), dupAt: k.dupAt };
 }
 
 /** A column choice's target ("" for none or Don't import, which never clash). */
@@ -121,13 +124,14 @@ export function conflictText(c: "staff" | "column"): string {
 export type Pairing = { kind: "code" | "name"; text: string; to: string; expect: string | null };
 export type NotKept = "skip" | "header" | "not-person" | "no-permission";
 
-/** Why a chosen row is not remembered (shown on it in gray), or null when it is. */
-export function notKeptWhy(row: Row, s: ReconcileState, o: { mayRemember: boolean; headers: readonly { headers: readonly string[] }[] }): NotKept | null {
+/** Why a chosen row is not remembered (shown on it in gray), or null when it is. Card #1021: a
+ *  server that `remembersColumns` keeps every column answer for the named file on Show. */
+export function notKeptWhy(row: Row, s: ReconcileState, o: { mayRemember: boolean; headers: readonly { headers: readonly string[] }[]; remembersColumns?: boolean }): NotKept | null {
   if (!row.answered || row.kind === "date") return null;
   if (row.kind === "shift" || row.kind === "staff") {
     // P3c: Don't import is remembered as any pairing is (a header name is read as the column either way).
     if (row.kind === "staff" && isFileHeader(o.headers, row.key)) return "header";
-  } else {
+  } else if (o.remembersColumns !== true) {
     const t = s.columns[row.key] as { kind?: string } | undefined;
     if (t?.kind === "ignore") return "skip";
     if (t?.kind !== "staff") return "not-person";
@@ -157,6 +161,8 @@ export function pairingsToRemember(
     staffAliases: Readonly<Record<string, readonly string[]>> | undefined;
     /** P3c: texts remembered as Don't import (normalized); absent from an older server. */
     skipTexts?: { codes: readonly string[]; names: readonly string[] };
+    /** Card #1021: the server keeps the file's column answers itself. */
+    remembersColumns?: boolean;
   },
 ): Pairing[] {
   const skipped = (list: readonly string[] | undefined, key: string) => (list?.includes(key) ? MERGE_SKIP : null);
@@ -173,7 +179,10 @@ export function pairingsToRemember(
       const expect = rememberedNameFor(o.staffAliases, row.key) ?? skipped(o.skipTexts?.names, row.key);
       if (expect !== to) out.push({ kind: "name", text: row.text, to, expect });
     } else if (row.kind === "column") {
-      const to = (s.columns[row.key] as { staffId: string }).staffId;
+      // Card #1021: only a column paired with a person becomes a name; the file keeps the rest.
+      const t = s.columns[row.key] as { kind?: string; staffId?: string };
+      if (t.kind !== "staff" || !t.staffId) continue;
+      const to = t.staffId;
       const expect = rememberedNameFor(o.staffAliases, norm(row.text)) ?? skipped(o.skipTexts?.names, norm(row.text));
       if (expect !== to) out.push({ kind: "name", text: row.text, to, expect });
     }

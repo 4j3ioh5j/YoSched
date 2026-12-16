@@ -19,13 +19,17 @@ export type Asked = {
   unmatched: readonly { header: string }[];
   unknownCodes?: readonly { normalized: string }[];
   unknownNames?: readonly { normalized: string }[];
+  /** Card #1021: date columns the server took from the file's memory, by sheet. */
+  resolvedDateCols?: Readonly<Record<string, number>>;
 };
 export type Need = { dateColumns: number; nothingCompared: boolean; columns: number; codes: number; names: number };
 
 export function needsAnswer(rv: Asked, a: Answers): Need {
   // The headers keep every date column after a choice (review #7064): a sheet is answered when its
   // chosen column is one of them, as the server reads it.
-  const dateColumns = rv.headers.filter((h) => h.dateCols.length > 1 && !h.dateCols.includes(a.dateCols[h.sheet] as number)).length;
+  // Card #1021: a sheet whose date column the server took from the file's memory is answered too.
+  const chosen = (sheet: string) => (Object.prototype.hasOwnProperty.call(a.dateCols, sheet) ? a.dateCols[sheet] : rv.resolvedDateCols?.[sheet]);
+  const dateColumns = rv.headers.filter((h) => h.dateCols.length > 1 && !h.dateCols.includes(chosen(h.sheet) as number)).length;
   return {
     dateColumns,
     nothingCompared: rv.compared === false,

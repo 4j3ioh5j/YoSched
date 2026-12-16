@@ -12,7 +12,7 @@ async function handleGET() {
   if (error) return error;
   const rows = await prisma.mergeFile.findMany({
     orderBy: { name: "asc" },
-    select: { id: true, name: true, layoutId: true, updatedAt: true, _count: { select: { baselines: true } } },
+    select: { id: true, name: true, layoutId: true, updatedAt: true, _count: { select: { baselines: true, columns: true } } },
   });
   return NextResponse.json({ files: rows.map(fileOut) });
 }
@@ -29,7 +29,7 @@ async function handlePOST(req: NextRequest) {
   }
   try {
     const row = await prisma.mergeFile.create({ data: { name: parsed.name, layoutId: parsed.layoutId } });
-    return NextResponse.json({ file: fileOut({ ...row, _count: { baselines: 0 } }) }, { status: 201 });
+    return NextResponse.json({ file: fileOut({ ...row, _count: { baselines: 0, columns: 0 } }) }, { status: 201 });
   } catch (e) {
     if (isUniqueViolation(e)) return bad(`A file named "${parsed.name}" already exists. Choose another name.`, 409);
     if (isMissingReference(e)) return bad("That layout was deleted. Reload the page and choose again.");

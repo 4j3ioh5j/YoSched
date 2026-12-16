@@ -18,7 +18,7 @@ import { aliasesFromText, fromDraft, NUMBER_KEYS, toDraft, type FileMergeDraft }
 export type FileMergeStatus = "idle" | "saving" | "saved" | "error";
 type Person = { id: string; name: string; initials: string };
 type Saved = { settings: MergeSettings; updatedAt: string | null };
-type FileRow = { id: string; name: string; layoutId: string | null; updatedAt: string; agreedCount: number };
+type FileRow = { id: string; name: string; layoutId: string | null; updatedAt: string; agreedCount: number; columnCount?: number };
 type LayoutRow = { id: string; name: string; columns: Record<string, unknown>; updatedAt: string };
 
 const INPUT = "bg-slate-800 border border-slate-600 rounded px-2 py-1 text-sm text-slate-100 disabled:opacity-50";
@@ -297,6 +297,8 @@ function FilesBlock({ files, layouts, off, write, setFiles }: {
               <input type="text" className={`${INPUT} w-64`} disabled={off} value={e.name} onChange={(ev) => setE({ name: ev.target.value })} />
               {layoutSelect(e.layoutId, (v) => setE({ layoutId: v }))}
               <span className={HELP}>{f.agreedCount} agreed value{f.agreedCount === 1 ? "" : "s"}</span>
+              {/* Card #1021: the column answers a Show remembered for this file (an older server sends none). */}
+              {f.columnCount !== undefined && <span className={HELP} data-file-columns={f.id}>{f.columnCount} remembered column{f.columnCount === 1 ? "" : "s"}</span>}
               <button type="button" className={BTN_SAVE} disabled={off || !changed} onClick={() => void write(
                 () => call(`/api/settings/file-merge/files/${encodeURIComponent(f.id)}`, "PUT", { name: e.name, layoutId: e.layoutId || null, updatedAtAtLoad: f.updatedAt }),
                 (r) => {
@@ -312,6 +314,15 @@ function FilesBlock({ files, layouts, off, write, setFiles }: {
                   () => setFiles((all) => all.filter((x) => x.id !== f.id)),
                 );
               }}>Forget</button>
+              {f.columnCount !== undefined && f.columnCount > 0 && (
+                <button type="button" className={BTN_PLAIN} disabled={off} data-forget-columns={f.id} onClick={() => {
+                  if (!window.confirm(`Forget the columns remembered for "${f.name}"? Its next merge asks what each column is again. Its agreed values stay.`)) return;
+                  void write(
+                    () => call(`/api/settings/file-merge/files/${encodeURIComponent(f.id)}/columns`, "DELETE", {}),
+                    () => setFiles((all) => all.map((x) => (x.id === f.id ? { ...x, columnCount: 0 } : x))),
+                  );
+                }}>Forget columns</button>
+              )}
             </div>
           );
         })}

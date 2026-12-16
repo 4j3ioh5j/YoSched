@@ -25,6 +25,8 @@ async function handlePOST(req: NextRequest) {
   const r = await stageMerge({
     fileName: v.fileName, bytes: v.bytes, range: v.range, fileId: v.fileId, columns: v.columns, dateCols: v.dateCols, codes: v.codes, names: v.names, settings: v.settings,
     importKey, stageKey, newFileName, user: { id: v.userId, name: v.userName },
+    // Card #1021: a Settings editor's Show remembers the file's column answers and date column.
+    mayRemember: v.permissions.includes("settings:edit"),
   });
   if (!r.ok) {
     const { ok: _ok, status, ...rest } = r;

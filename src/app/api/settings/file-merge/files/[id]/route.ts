@@ -36,7 +36,7 @@ async function handlePUT(req: NextRequest, { params }: Ctx) {
   }
   const row = await prisma.mergeFile.findUnique({
     where: { id },
-    select: { id: true, name: true, layoutId: true, updatedAt: true, _count: { select: { baselines: true } } },
+    select: { id: true, name: true, layoutId: true, updatedAt: true, _count: { select: { baselines: true, columns: true } } },
   });
   if (!row) return bad("That file was forgotten. Reload the page.", 404);
   return NextResponse.json({ file: fileOut(row) });

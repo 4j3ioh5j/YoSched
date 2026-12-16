@@ -23,6 +23,8 @@ export type DiscKept = Omit<KeptQuestions, "unknownCodes" | "unknownNames" | "he
   headers: readonly { sheet: string; headers: string[]; dateCols: number[] }[];
   columnChoices?: { counts: { id: string; label: string }[]; lists: { id: string; label: string }[] };
   mayRemember?: boolean;
+  /** Card #1021: the server keeps every column answer for the file on Show (older servers omit it). */
+  remembersColumns?: boolean;
 };
 
 /** Card #1018 L2: one question (mockup .q): text left, the menu right. */
@@ -81,7 +83,7 @@ export function MergeDiscrepanciesDialog({ kept, answers, staff, shiftTypes, rem
         <p className="px-[22px] pb-1 pt-1.5 text-[13px] text-[#94a3b8]">Reconcile the following discrepancies:</p>
         <div data-merge-reconcile className="min-h-0 flex-1 overflow-y-auto px-[22px] pb-3">
           {rows.map((row) => {
-            const why = notKeptWhy(row, draft, { mayRemember: !!kept.mayRemember, headers: kept.headers });
+            const why = notKeptWhy(row, draft, { mayRemember: !!kept.mayRemember, headers: kept.headers, remembersColumns: kept.remembersColumns });
             const note = why && why !== "no-permission" ? <span className="basis-full text-[12px] text-[#64748b]">{NOT_KEPT_TEXT[why]}</span> : null;
             if (row.kind === "shift" || row.kind === "staff") {
               const isShift = row.kind === "shift";

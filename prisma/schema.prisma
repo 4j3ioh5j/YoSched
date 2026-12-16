@@ -1108,8 +1108,32 @@ model MergeFile {
   importGeneration Int             @default(0)
   imports          MergeImport[]
   rejections       MergeRejection[]
+  columns          MergeFileColumn[]
 
   @@map("merge_files")
+}
+
+// Card #1021: what a named file's columns were answered as, remembered on each Show (a dedicated,
+// list or count column, a person, Don't import), and which of two date columns holds the dates.
+// Keyed by the header as the matcher compares it (normalizeHeader), so the answers survive moved or
+// added columns; a column whose header changed is asked again. role "column": target is a column
+// target (merge-file-match ColumnTarget); role "date": target is {nth}: the nth date column (0-based)
+// among the sheet's date columns with this header (two date columns usually share one header).
+// Read only by the merge review (src/lib/merge-file-columns.ts); an older server never reads it.
+model MergeFileColumn {
+  id         String    @id @default(cuid())
+  fileId     String
+  file       MergeFile @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  /// "column" or "date".
+  role       String
+  /// The header as last seen (for display).
+  header     String
+  normalized String
+  target     Json
+  updatedAt  DateTime  @updatedAt
+
+  @@unique([fileId, role, normalized])
+  @@map("merge_file_columns")
 }
 
 // Card #611: the last agreed value per file, person and day (a shift id; null = agreed empty).

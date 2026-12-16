@@ -47,6 +47,10 @@ type Review = {
   columnChoices?: { counts: { id: string; label: string }[]; lists: { id: string; label: string }[] };
   staffAliases?: Record<string, string[]>;
   mayRemember?: boolean;
+  /** Card #1021: the server remembers a named file's column answers and date column on Show, and the
+   *  date columns it took from that memory (older servers omit both). */
+  remembersColumns?: boolean;
+  resolvedDateCols?: Record<string, number>;
   sheets?: { name: string }[];
   unmatched: { sheet: string; col: number; header: string; reason: string }[];
   listColumnsCompared: boolean;
@@ -149,7 +153,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
   const [review, setReview] = useState<Review | null>(null);
   // Card #629 (review #3703): the column picker outlives a cleared review, so choosing a column
   // never hides the picker or its "Remember" boxes. It is reset with the file.
-  const [kept, setKept] = useState<Pick<Review, "unmatched" | "columnChoices" | "staffAliases" | "mayRemember" | "headers" | "unknownCodes" | "codeAliases" | "unknownNames" | "skipTexts"> & { hiddenNames?: UnknownCode[]; dupAt?: Record<string, string> } | null>(null);
+  const [kept, setKept] = useState<Pick<Review, "unmatched" | "columnChoices" | "staffAliases" | "mayRemember" | "headers" | "unknownCodes" | "codeAliases" | "unknownNames" | "skipTexts" | "remembersColumns" | "resolvedDateCols"> & { hiddenNames?: UnknownCode[]; dupAt?: Record<string, string> } | null>(null);
   // Card #629 slice 2: this upload's reading of codes YoSched could not read (normalized text →
   // shift type id), and which of them to remember in Settings. Reset with the file.
   const [codes, setCodes] = useState<Record<string, string>>({});
@@ -338,7 +342,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
       // Card #993 P3b: every pairing chosen above is remembered first, one call each (no checkbox),
       // except what cannot be (merge-reconcile). A refused one still applies to this merge.
       const toRemember = kept ? pairingsToRemember(reconcileQ(kept), { codes, names, columns, dateCols }, {
-        mayRemember: !!kept.mayRemember, headers: kept.headers, codeAliases: kept.codeAliases, staffAliases: kept.staffAliases, skipTexts: kept.skipTexts,
+        mayRemember: !!kept.mayRemember, headers: kept.headers, codeAliases: kept.codeAliases, staffAliases: kept.staffAliases, skipTexts: kept.skipTexts, remembersColumns: kept.remembersColumns,
       }) : [];
       const refused: string[] = [];
       for (const p of toRemember) {
@@ -373,7 +377,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
       const unmatched = [...rv.unmatched, ...stillChosenCols];
       // Card #1011 (review #7115 W2): the server's "two columns on one target" verdict, keyed on the
       // column choices this compare was sent: it holds until one of them changes.
-      const nextKept = { unmatched, columnChoices: rv.columnChoices, staffAliases: rv.staffAliases, mayRemember: rv.mayRemember, headers: rv.headers, unknownCodes, codeAliases: rv.codeAliases, unknownNames: shownNames.shown, hiddenNames: shownNames.hidden, skipTexts: rv.skipTexts, dupAt: duplicateVerdicts(rv.unmatched, unmatched, columns) };
+      const nextKept = { unmatched, columnChoices: rv.columnChoices, staffAliases: rv.staffAliases, mayRemember: rv.mayRemember, headers: rv.headers, unknownCodes, codeAliases: rv.codeAliases, unknownNames: shownNames.shown, hiddenNames: shownNames.hidden, skipTexts: rv.skipTexts, dupAt: duplicateVerdicts(rv.unmatched, unmatched, columns), remembersColumns: rv.remembersColumns, resolvedDateCols: rv.resolvedDateCols };
       setKept(nextKept);
       setNotice(null);
       setStageNote(null);

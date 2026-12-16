@@ -91,6 +91,7 @@ export function isMissingReference(e: unknown): boolean {
 }
 
 /** A file identity as the page reads it, with how many agreed values it holds. */
-export function fileOut(f: { id: string; name: string; layoutId: string | null; updatedAt: Date; _count: { baselines: number } }) {
-  return { id: f.id, name: f.name, layoutId: f.layoutId, updatedAt: iso(f.updatedAt), agreedCount: f._count.baselines };
+export function fileOut(f: { id: string; name: string; layoutId: string | null; updatedAt: Date; _count: { baselines: number; columns?: number } }) {
+  // Card #1021: columnCount, the column answers (and date column) the file remembers.
+  return { id: f.id, name: f.name, layoutId: f.layoutId, updatedAt: iso(f.updatedAt), agreedCount: f._count.baselines, columnCount: f._count.columns ?? 0 };
 }

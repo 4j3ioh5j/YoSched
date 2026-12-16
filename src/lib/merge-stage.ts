@@ -26,6 +26,7 @@ import { commitMerge, monthDays, MergeRefused, type ApplyFail } from "./merge-ap
 import { lockMergeFiles } from "./merge-rejections";
 import { proposalKey, proposalOf } from "./merge-proposal";
 import { agreementAtShow } from "./merge-show-agree";
+import { rememberFileColumns } from "./merge-file-columns";
 
 export type StageArgs = ReviewArgs & {
   importKey: string | null;
@@ -114,6 +115,10 @@ export async function stageMerge(a: StageArgs): Promise<StageOk | ApplyFail> {
         await tx.mergePendingCell.updateMany({ where: { importId: o.id, status: "pending" }, data: { status: "superseded", revision: randomUUID(), decidedAt: new Date(), decidedBy: a.user.id } });
         await tx.mergeImport.update({ where: { id: o.id }, data: { closedAt: new Date() } });
       }
+
+      // Card #1021: a Settings editor's Show remembers this upload's column answers and date column
+      // for the file (under the file lock above; rolled back with the Show if it fails).
+      if (a.mayRemember === true) await rememberFileColumns(tx, fileId, c.remember);
 
       const rejectedEarlier = Number(c.review.rejectedEarlier ?? 0);
       // Card #1015: a cell changed only in YoSched (the file still holds the last agreed value) is

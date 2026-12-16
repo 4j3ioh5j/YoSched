@@ -36,7 +36,8 @@ export function headerSignature(headers: readonly string[]): string {
 type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 const bad = (error: string) => ({ ok: false as const, error });
 
-function target(v: unknown, t: LayoutTargets): ColumnTarget | null {
+/** One stored column target, while what it points at still exists (null otherwise). */
+export function layoutTarget(v: unknown, t: LayoutTargets): ColumnTarget | null {
   if (!v || typeof v !== "object") return null;
   const o = v as Record<string, unknown>;
   const id = (k: string, list: readonly string[]) => (typeof o[k] === "string" && list.includes(o[k] as string) ? (o[k] as string) : null);
@@ -80,7 +81,7 @@ export function parseLayout(body: unknown, t: LayoutTargets): Result<LayoutInput
     const key = normalizeHeader(raw);
     if (!key) return bad("A column in the layout has no header.");
     if (key in columns) return bad(`Two columns in the layout are both "${key}".`);
-    const c = target(v, t);
+    const c = layoutTarget(v, t);
     if (!c) return bad(`The column "${key}" points at something YoSched no longer has. Reload and choose again.`);
     const k = targetKey(c);
     if (k) {
