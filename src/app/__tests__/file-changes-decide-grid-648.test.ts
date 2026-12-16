@@ -6,6 +6,8 @@ import { join } from "node:path";
 // merge window shows of decisions.
 const grid = readFileSync(join(__dirname, "../schedule-grid.tsx"), "utf8");
 const dialog = readFileSync(join(__dirname, "../merge-file-dialog.tsx"), "utf8");
+// Card #993 P5-2: the history list moved to its own file, shared by the dialog and the bar.
+const history = readFileSync(join(__dirname, "../merge-history.tsx"), "utf8");
 const body = (src: string, start: string, end: string) => { const i = src.indexOf(start); expect(i).toBeGreaterThan(-1); return src.slice(i, src.indexOf(end, i)); };
 
 describe("deciding file changes on the grid", () => {
@@ -55,6 +57,6 @@ describe("deciding file changes on the grid", () => {
 describe("the merge window", () => {
   it("says how many differences were rejected earlier, and history counts rejected cells", () => {
     expect(dialog).toMatch(/review\.rejectedEarlier\} rejected earlier, not shown/);
-    expect(dialog).toMatch(/h\.counts\.rejected \? `, \$\{h\.counts\.rejected\} rejected`/);
+    expect(history).toMatch(/h\.counts\.rejected \? `, \$\{h\.counts\.rejected\} rejected`/);
   });
 });

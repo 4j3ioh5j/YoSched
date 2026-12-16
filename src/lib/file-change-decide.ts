@@ -42,6 +42,15 @@ export function conflictNow(x: FileMark["cells"][number], now: string | null): b
   return now !== f && now !== x.baseline && f !== x.baseline;
 }
 
+/**
+ * Card #993 P5-2 (review #7168 W2): whether a mark needs a choice for this action, the one rule
+ * behind the decision, the bar's counts, the List's Conflicts filter and its ✓ / ✕ routing. A
+ * change both sides made since they last agreed is kind "change" but needs a choice to approve.
+ */
+export function needsChoice(m: FileMark, now: string | null, action: "approve" | "reject"): boolean {
+  return m.kind === "files-disagree" || (action === "approve" && (m.kind === "conflict" || m.cells.some((x) => conflictNow(x, now))));
+}
+
 export function planFileDecisions(marks: ReadonlyMap<string, FileMark>, cells: readonly Target[], action: "approve" | "reject", nowOf: (staffId: string, date: string) => string | null): FilePlan {
   const by = new Map<string, FileDecision[]>();
   let needChoice = 0;
@@ -52,9 +61,7 @@ export function planFileDecisions(marks: ReadonlyMap<string, FileMark>, cells: r
     seen.add(k);
     const m = marks.get(k);
     if (!m) continue;
-    const now = nowOf(c.staffId, c.date);
-    const choice = m.kind === "files-disagree" || (action === "approve" && (m.kind === "conflict" || m.cells.some((x) => conflictNow(x, now))));
-    if (choice) { needChoice++; continue; }
+    if (needsChoice(m, nowOf(c.staffId, c.date), action)) { needChoice++; continue; }
     for (const x of m.cells) {
       const list = by.get(x.importId) ?? [];
       list.push({ cellId: x.id, revision: x.revision, action, version: x.version });

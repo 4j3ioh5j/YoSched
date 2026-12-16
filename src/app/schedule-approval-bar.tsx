@@ -38,6 +38,8 @@ export function ScheduleApprovalBar(p: {
   pills: { text: string; warn?: boolean; title?: string }[];
   /** A plain line after the pills (a scope note, a read in progress, a failure). */
   note?: ReactNode;
+  /** Card #993 P5-2: more controls before Approve (the file bar's List and More ▾). */
+  extra?: ReactNode;
   approve?: BarButton;
   reject?: BarButton;
   doneTitle: string;
@@ -55,6 +57,7 @@ export function ScheduleApprovalBar(p: {
           {p.note && <span className="text-xs text-slate-300">{p.note}</span>}
         </div>
         <div className="flex items-center gap-2 shrink-0">
+          {p.extra}
           {p.approve && (
             <button onClick={p.approve.onClick} disabled={!p.approve.enabled} title={p.approve.title} className={APPROVE}>
               {p.approve.label}

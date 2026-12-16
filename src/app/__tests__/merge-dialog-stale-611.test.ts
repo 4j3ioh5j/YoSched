@@ -54,6 +54,6 @@ describe("the merge dialog after a download or a confirmation", () => {
     expect(body("async function downloadMerged(", "\n  }\n")).toMatch(/r\.headers\.get\("x-merge-export-id"\)[\s\S]*setReview\(/);
   });
   it("reloads an open history after a confirmation", () => {
-    expect(body("async function confirmSaved(", "\n  }\n")).toMatch(/if \(history !== null\) void loadHistory\(\);/);
+    expect(body("async function confirmSaved(", "\n  }\n")).toMatch(/if \(historyOpen\) setHistoryRefresh\(\(n\) => n \+ 1\);/);
   });
 });

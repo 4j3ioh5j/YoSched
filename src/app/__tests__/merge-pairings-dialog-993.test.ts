@@ -124,12 +124,13 @@ describe("opened from the merge dialog's More ▾", () => {
 });
 
 describe("opened from the FM bar", () => {
-  it("a Pairings… button in the bar's note; the list is a grid modal (keys and clipboard)", () => {
+  it("Pairings… in the bar's More menu (card #993 P5-2); the list is a grid modal (keys and clipboard)", () => {
     const bar = body(grid, "Card #993: the orange FM bar", "onDone={turnFileChangesOff}");
-    expect(bar).toMatch(/data-fm-pairings[^\n]*onClick=\{\(\) => setShowPairings\(true\)\}>Pairings…<\/button>/);
+    expect(bar).toContain("onPairings={() => setShowPairings(true)}");
+    expect(src("fm-more-menu.tsx")).toMatch(/data-fm-pairings[^\n]*onClick=\{pick\(p\.onPairings\)\}>Pairings…<\/button>/);
     expect(grid).toMatch(/\{showPairings && \(\n\s*<MergePairingsDialog staff=\{staff\} shiftTypes=\{shiftTypes\} onClose=\{\(\) => setShowPairings\(false\)\} \/>/);
-    expect(grid).toMatch(/const modalOpen = gridModalOpen\(\{[^}]*showPairings \}\)/);
-    const none = { showVersions: false, showAlerts: false, showHelp: false, showExport: false, showMerge: false, showIoMenu: false, showFilePanel: false, showConfirm: false, showPairings: false };
+    expect(grid).toMatch(/const modalOpen = gridModalOpen\(\{[^}]*showPairings, showMergeHistory \}\)/);
+    const none = { showVersions: false, showAlerts: false, showHelp: false, showExport: false, showMerge: false, showIoMenu: false, showFilePanel: false, showConfirm: false, showPairings: false, showMergeHistory: false };
     expect(gridModalOpen({ ...none, showPairings: true })).toBe(true);
   });
 });

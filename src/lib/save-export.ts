@@ -127,3 +127,10 @@ export function startDownloads(
     },
   });
 }
+
+/** Card #993 P5-2: a download's file name from its Content-Disposition (UTF-8 form first). */
+export function downloadNameOf(cd: string | null, fallback: string): string {
+  const star = /filename\*=UTF-8''([^;]+)/i.exec(cd ?? "")?.[1];
+  if (star) { try { return decodeURIComponent(star); } catch { /* a malformed name: the plain one */ } }
+  return /filename="([^"]+)"/i.exec(cd ?? "")?.[1] ?? fallback;
+}

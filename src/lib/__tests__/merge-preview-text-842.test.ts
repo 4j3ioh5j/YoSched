@@ -54,10 +54,12 @@ describe("wiring (card #842)", () => {
     expect(dialog).toMatch(/const invalidate = useCallback\(\(\) => \{[\s\S]*?dropPreview\(\);[\s\S]*?\}, \[dropPreview\]\);/);
     // Apply and Undo change the schedule the download is built from: drop it before sending.
     expect(dialog).toMatch(/async function apply\(\) \{[\s\S]*?dropPreview\(\);[\s\S]*?await fetch\("\/api\/schedule\/merge\/apply"/);
-    expect(dialog).toMatch(/async function undo\(run: HistoryRun\) \{[\s\S]*?dropPreview\(\);[\s\S]*?await fetch\(`\/api\/schedule\/merge\/runs\//);
+    // Card #993 P5-2: Undo is the shared history list's; the dialog hands it dropPreview, called before the send.
+    expect(dialog).toContain("onBeforeUndo={dropPreview}");
+    expect(readFileSync(join(__dirname, "../../app/merge-history.tsx"), "utf8")).toMatch(/async function undo\(run: HistoryRun\) \{[\s\S]*?onBeforeUndo\?\.\(\);[\s\S]*?await fetch\(`\/api\/schedule\/merge\/runs\//);
     expect(dialog).toContain("onPreview?: (p: { preview: ExportPreview; rebuild: () => FormData } | null) => void;");
     // The schedule drops its marks, its pending refresh and its note on null.
-    expect(grid).toMatch(/onPreview=\{\(p\) => \{ outboundSeq\.current\+\+; outboundAsked\.current = p \? assignmentMap : null; setOutbound\(p\); setOutboundNote\(null\); if \(p\) setFileChangesShown\(true\); \}\}/);
+    expect(grid).toMatch(/onPreview=\{\(p\) => \{ outboundSeq\.current\+\+; outboundAsked\.current = p \? assignmentMap : null; setOutbound\(p\); setOutboundNote\(null\); if \(p\) setFileChangesShown\(true\); dropMergeForm\(\); if \(p\) setMergeForm\(\{ rebuild: p\.rebuild, fileLabel: "the file" \}\); \}\}/);
   });
   it("the grid marks the cells bottom-left in teal, drops them with FM off or Live, and guards late answers", () => {
     expect(grid).toMatch(/<span\s+data-out-mark\s+data-print-hide\s+className="absolute bottom-0 left-0[^"]*text-teal-400"/);

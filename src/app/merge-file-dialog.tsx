@@ -11,6 +11,7 @@ import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { useEscape } from "@/lib/use-escape";
 import MergePairingsDialog from "./merge-pairings-dialog";
 import { browserExportEnv, startDownloads, type ExportOutcome } from "@/lib/save-export";
+import { MergeHistoryList } from "./merge-history";
 import { bulkPick, placedValue, type ReviewPick } from "@/lib/merge-review";
 import type { DiffRow } from "@/lib/merge-file-diff";
 import { buttonClass } from "@/components/ui/button";
@@ -68,7 +69,6 @@ type Review = {
 };
 type Start = { range: { start: string; end: string } | null; files: { id: string; name: string }[]; today: string; outputFormat?: "yosched" | "original"; fileNamePattern?: string };
 type Person = { id: string; initials: string };
-type HistoryRun = { id: string; fileLabel: string; userName: string; fileName: string; rangeStart: string; rangeEnd: string; counts: { placed?: number; removed?: number; rejected?: number }; undoState: string; createdAt: string };
 type ShiftLite = { id: string; code: string; dedicatedColumn?: boolean };
 
 const CLASS_LABELS: Record<DiffRow["class"], string> = {
@@ -88,11 +88,15 @@ function reconcileQ(k: Pick<Review, "unknownCodes" | "unknownNames" | "unmatched
 }
 const pickFrom = (v: string): ReviewPick => (v.startsWith("option:") ? { option: Number(v.slice(7)) } : (v as ReviewPick));
 
-export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftTypes }: {
+export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, staff, shiftTypes }: {
   onClose: () => void;
   /** Card #842: what the merged file will change, and how to ask again (the same file and choices);
    *  null when it no longer holds (a new file or choice, Apply, Undo), so the schedule drops it too. */
   onPreview?: (p: { preview: ExportPreview; rebuild: () => FormData } | null) => void;
+  /** Card #993 P5-2 (review #7168 W3): after a Show, the download's own form for the shown file
+   *  (exportForm, naming the file the Show made, if it made one), so the page can download the
+   *  merged file after the dialog closes. The page owns that download. */
+  onMergeForm?: (p: { rebuild: () => FormData; fileLabel: string }) => void;
   /** Card #648: the file's differences were stored as changes shown on the schedule. */
   /** Card #993 P3a: `first`, the change to go to (null for a stale reply or an older server). */
   /** Card #993 P3b (review #7102): `notRemembered`, the pairings this merge could not remember, sent
@@ -171,7 +175,10 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
   const [stageNote, setStageNote] = useState<string | null>(null);
   const [applying, setApplying] = useState(false);
   const [applyNote, setApplyNote] = useState<string | null>(null);
-  const [history, setHistory] = useState<HistoryRun[] | null>(null);
+  // Card #993 P5-2: the history list is shared with the FM bar (merge-history.tsx); it loads when
+  // the section opens, and again when `historyRefresh` moves (something it lists was recorded).
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyRefresh, setHistoryRefresh] = useState(0);
   // Card #611 slice 6b-1: the merged file. Its own sequence and abort, so a late reply from an
   // older request never starts a download; its links are freed on replacement and on close.
   const [applied, setApplied] = useState(false);
@@ -381,14 +388,6 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
    *  once a file is chosen and known). */
   const named = fileId !== "" || newName !== "";
 
-  const loadHistory = async () => {
-    try {
-      const r = await fetch("/api/schedule/merge/runs");
-      const b = await r.json().catch(() => null);
-      if (mounted.current) { if (r.ok) setHistory(b.runs as HistoryRun[]); else setError(b?.error ?? `The server answered ${r.status}.`); }
-    } catch (e) { if (mounted.current) setError(e instanceof Error ? e.message : "Could not load the history."); }
-  };
-
   /** What Apply would write, and what blocks it. */
   const plan = (() => {
     if (!review) return { changes: 0, blocked: 0, asks: 0, versions: {} as Record<string, string | null>, expect: {} as Record<string, string | null> };
@@ -462,7 +461,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
       // key never merges twice), and the history shows what happened.
       if (mounted.current) {
         setApplyNote("YoSched could not tell whether the merge was saved. Check the history below; Apply again is safe and never merges twice.");
-        void loadHistory();
+        setHistoryRefresh((n) => n + 1);
       }
     } finally {
       if (mounted.current) setApplying(false);
@@ -516,6 +515,13 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
         const name = typeof b.fileLabel === "string" ? b.fileLabel : sentName;
         setChoice({ fileId: id, name, by: "made" });
         setMade((m) => (m.some((f) => f.id === id) ? m : [...m, { id, name }]));
+      }
+      // Card #993 P5-2: the page's download of the shown file (the id of a file made just now).
+      if (onMergeForm) {
+        const form = exportForm();
+        if (b?.fileId && !fileId) form.set("fileId", String(b.fileId));
+        const fileLabel = typeof b?.fileLabel === "string" ? b.fileLabel : file.name;
+        onMergeForm({ rebuild: () => { const f = new FormData(); form.forEach((v, k) => f.append(k, v)); return f; }, fileLabel });
       }
       // The dialog's own close (review #7064): it reloads the schedule after an earlier Apply.
       if (o.close) { close(); return; }
@@ -636,32 +642,9 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
       setApplyNote(`Marked as saved: ${b.agreed} agreed value${b.agreed === 1 ? "" : "s"} recorded${skipped ? `; ${skipped} left as they were (changed or agreed again since the download)` : ""}. Compare again to see the result. This can be undone in the history.`);
       invalidate();
       // An open history panel reloads now (it never re-fetched after being cleared: review #3659).
-      if (history !== null) void loadHistory();
+      if (historyOpen) setHistoryRefresh((n) => n + 1);
     } catch (err) {
       if (mounted.current) setError(err instanceof Error ? err.message : "Could not mark the file as saved.");
-    } finally {
-      if (mounted.current) setApplying(false);
-    }
-  }
-
-  async function undo(run: HistoryRun) {
-    if (!window.confirm(`Undo the merge of ${run.fileLabel} (${run.rangeStart} to ${run.rangeEnd})? Cells changed since the merge are left as they are.`)) return;
-    dropPreview(); // the schedule it was read from changes (review #5771)
-    setApplying(true);
-    setError(null);
-    try {
-      const r = await fetch(`/api/schedule/merge/runs/${encodeURIComponent(run.id)}/undo`, { method: "POST" });
-      const b = await r.json().catch(() => null);
-      if (!mounted.current) return;
-      if (!r.ok) { setError(b?.error ?? `The server answered ${r.status}.`); void loadHistory(); return; }
-      const notes: string[] = [];
-      if (b.leftAlone?.length) notes.push(`${b.leftAlone.length} cell${b.leftAlone.length === 1 ? " was" : "s were"} changed after the merge (or the person or shift was deleted) and left as they are.`);
-      if (b.agreedLeftAlone) notes.push(`${b.agreedLeftAlone} agreed value${b.agreedLeftAlone === 1 ? " was" : "s were"} left as they are (agreed again since, or the file was forgotten).`);
-      if (b.warnings?.length) notes.push(`The schedule now breaks these rules:\n${(b.warnings as string[]).join("\n")}`);
-      if (notes.length) window.alert(notes.join("\n\n"));
-      window.location.reload();
-    } catch (e) {
-      if (mounted.current) { setError(e instanceof Error ? e.message : "Undo failed."); void loadHistory(); }
     } finally {
       if (mounted.current) setApplying(false);
     }
@@ -825,25 +808,11 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
         {applyNote && <p className="text-sm text-amber-300">{applyNote}</p>}
         {stageNote && !detail && <p className="text-sm text-amber-300">{stageNote}</p>}
 
-        <details className="text-sm text-slate-300" onToggle={(e) => { if ((e.target as HTMLDetailsElement).open && history === null) void loadHistory(); }}>
+        <details className="text-sm text-slate-300" onToggle={(e) => setHistoryOpen((e.target as HTMLDetailsElement).open)}>
           <summary className="cursor-pointer text-slate-400">Merge history</summary>
-          {history === null ? <p className="text-xs text-slate-500 mt-1">Loading…</p> : history.length === 0 ? <p className="text-xs text-slate-500 mt-1">No merges yet.</p> : (
-            <table className="w-full text-xs mt-1">
-              <tbody>
-                {history.map((h) => (
-                  <tr key={h.id} className="border-t border-slate-800">
-                    <td className="p-1">{new Date(h.createdAt).toLocaleString(undefined, { hour12: false })}</td>
-                    <td className="p-1">{h.fileLabel}</td>
-                    <td className="p-1">{h.rangeStart} to {h.rangeEnd}</td>
-                    <td className="p-1">{h.userName}</td>
-                    <td className="p-1">{(h.counts.placed ?? 0) + (h.counts.removed ?? 0)} cells{h.counts.rejected ? `, ${h.counts.rejected} rejected` : ""}</td>
-                    <td className="p-1">{h.undoState === "none"
-                      ? <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} disabled={applying} onClick={() => void undo(h)}>Undo</button>
-                      : h.undoState === "full" ? "Undone" : "Partly undone"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          {historyOpen && (
+            <MergeHistoryList disabled={applying} refresh={historyRefresh} onBeforeUndo={dropPreview} onBusy={setApplying}
+              onUndone={() => window.location.reload()} />
           )}
         </details>
 

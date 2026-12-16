@@ -9,7 +9,7 @@
  */
 import type { FileMark, PendingView } from "./file-change-marks";
 import { planFileDecisions } from "./file-change-decide";
-import { selectAllKeys } from "./approval-bar";
+import { listRows } from "./file-merge-list";
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -121,7 +121,8 @@ export function fileBarModel(o: {
 }): FileBarModel {
   const { first, last } = monthSpan(o.year, o.month);
   const shown = new Set(o.shownStaffIds);
-  const monthKeys = selectAllKeys("file", { year: o.year, month: o.month, shownStaffIds: o.shownStaffIds, fileMarkKeys: o.marks.keys(), requests: [], requestFilter: "all" });
+  // Card #993 P5-2: the List panel's own rows, so its counts and the bar's can't disagree.
+  const monthKeys = listRows(o).map((r) => r.key);
   let hidden = 0;
   const importIds = new Set<string>();
   for (const [k, m] of o.marks) {
@@ -132,7 +133,7 @@ export function fileBarModel(o: {
   }
   const selected = [...o.selection].filter((k) => o.marks.has(k));
   const scope: FileBarModel["scope"] = selected.length > 0 ? "selected" : "all";
-  const keys = scope === "selected" ? selected : [...monthKeys];
+  const keys = scope === "selected" ? selected : monthKeys;
   const targets = keys.map(splitKey);
   const ap = planFileDecisions(o.marks, targets, "approve", o.nowOf);
   const rj = planFileDecisions(o.marks, targets, "reject", o.nowOf);
@@ -141,7 +142,7 @@ export function fileBarModel(o: {
   return {
     month: monthLabel(o.year, o.month),
     files: o.imports.filter((i) => importIds.has(i.id)).map((i) => i.fileLabel || i.fileName),
-    changes: monthKeys.size,
+    changes: monthKeys.length,
     needChoice: ap.needChoice,
     hidden,
     scope,

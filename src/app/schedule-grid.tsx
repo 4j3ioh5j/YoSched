@@ -116,6 +116,11 @@ import { ExportDialog } from "./export-dialog";
 import { scopeLabel, scopeMonths, type ExportScope } from "@/lib/export-scope";
 import { MergeFileDialog } from "./merge-file-dialog";
 import MergePairingsDialog from "./merge-pairings-dialog";
+import { MergeHistoryDialog } from "./merge-history";
+import { MergeListPanel } from "./merge-list-panel";
+import { FmMoreMenu } from "./fm-more-menu";
+import { listRows, rowAction } from "@/lib/file-merge-list";
+import { browserExportEnv, downloadNameOf, startDownloads, type ExportOutcome } from "@/lib/save-export";
 import type { ExportPreview } from "@/lib/merge-export-diff";
 import { changesWord, outboundMarks, previewAnswerApplies, previewSummary } from "@/lib/merge-preview-text";
 import { fileChangeMarks, type FileMark, type PendingView } from "@/lib/file-change-marks";
@@ -1087,6 +1092,8 @@ export function ScheduleGrid({
   const [showMerge, setShowMerge] = useState(false);
   // Card #993 P3c-2: the Pairings list, from the FM bar.
   const [showPairings, setShowPairings] = useState(false);
+  // Card #993 P5-2: the merge history, from the FM bar's More menu.
+  const [showMergeHistory, setShowMergeHistory] = useState(false);
   // Transient highlight on the day-row a user jumps to from the Alerts modal.
   const [flashDate, setFlashDate] = useState<string | null>(null);
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1323,12 +1330,35 @@ export function ScheduleGrid({
   const [outboundNote, setOutboundNote] = useState<string | null>(null);
   const outboundSeq = useRef(0);
   const outboundAsked = useRef<typeof assignmentMap | null>(null);
+  // Card #993 P5-2 (review #7168 W3): the page owns "Download the merged file" after a Show closes
+  // the dialog. It keeps the form the dialog handed it (the shown file, by the id the Show made),
+  // asks what the file will change when the More menu opens, and downloads itself. Dropped with
+  // the preview's own events (FM off, Live, a new file or choice in the dialog).
+  const [mergeForm, setMergeForm] = useState<{ rebuild: () => FormData; fileLabel: string } | null>(null);
+  const [mergeCount, setMergeCount] = useState<{ rebuild: () => FormData; cells: typeof assignmentMap; total: number } | null>(null);
+  const [mergeDownloading, setMergeDownloading] = useState(false);
+  const [mergeRetry, setMergeRetry] = useState<{ name: string; url: string }[]>([]);
+  const mergeSeq = useRef(0);
+  const mergeCountSeq = useRef(0);
+  const mergeOutcome = useRef<ExportOutcome | null>(null);
+  const dropMergeForm = useCallback(() => {
+    mergeSeq.current++;
+    mergeCountSeq.current++;
+    mergeOutcome.current?.release();
+    mergeOutcome.current = null;
+    setMergeForm(null);
+    setMergeCount(null);
+    setMergeDownloading(false);
+    setMergeRetry([]);
+  }, []);
+  useEffect(() => () => { mergeSeq.current++; mergeOutcome.current?.release(); }, []);
   useEffect(() => {
     if (showFileChanges && !liveMode) return;
     outboundSeq.current++;
     setOutbound(null);
     setOutboundNote(null);
-  }, [showFileChanges, liveMode]);
+    dropMergeForm();
+  }, [showFileChanges, liveMode, dropMergeForm]);
   useEffect(() => {
     if (!outbound || !showFileChanges || liveMode) return;
     if (outboundAsked.current === assignmentMap) return; // the cells it was asked for
@@ -1355,6 +1385,46 @@ export function ScheduleGrid({
     return () => { clearTimeout(t); ac.abort(); };
   }, [outbound, assignmentMap, showFileChanges, liveMode]);
   const outMarks = useMemo(() => (outbound && showFileChanges && !liveMode ? outboundMarks(outbound.preview) : new Map<string, string>()), [outbound, showFileChanges, liveMode]);
+  // What the merged file will change, for the More menu's label: the schedule's own preview when it is
+  // of this form, else asked when the menu opens (bound to the form and the cells it was asked for).
+  const mergeTotal = !mergeForm ? null
+    : outbound && outbound.rebuild === mergeForm.rebuild ? outbound.preview.total
+    : mergeCount && mergeCount.rebuild === mergeForm.rebuild && mergeCount.cells === assignmentMap ? mergeCount.total : null;
+  const askMergeCount = useCallback(async () => {
+    const f = mergeForm;
+    if (!f || mergeTotal !== null) return;
+    const my = ++mergeCountSeq.current;
+    const cells = assignmentMap;
+    try {
+      const r = await fetch("/api/schedule/merge/export/preview", { method: "POST", body: f.rebuild() });
+      const b = await r.json().catch(() => null);
+      if (my !== mergeCountSeq.current || !printMountedRef.current) return;
+      if (r.ok && typeof b?.preview?.total === "number") setMergeCount({ rebuild: f.rebuild, cells, total: b.preview.total });
+    } catch { /* the label just goes without the count */ }
+  }, [mergeForm, mergeTotal, assignmentMap]);
+  const downloadMergedHere = useCallback(async () => {
+    const f = mergeForm;
+    if (!f || mergeDownloading) return;
+    const my = ++mergeSeq.current;
+    const stale = () => my !== mergeSeq.current || !printMountedRef.current;
+    setMergeDownloading(true);
+    try {
+      const r = await fetch("/api/schedule/merge/export", { method: "POST", body: f.rebuild() });
+      if (stale()) return;
+      if (!r.ok) { const b = await r.json().catch(() => null); setMergeNote(b?.error ?? `The merged file could not be made (the server answered ${r.status}).`); return; }
+      const name = downloadNameOf(r.headers.get("content-disposition"), "merged schedule");
+      const bytes = new Uint8Array(await r.arrayBuffer());
+      const next = startDownloads([{ name, mime: r.headers.get("content-type") ?? "application/octet-stream", bytes }], browserExportEnv(), stale);
+      if (next.kind !== "downloads") return;
+      mergeOutcome.current?.release();
+      mergeOutcome.current = next;
+      setMergeRetry(next.retry);
+    } catch (e) {
+      if (!stale()) setMergeNote(e instanceof Error ? e.message : "The merged file could not be made.");
+    } finally {
+      if (!stale()) setMergeDownloading(false);
+    }
+  }, [mergeForm, mergeDownloading]);
   useEffect(() => { fileMarksRef.current = fileMarks; }, [fileMarks]);
   // Card #648 slice 4: the conflict panel of one cell's file changes (a click on its mark). It is
   // bound to the cell and the days it was opened for, and to its own id, so a late reply never
@@ -1846,7 +1916,7 @@ export function ScheduleGrid({
   const confirmGate = useMemo(() => new ConfirmGate(setConfirmAsk), []);
   useEffect(() => () => confirmGate.cancel(), [confirmGate]);
   const answerConfirm = useCallback((id: number, yes: boolean) => confirmGate.answer(id, yes), [confirmGate]);
-  const modalOpen = gridModalOpen({ showVersions, showAlerts, showHelp, showExport, showMerge, showIoMenu: ioMenuOpen, showFilePanel: filePanelOpen || fileGroupOpen, showConfirm: !!confirmAsk, showPairings });
+  const modalOpen = gridModalOpen({ showVersions, showAlerts, showHelp, showExport, showMerge, showIoMenu: ioMenuOpen, showFilePanel: filePanelOpen || fileGroupOpen, showConfirm: !!confirmAsk, showPairings, showMergeHistory });
   // Card #345: the last shown staff column draws the divider before the extra columns.
   const lastStaffId = gridStaff.length > 0 ? gridStaff[gridStaff.length - 1].id : null;
   // Card #343: whenever the shown staff change (an edit hides a column in this view, or the
@@ -4046,6 +4116,16 @@ export function ScheduleGrid({
   const fileBarEmpty = !!fileBar && barOnlyDone(fileBar, pendingReadState, !!pendingView?.truncated);
   // Card #993 P3c: the cells Don't import left unread, over the files shown (an older server: none).
   const fileNotImported = pendingNotImported(pendingView?.imports ?? []);
+  // Card #993 P5-2: the List panel under the bar. Its rows are the bar's own (listRows), so the
+  // counts can't disagree. It closes with the bar (Done, FM off, Live), on another month, and on Esc.
+  const [fileListOpen, setFileListOpen] = useState(false);
+  // eslint-disable-next-line react-hooks/set-state-in-effect
+  useEffect(() => { setFileListOpen(false); }, [barMode, viewKey]);
+  const fileListRows = useMemo(() => (barMode === "file" && fileListOpen ? listRows({
+    marks: fileMarks, year: viewYear, month: viewMonth,
+    shownStaffIds: gridStaff.map((p) => p.id),
+    nowOf: (sid, d) => assignmentMap.get(`${sid}:${d}`)?.shiftTypeId ?? null,
+  }) : []), [barMode, fileListOpen, fileMarks, viewYear, viewMonth, gridStaff, assignmentMap]);
   // Card #993 P6: the violet RQ bar. Its buttons act on the selection's pending requests, else on
   // the month's in the shown columns; counts are requests (a request is decided as a whole). It
   // shows while something is pending (or the selection holds a pending request) and stays up while
@@ -5148,20 +5228,34 @@ export function ScheduleGrid({
             {pendingReadState === "ok" && fileNotImported > 0 && (
               <span data-not-imported className="ml-2 text-slate-400" title="Cells of the files shown whose code or name is set to Don't import: YoSched did not read them.">· {fileNotImported === 1 ? "1 cell" : `${fileNotImported} cells`} not imported</span>
             )}
-            {/* Card #993 P3c-2: what each remembered code and name is read as (and Don't import). */}
-            <button type="button" data-fm-pairings className={`ml-2 ${buttonClass("secondary", "small")}`} title="The codes and names Merge with a file remembers, and what each is read as" onClick={() => setShowPairings(true)}>Pairings…</button>
             {/* Card #842: how many cells "Download the merged file" will change (teal "code →" marks). */}
             {(outbound || outboundNote) && (
               <span data-out-summary className="ml-2 text-teal-300" title={outbound ? previewSummary(outbound.preview) : undefined}>
                 {outboundNote ?? `File: ${changesWord(outbound!.preview.total)}${outbound!.preview.truncated ? " (not all marked)" : ""}`}
               </span>
             )}
+            {/* Card #993 P5-2: the merged file's own links, if the download did not arrive. */}
+            {mergeRetry.map((f) => <a key={f.url} data-merge-retry href={f.url} download={f.name} className={`ml-2 ${buttonClass("secondary", "small")}`}>{f.name}</a>)}
             {mergeNote && (
               <span data-merge-note className="ml-2 text-amber-300">
                 {mergeNote}
                 <button type="button" className={`ml-1 ${buttonClass("secondary", "icon")}`} aria-label="Dismiss" title="Dismiss" onClick={() => setMergeNote(null)}>×</button>
               </span>
             )}
+          </>}
+          // Card #993 P5-2: List (the panel under the bar) and More ▾ (Pairings moved there).
+          extra={<>
+            <button type="button" data-fm-list aria-pressed={fileListOpen} className={buttonClass("secondary", "small")}
+              title="List the file changes of the month in the shown columns" onClick={() => setFileListOpen((o) => !o)}>List</button>
+            <FmMoreMenu
+              onPairings={() => setShowPairings(true)}
+              onHistory={() => setShowMergeHistory(true)}
+              onOpen={() => void askMergeCount()}
+              download={mergeForm
+                ? { enabled: !mergeDownloading, label: mergeDownloading ? "Making the merged file…" : `Download the merged file${mergeTotal !== null ? ` (${changesWord(mergeTotal)})` : ""}`,
+                    title: `The file you showed (${mergeForm.fileLabel}) with YoSched's values as they are now`, onClick: () => void downloadMergedHere() }
+                : { enabled: false, label: "Download the merged file", title: "Open Merge with a file and choose the file to download it", onClick: () => {} }}
+            />
           </>}
           // An empty month (a good, whole read with nothing in the shown columns) offers only Done.
           approve={fileBarEmpty ? undefined : {
@@ -5176,6 +5270,19 @@ export function ScheduleGrid({
           }}
           doneTitle="Hide the file changes (FM off). They stay stored until approved or rejected."
           onDone={turnFileChangesOff}
+        />
+      )}
+      {barMode === "file" && fileBar && fileListOpen && (
+        <MergeListPanel
+          rows={fileListRows}
+          truncated={!!pendingView?.truncated}
+          busy={fileBusy}
+          codeOf={(id) => shiftTypeMap.get(id)?.code ?? "?"}
+          nameOf={(sid) => staffMap.get(sid)?.name ?? "?"}
+          // The bar's own decision for one cell; a cell that needs a choice opens it (review #7168 W2).
+          onAct={(row, action) => { if (rowAction(row, action) === "choose") openFilePanel(row.key); else void fileDecideRef.current(action, [{ staffId: row.staffId, date: row.date }]); }}
+          onGo={(row) => focusFileChange({ staffId: row.staffId, date: row.date })}
+          onClose={() => setFileListOpen(false)}
         />
       )}
 
@@ -6300,12 +6407,20 @@ export function ScheduleGrid({
         <MergePairingsDialog staff={staff} shiftTypes={shiftTypes} onClose={() => setShowPairings(false)} />
       )}
 
+      {/* Card #993 P5-2: the merge history and Undo, from the FM bar's More menu. An Undo changes the
+          schedule: the page reloads, never over a Live sandbox opened meanwhile. */}
+      {showMergeHistory && (
+        <MergeHistoryDialog onClose={() => setShowMergeHistory(false)}
+          onUndone={() => { if (liveModeRef.current) { window.alert("The merge was undone. Leave Live mode and reload the page to see it."); return; } window.location.reload(); }} />
+      )}
+
       {/* Card #611: Merge with a file (read only in this release). */}
       {showMerge && !liveMode && (
         <MergeFileDialog
           onClose={() => setShowMerge(false)}
           onStaged={(r) => { setFileChangesShown(true); setFileRefresh((n) => n + 1); if (r.first) goToFileChange(r.first); const note = stagedMergeNote(r); if (note) setMergeNote(note); }}
-          onPreview={(p) => { outboundSeq.current++; outboundAsked.current = p ? assignmentMap : null; setOutbound(p); setOutboundNote(null); if (p) setFileChangesShown(true); }}
+          onPreview={(p) => { outboundSeq.current++; outboundAsked.current = p ? assignmentMap : null; setOutbound(p); setOutboundNote(null); if (p) setFileChangesShown(true); dropMergeForm(); if (p) setMergeForm({ rebuild: p.rebuild, fileLabel: "the file" }); }}
+          onMergeForm={(f) => { dropMergeForm(); setMergeForm(f); }}
           staff={staff}
           shiftTypes={shiftTypes}
         />
