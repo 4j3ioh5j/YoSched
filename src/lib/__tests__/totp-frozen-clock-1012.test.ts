@@ -51,8 +51,9 @@ describe("withFrozenClock", () => {
 
   it("every test that signs in with a generated code does it inside withFrozenClock", async () => {
     const { execSync } = await import("node:child_process");
-    const out = execSync(`git grep -n "totpNow(" -- 'src/**/__tests__/*'`, { encoding: "utf8" });
-    const calls = out.split("\n").filter((l) => l && !/const totpNow/.test(l));
+    // This file is left out (its own command names the call), and only real calls ("await totpNow(") count.
+    const out = execSync(`git grep -n "await totpNow" -- 'src/**/__tests__/*' ':!src/lib/__tests__/totp-frozen-clock-1012.test.ts'`, { encoding: "utf8" });
+    const calls = out.split("\n").filter((l) => /await totpNow\(/.test(l));
     expect(calls.length).toBeGreaterThanOrEqual(6);
     for (const l of calls) expect(l).toMatch(/withFrozenClock\(/);
   });
