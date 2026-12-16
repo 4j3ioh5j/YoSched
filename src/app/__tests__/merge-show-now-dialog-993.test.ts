@@ -83,7 +83,7 @@ describe("the grid after Show on schedule", () => {
   it("turns FM on, reads the changes again, and goes to the first change", () => {
     expect(grid).toMatch(/onStaged=\{\(r\) => \{ setFileChangesShown\(true\); setFileRefresh\(\(n\) => n \+ 1\); if \(r\.first\) goToFileChange\(r\.first\); \}\}/);
     const go = body(grid, "function goToFileChange(", "\n  }\n");
-    expect(go).toMatch(/planJump\(first, dates\)/);
+    expect(go).toMatch(/planJump\(first, viewKey\)/);
     expect(go).toMatch(/pendingJump\.current = null;/);
     expect(go).toMatch(/pendingJump\.current = \{ \.\.\.first, key: plan\.key \};/);
     expect(go).toMatch(/setViewYear\(plan\.year\);/);

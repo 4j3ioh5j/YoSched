@@ -2121,7 +2121,7 @@ export function ScheduleGrid({
   }
 
   function goToFileChange(first: FirstChange) {
-    const plan = planJump(first, dates);
+    const plan = planJump(first, viewKey);
     if (plan.kind === "here") {
       pendingJump.current = null;
       focusFileChange(first);
