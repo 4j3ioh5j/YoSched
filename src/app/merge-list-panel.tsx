@@ -40,7 +40,7 @@ export function MergeListPanel(p: {
   const shown = filterRows(p.rows, filter);
   const listed = shown.slice(0, LIST_MAX);
   return (
-    <div data-print-hide data-merge-list className="px-6 py-2 border-b border-orange-800 bg-slate-900/95 shrink-0 max-h-72 overflow-y-auto"
+    <div data-print-hide data-merge-list data-grid-keys-off className="px-6 py-2 border-b border-orange-800 bg-slate-900/95 shrink-0 max-h-72 overflow-y-auto"
       onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); p.onClose(); } }}>
       <div className="flex items-center gap-3 mb-1">
         <span className="text-sm font-semibold text-orange-200">Changes from the file</span>

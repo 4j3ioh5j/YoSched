@@ -24,6 +24,35 @@ export function undoNotes(b: { leftAlone?: unknown[]; agreedLeftAlone?: number; 
   return notes.length ? notes.join("\n\n") : null;
 }
 
+/** What an Undo needs from its host. `alive` is the list itself; the host's callbacks run even after
+ *  the list is gone (collapsed or closed mid-Undo): the write happened, so the host must stop being
+ *  busy and reload the schedule (review #7179). */
+export type UndoDeps = {
+  post: (runId: string) => Promise<{ ok: boolean; status: number; body: unknown }>;
+  alive: () => boolean;
+  alert: (text: string) => void;
+  onBusy?: (busy: boolean) => void;
+  onUndone: () => void;
+  /** The Undo failed or its answer was lost: shown only while the list is there. */
+  fail: (message: string) => void;
+};
+
+export async function runUndo(runId: string, d: UndoDeps): Promise<void> {
+  d.onBusy?.(true);
+  try {
+    const r = await d.post(runId);
+    const b = r.body as { error?: string } | null;
+    if (!r.ok) { if (d.alive()) d.fail(b?.error ?? `The server answered ${r.status}.`); return; }
+    const notes = undoNotes(r.body as Parameters<typeof undoNotes>[0]);
+    if (notes) d.alert(notes);
+    d.onUndone();
+  } catch (e) {
+    if (d.alive()) d.fail(e instanceof Error ? e.message : "Undo failed.");
+  } finally {
+    d.onBusy?.(false);
+  }
+}
+
 export function MergeHistoryList({ disabled, refresh = 0, onBeforeUndo, onBusy, onUndone }: {
   /** The host is busy (an Apply on its way): Undo waits. */
   disabled?: boolean;
@@ -61,21 +90,19 @@ export function MergeHistoryList({ disabled, refresh = 0, onBeforeUndo, onBusy, 
     if (!window.confirm(`Undo the merge of ${run.fileLabel} (${run.rangeStart} to ${run.rangeEnd})? Cells changed since the merge are left as they are.`)) return;
     onBeforeUndo?.(); // the schedule it was read from changes (review #5771)
     setUndoing(true);
-    onBusy?.(true);
     setError(null);
-    try {
-      const r = await fetch(`/api/schedule/merge/runs/${encodeURIComponent(run.id)}/undo`, { method: "POST" });
-      const b = await r.json().catch(() => null);
-      if (!mounted.current) return;
-      if (!r.ok) { setError(b?.error ?? `The server answered ${r.status}.`); void load(); return; }
-      const notes = undoNotes(b);
-      if (notes) window.alert(notes);
-      onUndone();
-    } catch (e) {
-      if (mounted.current) { setError(e instanceof Error ? e.message : "Undo failed."); void load(); }
-    } finally {
-      if (mounted.current) { setUndoing(false); onBusy?.(false); }
-    }
+    await runUndo(run.id, {
+      post: async (id) => {
+        const r = await fetch(`/api/schedule/merge/runs/${encodeURIComponent(id)}/undo`, { method: "POST" });
+        return { ok: r.ok, status: r.status, body: await r.json().catch(() => null) };
+      },
+      alive: () => mounted.current,
+      alert: (t) => window.alert(t),
+      onBusy,
+      onUndone,
+      fail: (m) => { setError(m); void load(); },
+    });
+    if (mounted.current) setUndoing(false);
   }
 
   return (

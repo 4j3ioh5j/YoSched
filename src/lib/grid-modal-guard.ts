@@ -5,9 +5,20 @@
 // Card #648: so is the file-change (conflict) panel.
 // Card #841: so is YoSched's own confirmation (file changes that break rules).
 // Card #993 P3c-2: so is the Pairings list opened from the FM bar.
-// Card #993 P5-2: so is the merge history opened from the FM bar's More menu.
-export type GridModals = { showVersions: boolean; showAlerts: boolean; showHelp: boolean; showExport: boolean; showMerge: boolean; showIoMenu: boolean; showFilePanel: boolean; showConfirm: boolean; showPairings: boolean; showMergeHistory: boolean };
+// Card #993 P5-2: so is the merge history opened from the FM bar's More menu, and the open More menu.
+export type GridModals = { showVersions: boolean; showAlerts: boolean; showHelp: boolean; showExport: boolean; showMerge: boolean; showIoMenu: boolean; showFilePanel: boolean; showConfirm: boolean; showPairings: boolean; showMergeHistory: boolean; showFmMore: boolean };
 
 export function gridModalOpen(m: GridModals): boolean {
-  return m.showVersions || m.showAlerts || m.showHelp || m.showExport || m.showMerge || m.showIoMenu || m.showFilePanel || m.showConfirm || m.showPairings || m.showMergeHistory;
+  return m.showVersions || m.showAlerts || m.showHelp || m.showExport || m.showMerge || m.showIoMenu || m.showFilePanel || m.showConfirm || m.showPairings || m.showMergeHistory || m.showFmMore;
+}
+
+/** Card #993 P5-2 (review #7179): controls on the page that are not a modal but own the keys while
+ *  focus is in them (the FM List panel, its List toggle, the More menu). The grid's keyboard and
+ *  clipboard handlers skip events from inside one, so "+" on a focused row button never approves the
+ *  grid's selection. */
+export const GRID_KEYS_OFF = "data-grid-keys-off";
+
+export function keysStayOut(target: EventTarget | null): boolean {
+  const el = target as { closest?: (s: string) => unknown } | null;
+  return !!el && typeof el.closest === "function" && !!el.closest(`[${GRID_KEYS_OFF}]`);
 }

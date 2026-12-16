@@ -129,8 +129,8 @@ describe("opened from the FM bar", () => {
     expect(bar).toContain("onPairings={() => setShowPairings(true)}");
     expect(src("fm-more-menu.tsx")).toMatch(/data-fm-pairings[^\n]*onClick=\{pick\(p\.onPairings\)\}>Pairings…<\/button>/);
     expect(grid).toMatch(/\{showPairings && \(\n\s*<MergePairingsDialog staff=\{staff\} shiftTypes=\{shiftTypes\} onClose=\{\(\) => setShowPairings\(false\)\} \/>/);
-    expect(grid).toMatch(/const modalOpen = gridModalOpen\(\{[^}]*showPairings, showMergeHistory \}\)/);
-    const none = { showVersions: false, showAlerts: false, showHelp: false, showExport: false, showMerge: false, showIoMenu: false, showFilePanel: false, showConfirm: false, showPairings: false, showMergeHistory: false };
+    expect(grid).toMatch(/const modalOpen = gridModalOpen\(\{[^}]*showPairings, showMergeHistory, showFmMore: fmMoreOpen \}\)/);
+    const none = { showVersions: false, showAlerts: false, showHelp: false, showExport: false, showMerge: false, showIoMenu: false, showFilePanel: false, showConfirm: false, showPairings: false, showMergeHistory: false, showFmMore: false };
     expect(gridModalOpen({ ...none, showPairings: true })).toBe(true);
   });
 });

@@ -111,7 +111,7 @@ const ALL_REQUEST_STATUSES: RequestStatus[] = ["pending", "approved", "declined"
 const isRequestStatus = (v: unknown): v is RequestStatus => typeof v === "string" && (ALL_REQUEST_STATUSES as string[]).includes(v);
 import { useEscape } from "@/lib/use-escape";
 import { buttonClass } from "@/components/ui/button";
-import { gridModalOpen } from "@/lib/grid-modal-guard";
+import { gridModalOpen, keysStayOut } from "@/lib/grid-modal-guard";
 import { ExportDialog } from "./export-dialog";
 import { scopeLabel, scopeMonths, type ExportScope } from "@/lib/export-scope";
 import { MergeFileDialog } from "./merge-file-dialog";
@@ -1094,6 +1094,8 @@ export function ScheduleGrid({
   const [showPairings, setShowPairings] = useState(false);
   // Card #993 P5-2: the merge history, from the FM bar's More menu.
   const [showMergeHistory, setShowMergeHistory] = useState(false);
+  // The FM bar's More ▾ menu is open: like the Import/Export menu, a key typed then must not edit a cell.
+  const [fmMoreOpen, setFmMoreOpen] = useState(false);
   // Transient highlight on the day-row a user jumps to from the Alerts modal.
   const [flashDate, setFlashDate] = useState<string | null>(null);
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1916,7 +1918,7 @@ export function ScheduleGrid({
   const confirmGate = useMemo(() => new ConfirmGate(setConfirmAsk), []);
   useEffect(() => () => confirmGate.cancel(), [confirmGate]);
   const answerConfirm = useCallback((id: number, yes: boolean) => confirmGate.answer(id, yes), [confirmGate]);
-  const modalOpen = gridModalOpen({ showVersions, showAlerts, showHelp, showExport, showMerge, showIoMenu: ioMenuOpen, showFilePanel: filePanelOpen || fileGroupOpen, showConfirm: !!confirmAsk, showPairings, showMergeHistory });
+  const modalOpen = gridModalOpen({ showVersions, showAlerts, showHelp, showExport, showMerge, showIoMenu: ioMenuOpen, showFilePanel: filePanelOpen || fileGroupOpen, showConfirm: !!confirmAsk, showPairings, showMergeHistory, showFmMore: fmMoreOpen });
   // Card #345: the last shown staff column draws the divider before the extra columns.
   const lastStaffId = gridStaff.length > 0 ? gridStaff[gridStaff.length - 1].id : null;
   // Card #343: whenever the shown staff change (an edit hides a column in this view, or the
@@ -2936,6 +2938,7 @@ export function ScheduleGrid({
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) {
         return;
       }
+      if (keysStayOut(t)) return; // the FM List panel / More menu own their keys (review #7179)
       if (showMonthPicker) {
         if (e.key === "Escape") setShowMonthPicker(false);
         return;
@@ -3114,6 +3117,7 @@ export function ScheduleGrid({
     function onCopy(e: ClipboardEvent) {
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+      if (keysStayOut(t)) return; // the FM List panel / More menu own their keys (review #7179)
       if (showMonthPicker || modalOpen || picker) return;
 
       // Dedicated-column copy (ICU/CARD): a multi-date dedSelection range, OR the single
@@ -3176,6 +3180,7 @@ export function ScheduleGrid({
     function onCut(e: ClipboardEvent) {
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+      if (keysStayOut(t)) return; // the FM List panel / More menu own their keys (review #7179)
       if (showMonthPicker || modalOpen || picker) return;
       if (activeDedCol || (dedSelection && dedSelection.dates.length > 0)) return;
       let keys: string[];
@@ -3318,6 +3323,7 @@ export function ScheduleGrid({
     async function onPaste(e: ClipboardEvent) {
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+      if (keysStayOut(t)) return; // the FM List panel / More menu own their keys (review #7179)
       if (showMonthPicker || modalOpen || picker) return;
       if (!canEdit) return;
 
@@ -5245,12 +5251,13 @@ export function ScheduleGrid({
           </>}
           // Card #993 P5-2: List (the panel under the bar) and More ▾ (Pairings moved there).
           extra={<>
-            <button type="button" data-fm-list aria-pressed={fileListOpen} className={buttonClass("secondary", "small")}
+            <button type="button" data-fm-list data-grid-keys-off aria-pressed={fileListOpen} className={buttonClass("secondary", "small")}
               title="List the file changes of the month in the shown columns" onClick={() => setFileListOpen((o) => !o)}>List</button>
             <FmMoreMenu
               onPairings={() => setShowPairings(true)}
               onHistory={() => setShowMergeHistory(true)}
               onOpen={() => void askMergeCount()}
+              onOpenChange={setFmMoreOpen}
               download={mergeForm
                 ? { enabled: !mergeDownloading, label: mergeDownloading ? "Making the merged file…" : `Download the merged file${mergeTotal !== null ? ` (${changesWord(mergeTotal)})` : ""}`,
                     title: `The file you showed (${mergeForm.fileLabel}) with YoSched's values as they are now`, onClick: () => void downloadMergedHere() }

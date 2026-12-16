@@ -36,7 +36,7 @@ describe("More ▾", () => {
     const bar = body(grid, "{/* Card #993: the orange FM bar", "onDone={turnFileChangesOff}");
     expect(bar).not.toContain("data-fm-pairings");
     expect(menu.match(/data-fm-pairings/g)).toHaveLength(1);
-    expect(grid).toContain("showPairings, showMergeHistory });");
+    expect(grid).toContain("showPairings, showMergeHistory, showFmMore: fmMoreOpen });");
     expect(grid).toContain("onHistory={() => setShowMergeHistory(true)}");
   });
   it("closes on a click outside and on Esc", () => {
