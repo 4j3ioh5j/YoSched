@@ -34,6 +34,14 @@ describe("FM turning itself on", () => {
     expect(e).toContain("if (d.turnOn) setFileChangesShown(true);");
     expect(e).toContain("count: fileMonthCount, fmOn: showFileChanges, liveMode, canEdit");
   });
+  it("turning FM off by hand answers the arrival at once (Done or the FM button), so a late read can't turn it back on", () => {
+    const off = body(grid, "const turnFileChangesOff = useCallback(", "}, [");
+    expect(off).toMatch(/autoOnHandled\.current = arrivalRef\.current;\s*setFileChangesShown\(false\);/);
+    expect(grid).toContain("onClick={() => (showFileChanges ? turnFileChangesOff() : setFileChangesShown(true))}");
+    expect(grid).toContain("onDone={turnFileChangesOff}");
+    // The only other way off is this callback: no bare setFileChangesShown(false) elsewhere.
+    expect(grid.match(/setFileChangesShown\(false\)/g)).toHaveLength(1);
+  });
 });
 
 describe("the FM count", () => {
@@ -71,13 +79,13 @@ describe("the bar", () => {
     expect(bar).toContain("enabled: fileBarActs.approve");
     expect(bar).toContain("enabled: fileBarActs.reject");
   });
-  it("an empty month offers only Done, and only after a good, whole read", () => {
-    expect(grid).toContain('const fileBarEmpty = !!fileBar && pendingReadState === "ok" && !pendingView?.truncated && fileBar.changes === 0;');
+  it("an empty month offers only Done, only after a good, whole read and with no selected change", () => {
+    expect(grid).toContain("const fileBarEmpty = !!fileBar && barOnlyDone(fileBar, pendingReadState, !!pendingView?.truncated);");
     expect(bar).toContain("approve={fileBarEmpty ? undefined : {");
     expect(bar).toContain("reject={fileBarEmpty ? undefined : {");
   });
   it("Done turns FM off", () => {
-    expect(bar).toContain("onDone={() => setFileChangesShown(false)}");
+    expect(bar).toContain("onDone={turnFileChangesOff}");
   });
   it("hidden columns are counted, not acted on; the scope is said", () => {
     expect(bar).toContain("in hidden columns (not included)");

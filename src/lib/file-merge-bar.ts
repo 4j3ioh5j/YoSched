@@ -84,6 +84,15 @@ export function barActions(m: Pick<FileBarModel, "scope" | "approve" | "reject">
   return { approve: ok && m.approve.count > 0, reject: ok && m.reject.count > 0 };
 }
 
+/**
+ * Whether the bar offers only Done: a good, whole read with nothing waiting in the month's shown
+ * columns and no selected cell holding a change. A selected change on a shown day outside the
+ * month (the pay period's edge days) keeps its buttons.
+ */
+export function barOnlyDone(m: Pick<FileBarModel, "scope" | "changes">, read: BarRead, truncated: boolean): boolean {
+  return read === "ok" && !truncated && m.scope === "all" && m.changes === 0;
+}
+
 export type FileBarModel = {
   month: string;
   /** Names of the files with changes this month, in the server's order. */

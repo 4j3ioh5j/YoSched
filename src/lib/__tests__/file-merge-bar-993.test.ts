@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { pendingMonthCount, badgeText, autoOnDecision, barActions, fileBarModel, filesText, monthLabel } from "../file-merge-bar";
+import { pendingMonthCount, badgeText, autoOnDecision, barActions, barOnlyDone, fileBarModel, filesText, monthLabel } from "../file-merge-bar";
 import type { FileMark, PendingView } from "../file-change-marks";
 
 // Card #993 slice P4: the orange FM bar, the FM button's count and FM turning itself on.
@@ -139,6 +139,20 @@ describe("fileBarModel", () => {
   it("an empty month", () => {
     const m = fileBarModel({ marks: new Map(), year: 2027, month: 1, shownStaffIds: shown, selection: new Set(), nowOf, imports });
     expect(m).toMatchObject({ month: "February 2027", changes: 0, hidden: 0, files: [], approve: { count: 0 }, reject: { count: 0 } });
+  });
+  it("only Done: an empty month with a good, whole read, unless a selected edge day holds a change", () => {
+    // January with nothing waiting; the grid also shows Feb 1, which has a change.
+    const edge = new Map([[`a:2027-02-01`, marks.get(`a:2027-02-01`)!]]);
+    const jan = (selection: string[]) => fileBarModel({ marks: edge, year: 2027, month: 0, shownStaffIds: shown, selection: new Set(selection), nowOf, imports });
+    expect(barOnlyDone(jan([]), "ok", false)).toBe(true);
+    expect(barOnlyDone(jan([]), "reading", false)).toBe(false);
+    expect(barOnlyDone(jan([]), "failed", false)).toBe(false);
+    expect(barOnlyDone(jan([]), "ok", true)).toBe(false);
+    const sel = jan([`a:2027-02-01`]);
+    expect(sel.scope).toBe("selected");
+    expect(sel.approve).toEqual({ label: "Approve 1 selected", count: 1 });
+    expect(barOnlyDone(sel, "ok", false)).toBe(false);
+    expect(barActions(sel, "ok", false, false)).toEqual({ approve: true, reject: true });
   });
   it("month labels", () => {
     expect(monthLabel(2026, 11)).toBe("December 2026");

@@ -115,7 +115,7 @@ import { MergeFileDialog } from "./merge-file-dialog";
 import type { ExportPreview } from "@/lib/merge-export-diff";
 import { changesWord, outboundMarks, previewAnswerApplies, previewSummary } from "@/lib/merge-preview-text";
 import { fileChangeMarks, type FileMark, type PendingView } from "@/lib/file-change-marks";
-import { pendingMonthCount, autoOnDecision, fileBarModel, barActions, badgeText, filesText, type BarRead } from "@/lib/file-merge-bar";
+import { pendingMonthCount, autoOnDecision, fileBarModel, barActions, barOnlyDone, badgeText, filesText, type BarRead } from "@/lib/file-merge-bar";
 import { ScheduleApprovalBar } from "./schedule-approval-bar";
 import { decidedText, planFileDecisions, targetCells } from "@/lib/file-change-decide";
 import { barModeOf, monthParam, monthToRestore, plusBangTarget, requestsBeyondCells, selectAllCleanup, selectAllKeys, sameKeys, type BarMode } from "@/lib/approval-bar";
@@ -1290,6 +1290,12 @@ export function ScheduleGrid({
     if (d.handled) autoOnHandled.current = arrivalRef.current;
     if (d.turnOn) setFileChangesShown(true);
   }, [viewKey, pendingRead, fileFrom, fileTo, fileMonthCount, showFileChanges, liveMode, canEdit, setFileChangesShown]);
+  // Card #993 review: turning FM off by hand answers this arrival at once, so a read still on its
+  // way (FM restored on, or turned on before the first read) can't turn it back on.
+  const turnFileChangesOff = useCallback(() => {
+    autoOnHandled.current = arrivalRef.current;
+    setFileChangesShown(false);
+  }, [setFileChangesShown]);
   const fileMarks = useMemo(() => (showFileChanges && !liveMode && pendingView
     ? fileChangeMarks(pendingView, (id) => shiftTypeMap.get(id)?.code ?? "?", (sid, d) => assignmentMap.get(`${sid}:${d}`)?.shiftTypeId ?? null)
     : new Map<string, FileMark>()), [showFileChanges, liveMode, pendingView, shiftTypeMap, assignmentMap]);
@@ -3984,7 +3990,8 @@ export function ScheduleGrid({
     imports: pendingView?.imports ?? [],
   }) : null), [barMode, fileMarks, viewYear, viewMonth, gridStaff, selection, assignmentMap, pendingView]);
   const fileBarActs = fileBar ? barActions(fileBar, pendingReadState, !!pendingView?.truncated, fileBusy) : { approve: false, reject: false };
-  const fileBarEmpty = !!fileBar && pendingReadState === "ok" && !pendingView?.truncated && fileBar.changes === 0;
+  // An empty month offers only Done, unless a selected shown day outside the month holds a change.
+  const fileBarEmpty = !!fileBar && barOnlyDone(fileBar, pendingReadState, !!pendingView?.truncated);
   // Select all: every cell of the shown month, in a shown column, holding an undecided item of the mode.
   const selectAllOwnerRef = useRef<{ mode: BarMode; keys: ReadonlySet<string> } | null>(null);
   const selectAllSet = useMemo(() => selectAllKeys(barMode, {
@@ -4904,7 +4911,7 @@ export function ScheduleGrid({
         {/* Card #648: file changes shown on the schedule; orange with a dashed ring, never like a request. */}
         {canEdit && (
           <button
-            onClick={() => setFileChangesShown(!showFileChanges)}
+            onClick={() => (showFileChanges ? turnFileChangesOff() : setFileChangesShown(true))}
             disabled={liveMode}
             className={["px-3 py-1 text-sm rounded transition-colors disabled:opacity-40", showFileChanges && !liveMode ? "bg-orange-700 hover:bg-orange-600 text-orange-50 outline outline-1 outline-dashed outline-orange-300 -outline-offset-2" : "bg-slate-700 hover:bg-slate-600 text-slate-400"].join(" ")}
             title={liveMode ? "Exit Live to see file changes" : pendingView?.truncated
@@ -5155,7 +5162,7 @@ export function ScheduleGrid({
             onClick: () => void fileDecideRef.current("reject", fileBar.targets),
           }}
           doneTitle="Hide the file changes (FM off). They stay stored until approved or rejected."
-          onDone={() => setFileChangesShown(false)}
+          onDone={turnFileChangesOff}
         />
       )}
 
