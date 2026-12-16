@@ -405,7 +405,8 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
   };
   return { ok: true, review, rows, picks, warnings, live, equal: diff.equal.filter((e) => inRange(e.date)), match, initials: snap.staff.map((p) => p.initials), importKey,
     shown: { listDiffs: diff.listDiffs, staffShown: diff.staffShown.filter((x) => inRange(x.date)), dedShown: diff.dedShown.filter((x) => inRange(x.date)) },
-    remember: memoryOf(a.columns, upload, allHeaders, a.dateCols) };
+    // Card #1022 W1: agreement is checked on the effective choices (the upload's + the file memory's).
+    remember: memoryOf(a.columns, upload, allHeaders, dateCols) };
 }
 
 /** Cards #631 and #629: one key for what a review imported and how it read the file. It hashes the

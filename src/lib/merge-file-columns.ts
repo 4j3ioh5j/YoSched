@@ -12,8 +12,10 @@
  * cannot tell them apart. One date answer per file. The pure parts are tested without a database.
  */
 import type { Prisma } from "@/generated/prisma/client";
+import { advisoryXactLock } from "./advisory-lock";
 import { normalizeHeader, type ColumnTarget, type SheetHeaders } from "./merge-file-match";
 import { layoutTarget, type LayoutTargets } from "./merge-layouts";
+import { MERGE_ALIAS_LOCK_KEY } from "./merge-store";
 
 /** Remembered answers per file (columns and the date answer together). */
 export const FILE_COLUMNS_MAX = 1000;
@@ -77,7 +79,10 @@ export function resolveDateCols(found: readonly SheetHeaders[], stored: readonly
 }
 
 /** What a Show of this upload remembers: every column it answered (parsed, so only live targets),
- *  and its date choice when every sheet it chose for says the same. */
+ *  and its date choice when every sheet with two date columns says the same. `chosen` is the Show's
+ *  EFFECTIVE choice per sheet (the upload's own plus those resolved from the file's memory, card
+ *  #1022 W1): a sheet that answered alone must not overwrite the date another sheet resolves, and a
+ *  sheet with two date columns and no choice at all means no agreement. */
 export function memoryOf(
   raw: Readonly<Record<string, unknown>> | undefined,
   parsed: Readonly<Record<string, ColumnTarget>> | null,
@@ -93,8 +98,9 @@ export function memoryOf(
     seen.add(normalized);
     columns.push({ header: header.trim().replace(/\s+/g, " ").slice(0, FILE_HEADER_MAX), normalized, target });
   }
-  const keys = found.filter((h) => h.headerRow >= 0 && h.dateCols.length > 1 && validChoice(h, chosen)).map((h) => ({ k: dateKeyOf(h, chosen![h.sheet])!, header: h.headers[chosen![h.sheet]] ?? "" }));
-  const agree = keys.length > 0 && keys.every((x) => x.k.normalized === keys[0].k.normalized && x.k.nth === keys[0].k.nth);
+  const asks = found.filter((h) => h.headerRow >= 0 && h.dateCols.length > 1);
+  const keys = asks.filter((h) => validChoice(h, chosen)).map((h) => ({ k: dateKeyOf(h, chosen![h.sheet])!, header: h.headers[chosen![h.sheet]] ?? "" }));
+  const agree = keys.length > 0 && keys.length === asks.length && keys.every((x) => x.k.normalized === keys[0].k.normalized && x.k.nth === keys[0].k.nth);
   const date = agree && keys[0].k.normalized.length <= FILE_HEADER_MAX
     ? { ...keys[0].k, header: keys[0].header.trim().replace(/\s+/g, " ").slice(0, FILE_HEADER_MAX) }
     : null;
@@ -105,6 +111,10 @@ export function memoryOf(
  *  At most FILE_COLUMNS_MAX rows per file: a new header past it is not remembered; known ones update. */
 export async function rememberFileColumns(tx: Prisma.TransactionClient, fileId: string, m: FileMemory | undefined): Promise<void> {
   if (!m || (m.columns.length === 0 && !m.date)) return;
+  // Card #1022 W2 (review #7293): a person answer is written under the name lock, so it never
+  // interleaves with a Pairings change that forgets it (forgetPersonAnswers). Order: the file lock
+  // (taken by the Show), then the name lock; no name-lock holder takes a file lock.
+  if (m.columns.some((c) => c.target.kind === "staff")) await advisoryXactLock(tx, MERGE_ALIAS_LOCK_KEY);
   // One date answer per file: another header's date answer goes.
   if (m.date) await tx.mergeFileColumn.deleteMany({ where: { fileId, role: "date", normalized: { not: m.date.normalized } } });
   const have = await tx.mergeFileColumn.findMany({ where: { fileId }, select: { role: true, normalized: true } });
@@ -125,4 +135,14 @@ export async function rememberFileColumns(tx: Prisma.TransactionClient, fileId: 
   };
   for (const c of m.columns) await put("column", c.header, c.normalized, c.target as Prisma.InputJsonValue);
   if (m.date) await put("date", m.date.header, m.date.normalized, { nth: m.date.nth });
+}
+
+/** Card #1022 W2: a change to what a name text means (Pairings, Settings › File merge other names)
+ *  forgets every file's remembered person answer for a column with that header, so the next upload
+ *  follows the new pairing (or asks). Other kinds of answer stay: a name pairing never yields them.
+ *  Call inside the writer's transaction, holding MERGE_ALIAS_LOCK_KEY. */
+export async function forgetPersonAnswers(tx: Prisma.TransactionClient, texts: readonly string[]): Promise<void> {
+  const normalized = [...new Set(texts.map(normalizeHeader).filter((t) => t !== ""))];
+  if (normalized.length === 0) return;
+  await tx.mergeFileColumn.deleteMany({ where: { role: "column", normalized: { in: normalized }, target: { path: ["kind"], equals: "staff" } } });
 }

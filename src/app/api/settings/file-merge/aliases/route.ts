@@ -5,6 +5,7 @@ import { gated } from "@/lib/write-gate";
 import { actorName, keptStamps } from "@/lib/merge-pairing";
 import { prisma } from "@/lib/prisma";
 import { parseAliases } from "@/lib/merge-layouts";
+import { forgetPersonAnswers } from "@/lib/merge-file-columns";
 import { MERGE_ALIAS_LOCK_KEY, bad, readBody, stale } from "@/lib/merge-store";
 import { nameAliasContext } from "@/lib/merge-alias-context";
 
@@ -53,6 +54,11 @@ async function handlePUT(req: NextRequest) {
       // Card #993 P3c: an unchanged text keeps who remembered it and when; a text this list now
       // assigns is no longer remembered as Don't import (one meaning per text, same lock).
       const rows = keptStamps(existing.filter((a) => a.staffId === staffId), parsed.value, actor);
+      // Card #1022 W2: a text this save adds or removes changes meaning: every file's remembered
+      // person answer for it goes (unchanged texts keep theirs).
+      const before = new Set(existing.filter((a) => a.staffId === staffId).map((a) => a.normalized));
+      const after = new Set(rows.map((r) => r.normalized));
+      await forgetPersonAnswers(tx, [...[...before].filter((n) => !after.has(n)), ...[...after].filter((n) => !before.has(n))]);
       await tx.mergeStaffAlias.deleteMany({ where: { staffId } });
       if (rows.length) {
         await tx.mergeStaffAlias.createMany({ data: rows.map((r) => ({ staffId, ...r })) });

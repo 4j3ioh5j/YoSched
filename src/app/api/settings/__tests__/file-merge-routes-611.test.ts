@@ -90,6 +90,9 @@ vi.mock("@/lib/prisma", () => {
     mergeCodeAlias: delegate("merge_code_aliases"),
     // Card #993 P3c: a list save frees the texts it assigns from Don't import.
     mergeSkipText: delegate("merge_skip_texts"),
+    // Card #1022 W2: a name change forgets files' remembered person answers (behavior: real-DB test
+    // merge-file-columns-pairing-1022; this in-memory table stays empty).
+    mergeFileColumn: delegate("merge_file_columns"),
     staff: delegate("staff"),
     shiftType: delegate("shift_types"),
     printAggregateColumn: delegate("print_aggregate_columns"),

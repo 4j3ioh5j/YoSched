@@ -82,6 +82,14 @@ describe("memoryOf (what a Show remembers)", () => {
     expect(memoryOf(undefined, null, found, undefined)).toEqual({ columns: [], date: null });
     expect(memoryOf(undefined, null, found, { JAN: 1 }).date).toBeNull(); // not a date column
   });
+  it("card #1022 W1: a sheet with two date columns and no choice means no agreement (no date remembered)", () => {
+    // Before: JAN's choice alone was remembered while FEB (no choice here) was not checked.
+    expect(memoryOf(undefined, null, found, { JAN: 2 }).date).toBeNull();
+    expect(memoryOf(undefined, null, found, { JAN: 2, FEB: 2 }).date).toEqual({ normalized: "DATE", nth: 1, header: "DATE" });
+    // A sheet with one date column (or no header row) takes no part.
+    const one = [found[0], sheet("MAR", ["DATE", "AB"], [0]), { ...sheet("NOTES", ["x"], []), headerRow: -1 }];
+    expect(memoryOf(undefined, null, one, { JAN: 0 }).date).toEqual({ normalized: "DATE", nth: 0, header: "DATE" });
+  });
   it("a header longer than the limit is not remembered", () => {
     const long = "H".repeat(FILE_HEADER_MAX + 1);
     expect(memoryOf({ [long]: {} }, { [long]: { kind: "ignore" } }, [], undefined).columns).toEqual([]);

@@ -13,6 +13,7 @@ import { ALIAS_MAX, parseAliases, parseCodeAliases } from "@/lib/merge-layouts";
 import { MERGE_ALIAS_LOCK_KEY, MERGE_CODE_ALIAS_LOCK_KEY } from "@/lib/merge-store";
 import { codeAliasContext, nameAliasContext } from "@/lib/merge-alias-context";
 import { MERGE_SKIP, SKIP_TEXTS_MAX } from "@/lib/merge-skip";
+import { forgetPersonAnswers } from "@/lib/merge-file-columns";
 
 type Tx = Prisma.TransactionClient;
 export type PairingKind = "code" | "name";
@@ -103,6 +104,8 @@ export async function setPairing(tx: Tx, a: { kind: PairingKind; text: string; t
     const parsed = parseAliases(to, [...mine, text], people, headers);
     if (!parsed.ok) throw new PairingRefused(parsed.error);
   }
+  // Card #1022 W2: a file's remembered "this column is person X" for the text goes too.
+  await forgetPersonAnswers(tx, [key]);
   // Also drops the text from someone no longer on the staff list: it was not theirs to keep.
   await tx.mergeStaffAlias.deleteMany({ where: { normalized: key } });
   await tx.mergeSkipText.deleteMany({ where: { kind, normalized: key } });

@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import { NextResponse } from "next/server";
 import { startTestPg, type TestPg } from "./pg-harness";
-import { MERGE_SETTINGS_DEFAULTS, readLimitsFrom } from "../merge-settings";
+import ExcelJS from "exceljs";
+import { MERGE_SETTINGS_DEFAULTS, readLimitsFrom, type MergeSettings } from "../merge-settings";
 import { headerSignature } from "../merge-layouts";
 import { readCatalog, appliedMigrations, buildPayload, replaceAll, type Db } from "../backup/engine";
 import { linkedLogins, reconcileLogins } from "../backup/logins-restore";
@@ -36,8 +37,8 @@ async function inSchedule<T>(fn: () => Promise<T>): Promise<T> {
   const { gateFor } = await import("@/lib/write-gate");
   return gateFor(SID).shared(() => runInScheduleId(SID, fn));
 }
-type Up = { fileId: string; text: string; columns?: Record<string, unknown>; dateCols?: Record<string, number> };
-const base = (u: Up) => ({ fileName: "Shared.csv", bytes: csv(u.text), range: RANGE, fileId: u.fileId, settings: MERGE_SETTINGS_DEFAULTS, columns: u.columns, dateCols: u.dateCols });
+type Up = { fileId: string; text?: string; bytes?: Uint8Array; fileName?: string; settings?: MergeSettings; columns?: Record<string, unknown>; dateCols?: Record<string, number> };
+const base = (u: Up) => ({ fileName: u.fileName ?? "Shared.csv", bytes: u.bytes ?? csv(u.text!), range: RANGE, fileId: u.fileId, settings: u.settings ?? MERGE_SETTINGS_DEFAULTS, columns: u.columns, dateCols: u.dateCols });
 async function review(u: Up) {
   const { runReview } = await import("../merge-review-run");
   const r = await inSchedule(() => runReview({ ...base(u), mayRemember: true }));
@@ -184,6 +185,43 @@ describe("the date column is remembered per file (card #1021, review #7281 W1)",
     expect(await show({ fileId: "mf2", text: TWO })).toMatchObject({ ok: true });
     // The upload's own choice still wins over the memory (column 0 holds February: nothing in range).
     await expect(review({ fileId: "mf2", text: TWO, dateCols: { [sheet]: 0 } })).rejects.toThrow(/no dated rows in the chosen dates/);
+  }, 60_000);
+});
+
+describe("the remembered date column across sheets (card #1022 W1, review #7287)", () => {
+  // DATE and FECHA are both date headers. Sheet One has DATE + FECHA (no second DATE), so a memory
+  // of "the second DATE" does not resolve it: One asks. Sheet Two has DATE, DATE: the memory resolves
+  // it to its second DATE (January); its first DATE holds February.
+  const SETTINGS: MergeSettings = { ...MERGE_SETTINGS_DEFAULTS, dateHeaders: ["DATE", "FECHA"] };
+  async function book(): Promise<Uint8Array> {
+    const w = new ExcelJS.Workbook();
+    const one = w.addWorksheet("One");
+    for (const r of [["DATE", "AB", "FECHA"], ["2027-01-04", "D", "2027-01-04"], ["2027-01-05", "E", "2027-01-05"]]) one.addRow(r);
+    const two = w.addWorksheet("Two");
+    for (const r of [["DATE", "AB", "DATE"], ["2027-02-01", "D", "2027-01-04"], ["2027-02-02", "E", "2027-01-05"]]) two.addRow(r);
+    return new Uint8Array(await w.xlsx.writeBuffer());
+  }
+  it("choosing One's first DATE while Two resolves the second DATE remembers no date: Two keeps its column", async () => {
+    const bytes = await book();
+    const up = { fileId: "mf2", fileName: "Two dates.xlsx", bytes, settings: SETTINGS };
+    await q(`INSERT INTO public.merge_file_columns (id, "fileId", role, header, normalized, target, "updatedAt") VALUES ('d1', 'mf2', 'date', 'DATE', 'DATE', '{"nth": 1}', now())`);
+    const first = await review(up);
+    expect(first.resolvedDateCols).toEqual({ Two: 2 });
+    // One asks; the answer is its first DATE (DATE, nth 0): it disagrees with Two's (DATE, nth 1).
+    expect(await show({ ...up, dateCols: { One: 0 }, columns: { FECHA: { kind: "ignore" }, DATE: { kind: "ignore" } } })).toMatchObject({ ok: true });
+    expect((await memory("mf2")).filter((r) => r.role === "date")).toEqual([{ role: "date", header: "DATE", normalized: "DATE", target: { nth: 1 } }]);
+    // Before #1022 the memory became (DATE, nth 0) and Two silently moved to its February column.
+    const again = await review(up);
+    expect(again.resolvedDateCols).toEqual({ Two: 2 });
+  }, 60_000);
+  it("the mirror case: One resolves from memory (FECHA), Two asks; Two's answer disagrees, so FECHA stays", async () => {
+    const bytes = await book();
+    const up = { fileId: "mf2", fileName: "Two dates.xlsx", bytes, settings: SETTINGS };
+    await q(`INSERT INTO public.merge_file_columns (id, "fileId", role, header, normalized, target, "updatedAt") VALUES ('d1', 'mf2', 'date', 'FECHA', 'FECHA', '{"nth": 0}', now())`);
+    const first = await review(up);
+    expect(first.resolvedDateCols).toEqual({ One: 2 });
+    expect(await show({ ...up, dateCols: { Two: 2 }, columns: { FECHA: { kind: "ignore" }, DATE: { kind: "ignore" } } })).toMatchObject({ ok: true });
+    expect((await memory("mf2")).filter((r) => r.role === "date")).toEqual([{ role: "date", header: "FECHA", normalized: "FECHA", target: { nth: 0 } }]);
   }, 60_000);
 });
 
