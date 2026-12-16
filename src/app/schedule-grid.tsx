@@ -115,6 +115,8 @@ import { MergeFileDialog } from "./merge-file-dialog";
 import type { ExportPreview } from "@/lib/merge-export-diff";
 import { changesWord, outboundMarks, previewAnswerApplies, previewSummary } from "@/lib/merge-preview-text";
 import { fileChangeMarks, type FileMark, type PendingView } from "@/lib/file-change-marks";
+import { pendingMonthCount, autoOnDecision, fileBarModel, barActions, badgeText, filesText, type BarRead } from "@/lib/file-merge-bar";
+import { ScheduleApprovalBar } from "./schedule-approval-bar";
 import { decidedText, planFileDecisions, targetCells } from "@/lib/file-change-decide";
 import { barModeOf, monthParam, monthToRestore, plusBangTarget, requestsBeyondCells, selectAllCleanup, selectAllKeys, sameKeys, type BarMode } from "@/lib/approval-bar";
 import { ConfirmGate, type ConfirmAsk } from "@/lib/confirm-gate";
@@ -632,7 +634,10 @@ export function ScheduleGrid({
     setShowFileChanges(on);
     try { schedSet(localStorage, "yosched:showFileChanges", String(on)); } catch { /* private mode / quota */ }
   }, []);
-  const [pendingRead, setPendingRead] = useState<{ from: string; to: string; view: PendingView | null } | null>(null);
+  // Card #993: `arrival` is the arrival at a month (load or month change) during which the read was started.
+  const [pendingRead, setPendingRead] = useState<{ from: string; to: string; view: PendingView | null; arrival: number } | null>(null);
+  // Card #993: a 403 (the merge setting's extra permission) stops the reads made with FM off.
+  const [pendingForbidden, setPendingForbidden] = useState(false);
   // Bumped when the merge window stores new changes, so the marks are read again.
   const [fileRefresh, setFileRefresh] = useState(0);
   // Card #343: show on screen only the columns the print / PDF / Excel output shows (one
@@ -1241,26 +1246,50 @@ export function ScheduleGrid({
     for (const st of shiftTypes) map.set(st.id, st);
     return map;
   }, [shiftTypes]);
-  // Card #648: the pending file changes of the shown days. Read only while FM is on, outside Live,
-  // for someone who may merge; a reply for other days, or after FM was turned off, is dropped.
+  // Card #648: the pending file changes of the shown days, outside Live, for someone who may merge;
+  // a reply for other days is dropped. Card #993: read with FM off too (the FM count and FM turning
+  // itself on), unless the server said this user may not merge.
   const fileFrom = renderDates[0];
   const fileTo = renderDates[renderDates.length - 1];
+  // Card #993: each arrival at a month (load or month change) gets its own number, so A → B → A
+  // never reuses a read from the first visit. Declared before the read, so a read started in the
+  // same commit as a month change carries the new number.
+  const arrivalRef = useRef(0);
+  useEffect(() => { arrivalRef.current++; }, [viewKey]);
   useEffect(() => {
-    if (!showFileChanges || liveMode || !canEdit) return; // the marks below ignore an earlier read
+    if (liveMode || !canEdit || (!showFileChanges && pendingForbidden)) return; // the marks below ignore an earlier read
     let live = true;
     const ac = new AbortController();
+    const arrival = arrivalRef.current;
     void (async () => {
       try {
         const r = await fetch(`/api/schedule/merge/pending?start=${fileFrom}&end=${fileTo}`, { signal: ac.signal });
         const b = await r.json().catch(() => null);
         if (!live) return;
-        setPendingRead({ from: fileFrom, to: fileTo, view: r.ok && b ? (b as PendingView) : null });
-      } catch { if (live) setPendingRead({ from: fileFrom, to: fileTo, view: null }); }
+        if (r.status === 403) setPendingForbidden(true);
+        setPendingRead({ from: fileFrom, to: fileTo, view: r.ok && b ? (b as PendingView) : null, arrival });
+      } catch { if (live) setPendingRead({ from: fileFrom, to: fileTo, view: null, arrival }); }
     })();
     return () => { live = false; ac.abort(); };
-  }, [showFileChanges, liveMode, canEdit, fileFrom, fileTo, fileRefresh]);
+  }, [showFileChanges, liveMode, canEdit, fileFrom, fileTo, fileRefresh, pendingForbidden]);
   // Only a read of exactly the shown days counts (a month change shows nothing until its own read).
   const pendingView = pendingRead && pendingRead.from === fileFrom && pendingRead.to === fileTo ? pendingRead.view : null;
+  // Card #993: what the bar may say. Only a good read of exactly the shown days says "none waiting".
+  const pendingReadState: BarRead = !pendingRead || pendingRead.from !== fileFrom || pendingRead.to !== fileTo ? "reading" : pendingRead.view ? "ok" : "failed";
+  // Card #993: the FM button's count, the viewed month's people-and-days with a waiting change (every column).
+  const fileMonthCount = useMemo(() => (liveMode || !canEdit ? null : pendingMonthCount(pendingView, viewYear, viewMonth)), [liveMode, canEdit, pendingView, viewYear, viewMonth]);
+  // Card #993: FM turns itself on once per arrival at a month with waiting changes, from a read
+  // started during that arrival; turning it off sticks until the next arrival. An arrival in Live is used up.
+  const autoOnHandled = useRef<number | null>(null);
+  useEffect(() => {
+    const d = autoOnDecision({
+      arrival: arrivalRef.current, handled: autoOnHandled.current,
+      readArrival: pendingRead && pendingRead.from === fileFrom && pendingRead.to === fileTo ? pendingRead.arrival : null,
+      count: fileMonthCount, fmOn: showFileChanges, liveMode, canEdit,
+    });
+    if (d.handled) autoOnHandled.current = arrivalRef.current;
+    if (d.turnOn) setFileChangesShown(true);
+  }, [viewKey, pendingRead, fileFrom, fileTo, fileMonthCount, showFileChanges, liveMode, canEdit, setFileChangesShown]);
   const fileMarks = useMemo(() => (showFileChanges && !liveMode && pendingView
     ? fileChangeMarks(pendingView, (id) => shiftTypeMap.get(id)?.code ?? "?", (sid, d) => assignmentMap.get(`${sid}:${d}`)?.shiftTypeId ?? null)
     : new Map<string, FileMark>()), [showFileChanges, liveMode, pendingView, shiftTypeMap, assignmentMap]);
@@ -3886,6 +3915,8 @@ export function ScheduleGrid({
   // checks everything again. Unseen rule warnings are confirmed once and sent back as seen. Written
   // cells reload the page (as a merge does); otherwise the marks are read again.
   const fileDeciding = useRef(false);
+  // Card #993: the same, for rendering (the bar's buttons are off while a decision is on its way).
+  const [fileBusy, setFileBusy] = useState(false);
   const FILE_WROTE_IN_LIVE = "The file changes were written to the schedule. Leave Live mode and reload the page to see them.";
   // Card #841: the rule warning is YoSched's own dialog, bound to the operation's own check (alive).
   const fileSendDeps = useCallback((alive: () => boolean): SendDeps => ({
@@ -3896,13 +3927,15 @@ export function ScheduleGrid({
     confirm: (text) => confirmGate.ask(text, alive),
     key: () => crypto.randomUUID(),
   }), [confirmGate]);
-  const handleFileDecide = useCallback(async (action: "approve" | "reject") => {
+  // Card #993: the bar passes its own cells (the month's changes in shown columns, or the selection's).
+  const handleFileDecide = useCallback(async (action: "approve" | "reject", only?: readonly { staffId: string; date: string }[]) => {
     if (fileDeciding.current || liveModeRef.current || !canEdit) return;
-    const cells = targetCells(selection, activeCol, activeRow);
+    const cells = only ?? targetCells(selection, activeCol, activeRow);
     // Classed against what the page shows now: a change that became a conflict needs a choice.
     const plan = planFileDecisions(fileMarks, cells, action, (sid, d) => assignmentMap.get(`${sid}:${d}`)?.shiftTypeId ?? null);
     if (plan.batches.length === 0) { setPasteToast(plan.needChoice ? decidedText({}, plan.needChoice) : "No file change to decide in the selected cells."); return; }
     fileDeciding.current = true;
+    setFileBusy(true);
     // Checked before every prompt and send, and while the dialog is open: FM off, Live, another month.
     const alive = () => printMountedRef.current && !liveModeRef.current && showFileChangesRef.current && viewKeyRef.current === viewKey;
     let r: Awaited<ReturnType<typeof sendFileBatches>>;
@@ -3910,6 +3943,7 @@ export function ScheduleGrid({
       r = await sendFileBatches(plan.batches, fileSendDeps(alive), alive);
     } finally {
       fileDeciding.current = false;
+      setFileBusy(false);
     }
     // The page was left while the reply was on its way: nothing to show, and no reload of the next page (review #3853).
     if (!printMountedRef.current) return;
@@ -3940,6 +3974,17 @@ export function ScheduleGrid({
     if (barMode === "file") void fileDecideRef.current(yes ? "approve" : "reject");
     else if (barMode === "requests") void requestApproveRef.current(yes ? "approved" : "declined");
   }, [barMode]);
+  // Card #993: the orange FM bar. Its buttons act on the selection's file changes, else on the
+  // month's in the shown columns; the counts follow the decision's own rule.
+  const fileBar = useMemo(() => (barMode === "file" ? fileBarModel({
+    marks: fileMarks, year: viewYear, month: viewMonth,
+    shownStaffIds: gridStaff.map((p) => p.id),
+    selection,
+    nowOf: (sid, d) => assignmentMap.get(`${sid}:${d}`)?.shiftTypeId ?? null,
+    imports: pendingView?.imports ?? [],
+  }) : null), [barMode, fileMarks, viewYear, viewMonth, gridStaff, selection, assignmentMap, pendingView]);
+  const fileBarActs = fileBar ? barActions(fileBar, pendingReadState, !!pendingView?.truncated, fileBusy) : { approve: false, reject: false };
+  const fileBarEmpty = !!fileBar && pendingReadState === "ok" && !pendingView?.truncated && fileBar.changes === 0;
   // Select all: every cell of the shown month, in a shown column, holding an undecided item of the mode.
   const selectAllOwnerRef = useRef<{ mode: BarMode; keys: ReadonlySet<string> } | null>(null);
   const selectAllSet = useMemo(() => selectAllKeys(barMode, {
@@ -4011,6 +4056,7 @@ export function ScheduleGrid({
     const p = filePanelRef.current;
     if (!p || fileDeciding.current || liveModeRef.current) return;
     fileDeciding.current = true;
+    setFileBusy(true);
     setFilePanelState({ ...p, busy: true, message: null });
     let r: Awaited<ReturnType<typeof sendFileBatches>>;
     try {
@@ -4019,6 +4065,7 @@ export function ScheduleGrid({
       r = await sendFileBatches(action.batches, fileSendDeps(alive), alive);
     } finally {
       fileDeciding.current = false;
+      setFileBusy(false);
     }
     if (!printMountedRef.current) return;
     if (r.wrote) {
@@ -4865,48 +4912,40 @@ export function ScheduleGrid({
               : "File merge (FM): show or hide changes from a merged file (Merge with a file → Show on the schedule)"}
           >
             FM
+            {/* Card #993: how many people-and-days of this month have a waiting file change. */}
+            {badgeText(fileMonthCount) && (
+              <span data-fm-count className="ml-1 rounded-full bg-amber-400 px-1.5 text-[10px] font-bold text-slate-900">{badgeText(fileMonthCount)}</span>
+            )}
           </button>
         )}
-        {/* Card #842: how many cells "Download the merged file" will change (teal "code →" marks). */}
-        {canEdit && showFileChanges && !liveMode && (outbound || outboundNote) && (
-          <span data-out-summary className="text-xs text-teal-300" title={outbound ? previewSummary(outbound.preview) : undefined}>
-            {outboundNote ?? `File: ${changesWord(outbound!.preview.total)}${outbound!.preview.truncated ? " (not all marked)" : ""}`}
-          </span>
-        )}
-        {/* Card #841: the approval bar, for file merge (FM, orange) or requests (violet); FM wins when both are on.
+        {/* Card #841: the approval bar for requests (violet); card #993: file merge (FM) has its own orange bar under the toolbar, and FM wins when both are on.
             Approve (+) and Reject (!) act on the selected cells only; Select all selects every cell of the
             shown month holding an undecided item of that kind, and goes away with its mode. */}
-        {barMode && (
+        {barMode === "requests" && (
           <>
             <button
               onClick={toggleSelectAll}
               disabled={!allSelected && selectAllSet.size === 0}
-              className={["px-3 py-1 text-sm rounded transition-colors disabled:opacity-50", barMode === "file" ? "bg-slate-700 hover:bg-slate-600 text-orange-200" : "bg-slate-700 hover:bg-slate-600 text-violet-200"].join(" ")}
-              title={allSelected ? "Clear the selection" : barMode === "file"
-                ? "Select every cell of this month with a file change, in the columns shown"
-                : "Select every cell of this month with a pending request, in the columns shown"}
+              className="px-3 py-1 text-sm rounded transition-colors disabled:opacity-50 bg-slate-700 hover:bg-slate-600 text-violet-200"
+              title={allSelected ? "Clear the selection" : "Select every cell of this month with a pending request, in the columns shown"}
             >
               {allSelected ? "Deselect all" : `Select all (${selectAllSet.size})`}
             </button>
             <button
               onClick={() => barDecide(true)}
               disabled={!barTarget}
-              className={["px-3 py-1 text-sm rounded transition-colors disabled:opacity-50", barMode === "file" ? "bg-orange-800 hover:bg-orange-700 text-orange-50" : "bg-violet-800 hover:bg-violet-700 text-violet-50"].join(" ")}
-              title={barMode === "file"
-                ? "Take the file's value in the selected cells (+). Files that disagree, and changes made on both sides, need a choice."
-                : "Approve every pending request in the selected cells (+). A request is approved as a whole, its days outside the selection too."}
+              className="px-3 py-1 text-sm rounded transition-colors disabled:opacity-50 bg-violet-800 hover:bg-violet-700 text-violet-50"
+              title="Approve every pending request in the selected cells (+). A request is approved as a whole, its days outside the selection too."
             >
-              {barMode === "file" ? "Approve file changes" : "Approve requests"}
+              Approve requests
             </button>
             <button
               onClick={() => barDecide(false)}
               disabled={!barTarget}
-              className={["px-3 py-1 text-sm rounded transition-colors disabled:opacity-50 bg-slate-700 hover:bg-slate-600", barMode === "file" ? "text-orange-200" : "text-violet-200"].join(" ")}
-              title={barMode === "file"
-                ? "Keep YoSched's value in the selected cells and remember it for this file (!)"
-                : "Deny every pending request in the selected cells (!). A request is denied as a whole, its days outside the selection too."}
+              className="px-3 py-1 text-sm rounded transition-colors disabled:opacity-50 bg-slate-700 hover:bg-slate-600 text-violet-200"
+              title="Deny every pending request in the selected cells (!). A request is denied as a whole, its days outside the selection too."
             >
-              {barMode === "file" ? "Reject file changes" : "Reject requests"}
+              Reject requests
             </button>
           </>
         )}
@@ -5080,6 +5119,45 @@ export function ScheduleGrid({
           </button>
         </div>
       </div>
+
+      {/* Card #993: the orange FM bar: what's waiting this month and Approve / Reject / Done. */}
+      {barMode === "file" && fileBar && (
+        <ScheduleApprovalBar
+          tone="file"
+          lead={<>{filesText(fileBar.files) ?? "File merge"} <span className="font-normal text-orange-300/80">· {fileBar.month}</span></>}
+          pills={pendingReadState !== "ok" ? [] : [
+            ...(fileBar.changes > 0 ? [{ text: fileBar.changes === 1 ? "1 change" : `${fileBar.changes} changes` }] : []),
+            ...(fileBar.needChoice > 0 ? [{ text: `${fileBar.needChoice} need${fileBar.needChoice === 1 ? "s" : ""} a choice`, warn: true, title: "Approve skips these: click the small orange code in the cell to choose" }] : []),
+          ]}
+          note={<>
+            {pendingReadState === "reading" ? "Reading file changes…"
+              : pendingReadState === "failed" ? "Could not read the file changes. Turn FM off and on to try again."
+              : pendingView?.truncated ? "Too many to show at once: select cells and approve a part at a time."
+              : fileBar.changes === 0 && fileBar.hidden === 0 ? `No file changes waiting in ${fileBar.month}.`
+              : fileBar.scope === "all" && fileBar.changes > 0 ? "The buttons act on the columns shown." : null}
+            {pendingReadState === "ok" && fileBar.hidden > 0 && <span className="ml-2">+{fileBar.hidden} in hidden columns (not included)</span>}
+            {/* Card #842: how many cells "Download the merged file" will change (teal "code →" marks). */}
+            {(outbound || outboundNote) && (
+              <span data-out-summary className="ml-2 text-teal-300" title={outbound ? previewSummary(outbound.preview) : undefined}>
+                {outboundNote ?? `File: ${changesWord(outbound!.preview.total)}${outbound!.preview.truncated ? " (not all marked)" : ""}`}
+              </span>
+            )}
+          </>}
+          // An empty month (a good, whole read with nothing in the shown columns) offers only Done.
+          approve={fileBarEmpty ? undefined : {
+            label: fileBar.approve.label, enabled: fileBarActs.approve,
+            title: "Take the file's value in these cells (+). Files that disagree, and changes made on both sides, need a choice.",
+            onClick: () => void fileDecideRef.current("approve", fileBar.targets),
+          }}
+          reject={fileBarEmpty ? undefined : {
+            label: fileBar.reject.label, enabled: fileBarActs.reject,
+            title: "Keep YoSched's value in these cells and remember it for this file (!)",
+            onClick: () => void fileDecideRef.current("reject", fileBar.targets),
+          }}
+          doneTitle="Hide the file changes (FM off). They stay stored until approved or rejected."
+          onDone={() => setFileChangesShown(false)}
+        />
+      )}
 
       {/* Live mode banner (#231). S2: parity readout + Accept/Cancel + sandbox
           revert/advance arrows (disabled until edits exist in S3). */}

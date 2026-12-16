@@ -37,7 +37,8 @@ describe("deciding file changes on the grid", () => {
   });
   it("a reply that arrives after the page is gone does nothing (no reload of the next page; review #3853)", () => {
     const after = fn.slice(fn.indexOf("fileDeciding.current = false;"));
-    expect(after).toMatch(/^fileDeciding\.current = false;\s*\}\s*(\/\/[^\n]*\n\s*)?if \(!printMountedRef\.current\) return;/);
+    // Card #993: the reactive busy flag clears beside the ref.
+    expect(after).toMatch(/^fileDeciding\.current = false;\s*setFileBusy\(false\);\s*\}\s*(\/\/[^\n]*\n\s*)?if \(!printMountedRef\.current\) return;/);
     expect(after.indexOf("if (!printMountedRef.current) return;")).toBeLessThan(after.indexOf("window.location.reload()"));
   });
   it("a refusal reads the marks again", () => {

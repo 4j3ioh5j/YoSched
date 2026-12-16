@@ -14,12 +14,14 @@ describe("the bar", () => {
   it("has one mode, named apart from request entry (\"/\"), and FM wins", () => {
     expect(grid).toContain("const barMode = barModeOf({ canEdit, liveMode, showFileChanges, showRequests });");
   });
-  it("shows Select all / Deselect all and Approve / Reject worded for the mode", () => {
+  it("shows Select all / Deselect all and Approve / Reject for requests only (card #993: FM has its own bar)", () => {
     const bar = body(grid, "{/* Card #841: the approval bar", "{/* Card #841: end of the approval bar */}");
-    expect(bar).toMatch(/^\{\/\* Card #841: the approval bar[\s\S]*?\*\/\}\n\s*\{barMode && \(/);
+    expect(bar).toMatch(/^\{\/\* Card #841: the approval bar[\s\S]*?\*\/\}\n\s*\{barMode === "requests" && \(/);
     expect(bar).toContain('allSelected ? "Deselect all" : `Select all (${selectAllSet.size})`');
-    expect(bar).toContain('barMode === "file" ? "Approve file changes" : "Approve requests"');
-    expect(bar).toContain('barMode === "file" ? "Reject file changes" : "Reject requests"');
+    expect(bar).toMatch(/>\s*Approve requests\s*</);
+    expect(bar).toMatch(/>\s*Reject requests\s*</);
+    expect(bar).not.toContain('barMode === "file"');
+    expect(bar).not.toMatch(/file changes/i);
     expect(bar).toContain("onClick={() => barDecide(true)}");
     expect(bar).toContain("onClick={() => barDecide(false)}");
     // Approve and Reject act on the selection only: nothing to act on, nothing to click.
@@ -142,7 +144,7 @@ describe("the month in the page address", () => {
 
 describe("FL is now FM (File merge)", () => {
   it("on the toolbar, the place marks and the merge window", () => {
-    expect(grid).toMatch(/>\s*FM\s*</);
+    expect(grid).toMatch(/>\s*FM\s*(<|\{)/);
     expect(grid).not.toMatch(/>\s*FL\s*</);
     expect(grid).toContain("`FM ${p.keys.length}`");
     expect(grid).not.toContain("`FL ");

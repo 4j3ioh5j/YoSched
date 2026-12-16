@@ -9,14 +9,14 @@ const body = (src: string, start: string, end: string) => { const i = src.indexO
 
 describe("the grid's FM toggle (card #841: was FL)", () => {
   it("is a button beside RQ, remembered per browser, restored after hydration (not in useState's initializer)", () => {
-    expect(grid).toMatch(/>\s*FM\s*</);
+    expect(grid).toMatch(/>\s*FM\s*(<|\{)/);
     expect(grid).toContain('"yosched:showFileChanges"');
     expect(grid).not.toMatch(/useState\([^)]*\n?[^)]*yosched:showFileChanges/);
     expect(grid.indexOf(">\n            FM")).toBeGreaterThan(grid.indexOf("RQ{showRequests"));
   });
-  it("reads the pending changes of the shown days only while on, outside Live, for an editor; a stale reply is dropped", () => {
-    const e = body(grid, "// Card #648: the pending file changes", "}, [");
-    expect(e).toMatch(/if \(!showFileChanges \|\| liveMode \|\| !canEdit\)/);
+  it("reads the pending changes of the shown days outside Live, for an editor (card #993: FM off too, unless refused); a stale reply is dropped", () => {
+    const e = body(grid, "const arrival = arrivalRef.current;", "}, [");
+    expect(grid).toContain("if (liveMode || !canEdit || (!showFileChanges && pendingForbidden)) return; // the marks below ignore an earlier read");
     expect(e).toContain("/api/schedule/merge/pending?start=");
     expect(e).toMatch(/return \(\) => \{ live = false; ac\.abort\(\); \};/);
     expect(e).toMatch(/if \(!live\) return;/);
