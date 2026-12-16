@@ -124,21 +124,24 @@ export class SaveLedger {
  * Card #1023 (review #7311 W): a Save's reply, settled into the ledger. The body is read FIRST: until it
  * is, the batch stays on its way, so a close while a 409's body is still arriving reports the whole
  * batch (a 409's rows are always among the batch's). Then a 409's rows are recorded as changed elsewhere
- * (review #7307), and only then is the batch settled. Returns the body (null if unreadable) and the
- * 409's rows.
+ * (review #7307), and only then is the batch settled. A refusal whose body can't be read settles as
+ * "unknown" (card #1024): it keeps the batch. Returns the body (null if unreadable) and the 409's rows.
  */
 export async function settleReply(
   ledger: SaveLedger, token: number,
   res: { ok: boolean; status: number; json(): Promise<unknown> },
   refusedStatuses: readonly number[],
 ): Promise<{ body: { error?: string; stale?: unknown; refused?: { kind: PairingKind; normalized: string } } | null; stale: ChangedPairing[] }> {
-  const body = (await res.json().catch(() => null)) as { error?: string; stale?: unknown; refused?: { kind: PairingKind; normalized: string } } | null;
+  const read = await res.json().catch(() => null);
+  // Card #1024 (review #7316 W): only a body that reads as an object makes a refusal known. One cut
+  // off (or not JSON at all) may not be the server's answer: the batch counts as maybe saved.
+  const body = (read && typeof read === "object" && !Array.isArray(read) ? read : null) as { error?: string; stale?: unknown; refused?: { kind: PairingKind; normalized: string } } | null;
   const raw = res.status === 409 && body && Array.isArray(body.stale) ? (body.stale as unknown[]) : [];
   const stale = raw.flatMap((x) => {
     const r = x as { kind?: unknown; normalized?: unknown } | null;
     return r && (r.kind === "code" || r.kind === "name") && typeof r.normalized === "string" ? [{ kind: r.kind, normalized: r.normalized } as ChangedPairing] : [];
   });
   ledger.changedElsewhere(stale);
-  ledger.settle(token, res.ok ? "saved" : refusedStatuses.includes(res.status) ? "refused" : "unknown");
+  ledger.settle(token, res.ok ? "saved" : refusedStatuses.includes(res.status) && body ? "refused" : "unknown");
   return { body, stale };
 }

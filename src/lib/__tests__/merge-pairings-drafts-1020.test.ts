@@ -235,11 +235,29 @@ describe("card #1023 (review #7311): a Save's reply is settled only after its bo
     }
   });
 
-  it("an unreadable body still settles; a 409's malformed rows are ignored; stale rows only from a 409", async () => {
+  it("card #1024 (review #7316 W): a refusal whose body can't be read is not known to be a refusal: the batch is kept", async () => {
+    for (const status of REFUSED) {
+      const l = new SaveLedger();
+      const bad = await settleReply(l, l.start([X]), { ok: false, status, json: () => Promise.reject(new Error("cut off")) }, REFUSED);
+      expect(bad.body, String(status)).toBeNull();
+      expect(bad.stale).toEqual([]);
+      expect(keys(l), String(status)).toEqual(["name|VISITOR"]);
+    }
+    // a refusal that reads (even an empty object) is a refusal
     const l = new SaveLedger();
-    const bad = settleReply(l, l.start([X]), { ok: false, status: 409, json: () => Promise.reject(new Error("cut off")) }, REFUSED);
-    expect((await bad).body).toBeNull();
+    const t = l.start([X]);
+    await settleReply(l, t, { ok: false, status: 409, json: async () => ({}) }, REFUSED);
     expect(l.report()).toEqual([]);
+    // a body that is not an object (null, text) is unreadable too
+    for (const junk of [null, "stale", 42]) {
+      const l3 = new SaveLedger();
+      await settleReply(l3, l3.start([X]), { ok: false, status: 409, json: async () => junk }, REFUSED);
+      expect(keys(l3), String(junk)).toEqual(["name|VISITOR"]);
+    }
+  });
+
+  it("a 409's malformed rows are ignored; stale rows only from a 409", async () => {
+    const l = new SaveLedger();
     const odd = await settleReply(l, l.start([Y]), { ok: false, status: 409, json: async () => ({ stale: [null, { kind: "x", normalized: "Q" }, { kind: "code", normalized: 7 }, { kind: "code", normalized: "PREOP" }] }) }, REFUSED);
     expect(odd.stale).toEqual([{ kind: "code", normalized: "PREOP" }]);
     const l2 = new SaveLedger();
