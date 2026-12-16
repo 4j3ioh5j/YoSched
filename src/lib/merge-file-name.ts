@@ -141,10 +141,12 @@ export function resolveIdentity(a: {
   made?: readonly { id: string; name: string }[];
 }) {
   const files = a.start?.files ?? [];
+  // Review #7054: the browser's own name matching (fallback) knows the files made here too.
+  const known = [...files, ...(a.made ?? []).filter((m) => !files.some((f) => f.id === m.id))];
   const autoName = a.uploadName === null ? "" : autoFileName(a.uploadName, a.start?.fileNamePattern ?? DEFAULT_FILE_NAME_PATTERN);
   const auto: FileIdentity | null = a.uploadName === null || !a.ident ? null
     : a.ident.value !== "fallback" ? a.ident.value
-    : a.start ? recognizeFile({ uploadName: a.uploadName, autoName, exports: [], hashed: [], files }) : null;
+    : a.start ? recognizeFile({ uploadName: a.uploadName, autoName, exports: [], hashed: [], files: known }) : null;
   const c = a.choice;
   // Review #7034: a file the server recognized is trusted even when /start does not list it.
   // Review #7042: so is a file chosen or made here (Show on the schedule / Apply) after /start was read.

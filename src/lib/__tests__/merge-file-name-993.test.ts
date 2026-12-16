@@ -250,6 +250,20 @@ describe("resolveIdentity", () => {
       .toEqual([{ id: "f1", name: "Other" }, { id: "f7", name: "Roster" }]);
     expect(resolveIdentity({ uploadName: "Roster.xlsx", ident: null, choice: { fileId: "f1", name: "", by: "user" }, start: null, made }).fileChoices).toEqual([{ id: "f7", name: "Roster" }]);
   });
+  // Review #7054 WARNING: on an older server (or a failed identity request) the browser matches the
+  // name itself; a file this dialog made is one of the files it matches, though /start lacks it.
+  it("fallback matching includes the files the dialog made: the same upload again is that file", () => {
+    const made = [{ id: "f7", name: "Roster" }];
+    const r = resolveIdentity({ uploadName: "Roster.xlsx", ident: { value: "fallback" }, choice: null, start, made });
+    expect(r.auto).toEqual({ kind: "name", fileId: "f7", name: "Roster" });
+    expect(r).toMatchObject({ ready: true, fileId: "f7", newName: "" });
+    expect(r.fileChoices).toEqual([{ id: "f1", name: "Other" }, { id: "f7", name: "Roster" }]);
+    // Case folded, as for /start's files; a /start file of the same id is not matched twice.
+    expect(resolveIdentity({ uploadName: "roster.xlsx", ident: { value: "fallback" }, choice: null, start, made })).toMatchObject({ fileId: "f7" });
+    expect(resolveIdentity({ uploadName: "Roster.xlsx", ident: { value: "fallback" }, choice: null, start: { files: made }, made })).toMatchObject({ fileId: "f7" });
+    // Still waits for /start (its name pattern decides the auto name).
+    expect(resolveIdentity({ uploadName: "Roster.xlsx", ident: { value: "fallback" }, choice: null, start: null, made })).toMatchObject({ ready: false });
+  });
   it("a file picked from the list (no name of its own) never adds a nameless entry", () => {
     expect(resolveIdentity({ uploadName: "Roster.xlsx", ident: null, choice: { fileId: "fx", name: "", by: "user" }, start }).fileChoices).toEqual([{ id: "f1", name: "Other" }]);
   });
