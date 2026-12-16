@@ -1,10 +1,9 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { PAIRINGS_NOT_HERE, changedTexts, pairingOptions, stampText, whenText } from "../merge-pairings-dialog";
+import { PAIRINGS_NOT_HERE, pairingOptions, stampText, whenText } from "../merge-pairings-dialog";
 import { MERGE_SKIP } from "@/lib/merge-skip";
 import { gridModalOpen } from "@/lib/grid-modal-guard";
-import type { ChangedPairing } from "@/lib/merge-reconcile";
 
 // Card #993 P3c-2 (plan §4): the Pairings list. The GET is tested on a real database in
 // src/lib/__tests__/merge-pairing-db-993.test.ts; these test the dialog's helpers and pin its wiring.
@@ -45,60 +44,77 @@ describe("the select shows what is stored", () => {
   });
   it("Don't import is the last choice; a row with no owner (two people) shows — (card #1018 L3a: as data, pairingMenu)", () => {
     const sel = body(pairings, "<PairSelect ", "/>");
-    expect(sel).toMatch(/value=\{r\.to \?\? ""\} none=\{null\}/);
+    expect(sel).toMatch(/value=\{moved \? d\.to \?\? "" : r\.to \?\? ""\} none=\{null\}/);
     expect(sel).toContain("options={pairingMenu(r.to, ");
   });
 });
 
 describe("the Pairings dialog", () => {
   const save = () => body(pairings, "async function save(", "\n  }\n");
+  const pick = () => body(pairings, "function pick(", "\n  }\n");
   const load = () => body(pairings, "const load = useCallback(", "}, []);");
-  it("a change or Remove is one PUT naming the owner this list loaded; Remove is to null", () => {
-    expect(save()).toMatch(/fetch\("\/api\/settings\/file-merge\/pairing", \{\n\s*method: "PUT"/);
-    expect(save()).toContain("body: JSON.stringify({ kind, text: r.text, to, expect: r.to })");
-    expect(pairings).toMatch(/onClick=\{\(\) => void save\(kind, r, null\)\}>Remove<\/button>/);
-    expect(pairings).toMatch(/onChange=\{\(v\) => void save\(kind, r, v\)\}/);
+  it("card #1020: a pick or Remove only marks the row; Save sends every change at once to the batch route", () => {
+    expect(pick()).toContain("setDrafts(draftAfterPick(draftsRef.current, kind, r, to));");
+    expect(pick()).not.toContain("fetch(");
+    expect(pairings).toMatch(/onClick=\{\(\) => pick\(kind, r, null\)\}>Remove<\/button>/);
+    expect(pairings).toMatch(/onClick=\{\(\) => pick\(kind, r, r\.to\)\}>Undo<\/button>/);
+    expect(pairings).toMatch(/onChange=\{\(v\) => pick\(kind, r, v\)\}/);
+    expect(save()).toMatch(/fetch\("\/api\/settings\/file-merge\/pairings", \{\n\s*method: "POST"/);
+    expect(save()).toContain("body: JSON.stringify({ changes }),");
+    expect(save()).toContain("const changes = batchOf(draftsRef.current);");
+    // The dialog no longer writes one pairing at a time.
+    expect(pairings).not.toMatch(/method: "PUT"/);
   });
-  it("409 → \"Changed meanwhile: reload the list.\" on the row, and the list reloads", () => {
-    expect(save()).toMatch(/res\.status === 409 \? PAIRINGS_STALE/);
-    expect(pairings).toContain('export const PAIRINGS_STALE = "Changed meanwhile: reload the list.";');
+  it("card #1020: 409 reloads the list, drops the stale rows' changes and marks them; 400 marks the refused row and keeps every change", () => {
     const s = save();
-    expect(s.indexOf("await load();")).toBeGreaterThan(s.indexOf("PAIRINGS_STALE"));
+    const c409 = s.slice(s.indexOf("if (res.status === 409)"), s.indexOf("if (res.status === 400"));
+    expect(c409).toContain("await load(stale.map((x) => draftKey(x.kind, x.normalized)));");
+    expect(load()).toContain("for (const k of stale) kept.delete(k);");
+    expect(load()).toContain("const fixed = reconcileDrafts(kept, b as List);");
+    expect(load()).toContain("marked.map((k) => [k, PAIRINGS_STALE])");
+    expect(s).toContain("if (res.status === 400 && b?.refused) { setRowNote({ [draftKey(b.refused.kind, b.refused.normalized)]: b.error }); return; }");
+    expect(s).toContain("if (res.status === 404 || res.status === 405) { setSaveError(PAIRINGS_OLD_SERVER_SAVE); return; }");
+    expect(pairings).toContain('export const PAIRINGS_REFUSED_STATUSES: readonly number[] = [400, 403, 404, 405, 409];');
   });
   it("a reply for a closed list or an older request is dropped", () => {
     expect(load()).toMatch(/const my = \+\+seq\.current;/);
     expect(load()).toMatch(/if \(my !== seq\.current \|\| !mounted\.current\) return;/);
     expect(save()).toMatch(/const my = \+\+seq\.current;/);
     expect(save()).toMatch(/if \(my !== seq\.current \|\| !mounted\.current\) return;/);
-    // Close and unmount both move the sequence on.
-    expect(pairings).toMatch(/const close = \(\) => \{ seq\.current\+\+; onClose\(changedTexts\(changed\.current, pending\.current\)\); \};/);
     expect(pairings).toMatch(/return \(\) => \{ mounted\.current = false; seq\.current\+\+; \};/);
   });
-  it("close names every text a change may have reached: taken, unanswered, or still on its way (review #7143 W2)", () => {
+  it("review #7304: every close reports the ledger, once; the ledger is settled before a late reply is dropped", () => {
+    expect(pairings).toContain("const close = () => { if (closed.current) return; closed.current = true; seq.current++; onClose(ledger.current.report()); };");
+    // The only onClose call is close's.
+    expect(pairings.match(/onClose\(/g)).toHaveLength(1);
     const s = save();
-    // On its way from the send; settled (taken or refused) when the reply comes, even after close.
-    expect(s.indexOf("pending.current.set(k, text);")).toBeLessThan(s.indexOf("await fetch("));
-    const reply = s.slice(s.indexOf("await fetch("), s.indexOf("if (my !== seq.current || !mounted.current) return;"));
-    expect(reply).toContain("pending.current.delete(k);");
-    expect(reply).toContain("if (res.ok) changed.current.set(k, text);");
-    // No answer: it may have committed, and stays changed.
-    const caught = s.slice(s.indexOf("} catch (e) {"));
-    expect(caught.indexOf("changed.current.set(k, text);")).toBeLessThan(caught.indexOf("if (my === seq.current"));
-    const a: ChangedPairing = { kind: "code", normalized: "DAYS" };
-    const b: ChangedPairing = { kind: "name", normalized: "KIM" };
-    expect(changedTexts(new Map<string, ChangedPairing>([["code|DAYS", a]]), new Map<string, ChangedPairing>([["name|KIM", b], ["code|DAYS", a]]))).toEqual([a, b]);
-    expect(changedTexts(new Map(), new Map())).toEqual([]);
+    expect(s.indexOf("ledger.current.start(")).toBeLessThan(s.indexOf("await fetch("));
+    const caught = s.slice(s.indexOf("} catch {"), s.indexOf("// Settled whatever"));
+    expect(caught.indexOf('ledger.current.settle(token, "unknown");')).toBeLessThan(caught.indexOf("if (my !== seq.current"));
+    const reply = s.slice(s.indexOf("// Settled whatever"));
+    expect(reply.indexOf('ledger.current.settle(token, res.ok ? "saved" : PAIRINGS_REFUSED_STATUSES.includes(res.status) ? "refused" : "unknown");')).toBeLessThan(reply.indexOf("if (my !== seq.current"));
+    expect(s).toContain("if (res.ok) { close(); return; }");
+  });
+  it("review #7307: a 409's rows are recorded as changed elsewhere before a late reply is dropped; every load feeds the ledger", () => {
+    const s = save();
+    const reply = s.slice(s.indexOf("// Settled whatever"));
+    expect(reply.indexOf("ledger.current.changedElsewhere(stale);")).toBeGreaterThan(-1);
+    expect(reply.indexOf("ledger.current.changedElsewhere(stale);")).toBeLessThan(reply.indexOf("if (my !== seq.current"));
+    expect(load()).toContain("ledger.current.seen(b as List);");
+    expect(load().indexOf("ledger.current.seen(b as List);")).toBeLessThan(load().indexOf("reconcileDrafts("));
   });
   it("read-only without settings:edit; a two-person row is never editable; an old server says so", () => {
     expect(pairings).toContain('export const PAIRINGS_READ_ONLY = "Only people who can edit Settings can change pairings.";');
     expect(pairings).toMatch(/\{!list\.mayEdit \? <p data-pairings-read-only/);
     expect(pairings).toMatch(/const editable = !!list\?\.mayEdit && !r\.conflict;/);
-    expect(save()).toMatch(/if \(!list\?\.mayEdit \|\| saving \|\| r\.conflict\) return;/);
+    expect(pick()).toMatch(/if \(!list\?\.mayEdit \|\| saving \|\| r\.conflict\) return;/);
+    expect(save()).toMatch(/if \(!list\?\.mayEdit \|\| saving \|\| draftsRef\.current\.size === 0\) return;/);
     expect(load()).toMatch(/if \(r\.status === 405\) \{ setError\(PAIRINGS_OLD_SERVER\); return; \}/);
     expect(pairings).toContain('export const PAIRINGS_OLD_SERVER = "This YoSched cannot list pairings yet.";');
   });
-  it("Escape closes it (card #1018 L3a: no footer, as the mockup)", () => {
+  it("Escape closes it (= Cancel); the dim area closes it only for someone who can't edit (card #1020)", () => {
     expect(pairings).toContain("useEscape(close);");
+    expect(pairings).toContain('<div data-print-hide className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50" onClick={editor ? undefined : close}>');
   });
 });
 

@@ -1,0 +1,121 @@
+/**
+ * Card #1020 (Pairings Save/Cancel, mockup M1c rev 2): the Pairings dialog's changes wait on screen
+ * until Save. Pure helpers, so the dialog's rules are tested without a browser.
+ *
+ * - A draft keeps the owner its row showed when the change was made (`expect`), never a newer one:
+ *   Save then refuses a row someone else changed meanwhile, and a reload never quietly re-bases a draft.
+ * - reconcileDrafts runs after every reload: a draft the list already shows is dropped (it was saved),
+ *   one whose row still shows `expect` stays, any other is dropped and its row marked.
+ * - SaveLedger (review #7304): every text a Save took or may have taken, for the dialog's whole life.
+ *   Every close reports all of them, not only the last batch's, so the Merge dialog forgets its own
+ *   choice for each. Review #7307: and every text someone else changed while the dialog was open (a
+ *   409's rows, or any row a reload shows different from the load before it), since a 409 drops this
+ *   dialog's change for that row and the Merge dialog's own choice for it is just as stale.
+ */
+import type { PairingKind, PairingRow } from "./merge-pairing";
+import type { ChangedPairing } from "./merge-reconcile";
+
+export type Draft = { kind: PairingKind; text: string; normalized: string; to: string | null; expect: string | null };
+export type Drafts = ReadonlyMap<string, Draft>;
+
+export const draftKey = (kind: PairingKind, normalized: string) => `${kind}|${normalized}`;
+
+/** The drafts after a pick in a row's menu (`to`: an owner, MERGE_SKIP, or null for Remove). Picking
+ *  what the row shows is no change. Returns a new map. */
+export function draftAfterPick(drafts: Drafts, kind: PairingKind, row: PairingRow, to: string | null): Map<string, Draft> {
+  const out = new Map(drafts);
+  const k = draftKey(kind, row.normalized);
+  if (to === row.to) out.delete(k);
+  else out.set(k, { kind, text: row.text, normalized: row.normalized, to, expect: row.to });
+  return out;
+}
+
+/** The changes one Save sends. */
+export function batchOf(drafts: Drafts): { kind: PairingKind; text: string; to: string | null; expect: string | null }[] {
+  return [...drafts.values()].map((d) => ({ kind: d.kind, text: d.text, to: d.to, expect: d.expect }));
+}
+
+/** Under the list, beside Save and Cancel. */
+export function footText(n: number): string {
+  return n === 0 ? "" : `${n} change${n === 1 ? "" : "s"} not saved yet`;
+}
+
+/** The drafts that still apply to a freshly loaded list, and the rows to mark as changed meanwhile. */
+export function reconcileDrafts(drafts: Drafts, list: { codes: readonly PairingRow[]; names: readonly PairingRow[] }): { drafts: Map<string, Draft>; stale: string[] } {
+  const rows = new Map<string, PairingRow>();
+  for (const r of list.codes) rows.set(draftKey("code", r.normalized), r);
+  for (const r of list.names) rows.set(draftKey("name", r.normalized), r);
+  const out = new Map<string, Draft>();
+  const stale: string[] = [];
+  for (const [k, d] of drafts) {
+    const r = rows.get(k);
+    const now = r ? (r.conflict ? undefined : r.to) : null; // undefined: held by two people
+    if (now === d.to) continue; // the list shows it: saved
+    if (now === d.expect) out.set(k, d);
+    else stale.push(k);
+  }
+  return { drafts: out, stale };
+}
+
+/**
+ * Review #7304: the texts the Merge dialog must forget its own choices for when the Pairings dialog
+ * closes. A batch is on its way from start() until settle(); "saved" or "unknown" (no answer: it may
+ * have committed) keeps its texts for good; "refused" (400, 409, 404, 405: nothing was saved) drops
+ * only that batch's in-flight entry. report() is every kept text plus every batch still on its way.
+ */
+export class SaveLedger {
+  private taken = new Map<string, ChangedPairing>();
+  private onTheWay = new Map<number, ChangedPairing[]>();
+  private next = 0;
+  /** What each row showed at the last load (owner, or two people), keyed kind|normalized; null before the first. */
+  private shown: Map<string, string> | null = null;
+
+  /** Review #7307: texts changed elsewhere (a 409 names them): reported for good. */
+  changedElsewhere(texts: readonly ChangedPairing[]): void {
+    for (const t of texts) this.taken.set(draftKey(t.kind, t.normalized), { kind: t.kind, normalized: t.normalized });
+  }
+
+  /** Review #7307: after each load. Every row that appeared, went, or shows another owner than at the
+   *  load before counts as changed (the first load is the baseline). */
+  seen(list: { codes: readonly PairingRow[]; names: readonly PairingRow[] }): void {
+    const now = new Map<string, string>();
+    const texts = new Map<string, ChangedPairing>();
+    for (const [kind, rows] of [["code", list.codes], ["name", list.names]] as const) {
+      for (const r of rows) {
+        const k = draftKey(kind, r.normalized);
+        now.set(k, r.conflict ? "\u0000two" : JSON.stringify(r.to));
+        texts.set(k, { kind, normalized: r.normalized });
+      }
+    }
+    const before = this.shown;
+    this.shown = now;
+    if (!before) return;
+    const moved: ChangedPairing[] = [];
+    for (const [k, v] of now) if (before.get(k) !== v) moved.push(texts.get(k)!);
+    for (const k of before.keys()) {
+      if (now.has(k)) continue;
+      const bar = k.indexOf("|");
+      moved.push({ kind: k.slice(0, bar) as PairingKind, normalized: k.slice(bar + 1) });
+    }
+    this.changedElsewhere(moved);
+  }
+
+  start(texts: readonly ChangedPairing[]): number {
+    const token = ++this.next;
+    this.onTheWay.set(token, [...texts]);
+    return token;
+  }
+
+  settle(token: number, outcome: "saved" | "refused" | "unknown"): void {
+    const texts = this.onTheWay.get(token);
+    if (!texts) return;
+    this.onTheWay.delete(token);
+    if (outcome !== "refused") for (const t of texts) this.taken.set(draftKey(t.kind, t.normalized), t);
+  }
+
+  report(): ChangedPairing[] {
+    const all = new Map(this.taken);
+    for (const texts of this.onTheWay.values()) for (const t of texts) all.set(draftKey(t.kind, t.normalized), t);
+    return [...all.values()];
+  }
+}

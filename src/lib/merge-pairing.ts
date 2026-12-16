@@ -43,6 +43,24 @@ async function skipRoom(tx: Tx, kind: PairingKind, key: string) {
   if (n >= SKIP_TEXTS_MAX) throw new PairingRefused(`At most ${SKIP_TEXTS_MAX} ${kind === "code" ? "codes" : "names"} can be remembered as Don't import. Remove some first.`);
 }
 
+/** Two live people hold the name: no one owner (the list shows a conflict; a change is refused). */
+const CONFLICT = Symbol("conflict");
+
+/** How a code text is remembered now: its shift type, MERGE_SKIP, or null. Both forms (an older list
+ *  save during a rollback): the alias wins, as readers take it. One predicate for setPairing and
+ *  setPairings' stale pass (card #1020). */
+function codeOwnerOf(existing: readonly { normalized: string; shiftTypeId: string }[], skipped: boolean, key: string): PairingOwner {
+  return existing.find((x) => x.normalized === key)?.shiftTypeId ?? (skipped ? MERGE_SKIP : null);
+}
+
+/** How a name text is remembered now: its one live person, MERGE_SKIP, null, or CONFLICT. */
+function nameOwnerOf(staff: readonly { id: string }[], existing: readonly { normalized: string; staffId: string }[], skipped: boolean, key: string): PairingOwner | typeof CONFLICT {
+  const live = new Set(staff.map((s) => s.id));
+  const owners = [...new Set(existing.filter((x) => x.normalized === key && live.has(x.staffId)).map((x) => x.staffId))];
+  if (owners.length > 1) return CONFLICT;
+  return owners[0] ?? (skipped ? MERGE_SKIP : null);
+}
+
 /**
  * Remember `text` as `to` (an owner, MERGE_SKIP, or null to forget it), when it is remembered as
  * `expect` now. Takes the kind's lock itself; call inside a transaction.
@@ -56,8 +74,7 @@ export async function setPairing(tx: Tx, a: { kind: PairingKind; text: string; t
     const { types, existing } = await codeAliasContext(tx); // a deleted shift type's codes are free again
     const skip = await tx.mergeSkipText.findUnique({ where: { kind_normalized: { kind, normalized: key } }, select: { id: true } });
     const aliasOwner = existing.find((x) => x.normalized === key)?.shiftTypeId ?? null;
-    // Both forms (an older list save during a rollback): the alias wins, as readers take it.
-    const owner = aliasOwner ?? (skip ? MERGE_SKIP : null);
+    const owner = codeOwnerOf(existing, !!skip, key);
     if (owner !== expect) throw new PairingStale();
     if (owner === to) {
       if (aliasOwner && skip) await tx.mergeSkipText.deleteMany({ where: { kind, normalized: key } });
@@ -83,13 +100,11 @@ export async function setPairing(tx: Tx, a: { kind: PairingKind; text: string; t
   await advisoryXactLock(tx, MERGE_ALIAS_LOCK_KEY);
   const { staff, existing, headers } = await nameAliasContext(tx);
   const skip = await tx.mergeSkipText.findUnique({ where: { kind_normalized: { kind, normalized: key } }, select: { id: true } });
-  const live = new Set(staff.map((s) => s.id));
-  const owners = [...new Set(existing.filter((x) => x.normalized === key && live.has(x.staffId)).map((x) => x.staffId))];
-  if (owners.length > 1) throw new PairingRefused(`"${text}" is remembered for more than one person. Fix it in Settings › File merge.`);
-  const owner = owners[0] ?? (skip ? MERGE_SKIP : null);
+  const owner = nameOwnerOf(staff, existing, !!skip, key);
+  if (owner === CONFLICT) throw new PairingRefused(`"${text}" is remembered for more than one person. Fix it in Settings › File merge.`);
   if (owner !== expect) throw new PairingStale();
   if (owner === to) {
-    if (owners[0] && skip) await tx.mergeSkipText.deleteMany({ where: { kind, normalized: key } });
+    if (owner !== MERGE_SKIP && skip) await tx.mergeSkipText.deleteMany({ where: { kind, normalized: key } });
     return;
   }
   const rest = existing.filter((x) => x.normalized !== key);
@@ -111,6 +126,94 @@ export async function setPairing(tx: Tx, a: { kind: PairingKind; text: string; t
   await tx.mergeSkipText.deleteMany({ where: { kind, normalized: key } });
   if (to === MERGE_SKIP) await tx.mergeSkipText.create({ data: { kind, alias: text, normalized: key, ...stampOf(actor) } });
   else if (to !== null) await tx.mergeStaffAlias.create({ data: { staffId: to, alias: text, normalized: key, ...stampOf(actor) } });
+}
+
+/** Card #1020: one change of the Pairings dialog's Save, as sent. */
+export type PairingChange = { kind: PairingKind; text: string; to: PairingOwner; expect: PairingOwner };
+export type PairingKey = { kind: PairingKind; normalized: string };
+/** Changes one Save may send (checked before any database work). */
+export const PAIRINGS_BATCH_MAX = 200;
+
+/** Someone else changed these rows after the page loaded them: nothing was saved. */
+export class PairingsStale extends Error {
+  constructor(readonly rows: PairingKey[]) { super("stale"); }
+}
+/** The rules refuse this row's change (message names its text): nothing was saved. */
+export class PairingRefusedAt extends Error {
+  constructor(message: string, readonly row: PairingKey) { super(message); }
+}
+
+const idOrNull = (v: unknown): v is string | null => v === null || (typeof v === "string" && v !== "");
+
+/**
+ * Card #1020: the batch body `{ changes: [{ kind, text, to, expect }] }`, each item checked as the
+ * one-pairing route checks its body, plus the length limit, 1..PAIRINGS_BATCH_MAX items, and one change
+ * per text (kind + normalized). Pure: the route calls it before it touches the database.
+ */
+export function parsePairingChanges(body: Record<string, unknown> | null): { ok: true; changes: PairingChange[] } | { ok: false; error: string } {
+  const raw = body?.changes;
+  if (!Array.isArray(raw)) return { ok: false, error: "Send a list of changes." };
+  if (raw.length === 0) return { ok: false, error: "There is nothing to save." };
+  if (raw.length > PAIRINGS_BATCH_MAX) return { ok: false, error: `Save at most ${PAIRINGS_BATCH_MAX} changes at once.` };
+  const seen = new Set<string>();
+  const out: PairingChange[] = [];
+  for (const item of raw) {
+    const c = item && typeof item === "object" && !Array.isArray(item) ? (item as Record<string, unknown>) : null;
+    if (!c || (c.kind !== "code" && c.kind !== "name")) return { ok: false, error: "Say whether each change is a code or a name." };
+    const kind = c.kind;
+    const text = pairingText(c.text);
+    if (!text) return { ok: false, error: kind === "code" ? "Send the code to remember." : "Send the name to remember." };
+    const named = (m: string) => ({ ok: false as const, error: `"${text}": ${m}` });
+    if (text.length > ALIAS_MAX) return named(`Use at most ${ALIAS_MAX} characters.`);
+    if (!idOrNull(c.to)) return named(kind === "code" ? "Choose a shift type." : "Choose a person.");
+    if (!("expect" in c) || !idOrNull(c.expect)) return named("Reload the page and try again (the page did not say what it loaded).");
+    const k = `${kind}|${normalizeHeader(text)}`;
+    if (seen.has(k)) return named("The same pairing is changed twice.");
+    seen.add(k);
+    out.push({ kind, text, to: c.to, expect: c.expect });
+  }
+  return { ok: true, changes: out };
+}
+
+/**
+ * Card #1020: the Pairings dialog's Save, all or nothing; call inside ONE transaction. Takes the code
+ * lock, then the name lock (only the kinds it changes; no writer takes them the other way round), and
+ * holds both to the end. First every row is checked against what the page loaded (`expect`), with the
+ * predicate setPairing uses: any row changed meanwhile (a name now held by two people included) throws
+ * PairingsStale naming them ALL, before anything is written. Then removals, then the rest in the order
+ * sent, each through setPairing (its rules, its stamps, and card #1022 W2's forgetting of file answers);
+ * a refusal throws PairingRefusedAt, and the caller's rollback undoes the rows already written.
+ */
+export async function setPairings(tx: Tx, changes: readonly PairingChange[], actor: Actor): Promise<PairingKey[]> {
+  const keyOf = (c: PairingChange): PairingKey => ({ kind: c.kind, normalized: normalizeHeader(c.text) });
+  const hasCode = changes.some((c) => c.kind === "code");
+  const hasName = changes.some((c) => c.kind === "name");
+  if (hasCode) await advisoryXactLock(tx, MERGE_CODE_ALIAS_LOCK_KEY);
+  if (hasName) await advisoryXactLock(tx, MERGE_ALIAS_LOCK_KEY);
+  const code = hasCode ? await codeAliasContext(tx) : null;
+  const name = hasName ? await nameAliasContext(tx) : null;
+  const skips = await tx.mergeSkipText.findMany({ where: { normalized: { in: changes.map((c) => keyOf(c).normalized) } }, select: { kind: true, normalized: true } });
+  const skipped = new Set(skips.map((x) => `${x.kind}|${x.normalized}`));
+  const stale: PairingKey[] = [];
+  for (const c of changes) {
+    const k = keyOf(c);
+    const isSkipped = skipped.has(`${k.kind}|${k.normalized}`);
+    const owner = c.kind === "code" ? codeOwnerOf(code!.existing, isSkipped, k.normalized) : nameOwnerOf(name!.staff, name!.existing, isSkipped, k.normalized);
+    if (owner !== c.expect) stale.push(k);
+  }
+  if (stale.length) throw new PairingsStale(stale);
+  const ordered = [...changes.filter((c) => c.to === null), ...changes.filter((c) => c.to !== null)];
+  for (const c of ordered) {
+    try {
+      await setPairing(tx, { ...c, actor });
+    } catch (e) {
+      if (e instanceof PairingRefused) throw new PairingRefusedAt(`"${c.text}": ${e.message}`, keyOf(c));
+      // Not expected (each text is checked above, under the same locks, and no two changes share one).
+      if (e instanceof PairingStale) throw new PairingsStale([keyOf(c)]);
+      throw e;
+    }
+  }
+  return changes.map(keyOf);
 }
 
 /**

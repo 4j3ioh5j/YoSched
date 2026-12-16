@@ -78,10 +78,11 @@ describe("pairingMenu: the row's menu as data for PairSelect", () => {
 
 describe("the M1c look", () => {
   const row = () => body(pairings, "data-pairing-row={kind}", "\n          </div>\n");
-  it("the M1 box (560px, exact hexes), title 18px, Done with the .x look; no lead and no footer", () => {
-    expect(pairings).toContain('className="w-[560px] max-w-[95vw] max-h-[85vh] overflow-y-auto rounded-xl border border-[#334155] bg-[#111827] px-[22px] py-5 shadow-[0_20px_50px_rgba(0,0,0,.5)] text-[#e2e8f0]"');
+  it("the M1 box (560px, exact hexes), title 18px; Done with the .x look only for someone who can't edit (card #1020); no lead", () => {
+    expect(pairings).toContain('className="flex w-[560px] max-w-[95vw] max-h-[85vh] flex-col rounded-xl border border-[#334155] bg-[#111827] px-[22px] py-5 shadow-[0_20px_50px_rgba(0,0,0,.5)] text-[#e2e8f0]"');
+    expect(pairings).toContain('<div className="-mx-[22px] min-h-0 flex-1 overflow-y-auto px-[22px]">');
     expect(pairings).toContain('<h2 className="text-[18px] font-semibold text-[#e2e8f0]">Pairings</h2>');
-    expect(pairings).toContain('className="rounded-md bg-[#334155] px-2.5 py-1 text-[12px] font-medium text-[#cbd5e1] hover:bg-[#475569]" onClick={close}>Done</button>');
+    expect(pairings).toContain('{editor ? null : <button type="button" className="rounded-md bg-[#334155] px-2.5 py-1 text-[12px] font-medium text-[#cbd5e1] hover:bg-[#475569]" onClick={close}>Done</button>}');
     expect(pairings).not.toContain(">Close</button>");
     expect(pairings).not.toContain("PAIRINGS_FOOTER");
     expect(pairings).not.toContain("Changes apply the next time");
@@ -95,16 +96,17 @@ describe("the M1c look", () => {
     expect(pairings).toContain('const PR = "flex flex-wrap items-center gap-x-[10px] gap-y-1 border-b border-[#1e293b] text-[13px]";');
     expect(pairings).toContain('const PR_OLD = "py-[7px]";');
     expect(pairings).toContain('const PR_NEW = "-mx-2 rounded-md bg-[#0f2e1d] px-2 py-[7px]";');
-    expect(row()).toContain("className={`${PR} ${isNewPairing(r.createdAt, now) ? PR_NEW : PR_OLD}`}");
+    expect(pairings).toContain("const look = moved ? PR_CHG : gone ? PR_OLD : isNewPairing(r.createdAt, now) ? PR_NEW : PR_OLD; // rev 2: .pr.gone is a plain row, struck through");
+    expect(row()).toContain("className={`${PR} ${look}`}");
     expect(row()).toContain("data-pairing-new={isNewPairing(r.createdAt, now) || undefined}");
   });
   it("the row reads: the text (bold, 110px, full text on hover) → the menu, who · when, Remove as red text", () => {
     const r = row();
-    expect(r).toContain('<span className="w-[110px] shrink-0 truncate font-bold" title={`"${r.text}"`}>&quot;{r.text}&quot;</span>');
+    expect(r).toContain('<span className={`w-[110px] shrink-0 truncate font-bold ${gone ? GONE : ""}`} title={`"${r.text}"`}>&quot;{r.text}&quot;</span>');
     expect(r).toContain('<span aria-hidden="true" className="text-[#64748b]">→</span>');
-    expect(r).toContain('<PairSelect minWidth={120} aria-label={`"${r.text}" is read as`} disabled={!editable || saving !== null} value={r.to ?? ""} none={null} options={pairingMenu(r.to, kind === "code" ? shiftTypes.map((s) => ({ id: s.id, label: s.code })) : staff.map((s) => ({ id: s.id, label: s.initials })))} onChange={(v) => void save(kind, r, v)} />');
-    expect(r).toContain('<span data-pairing-stamp className="flex-1 text-[12px] text-[#64748b]">{stampText(r, now, zone)}</span>');
-    expect(r).toContain('className="rounded text-[12px] text-[#fca5a5] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-40" disabled={saving !== null} onClick={() => void save(kind, r, null)}>Remove</button>');
+    expect(r).toContain('<PairSelect minWidth={120} aria-label={`"${r.text}" is read as`} disabled={!editable || saving || gone} value={moved ? d.to ?? "" : r.to ?? ""} none={null} options={pairingMenu(r.to, kind === "code" ? shiftTypes.map((s) => ({ id: s.id, label: s.code })) : staff.map((s) => ({ id: s.id, label: s.initials })))} onChange={(v) => pick(kind, r, v)} />');
+    expect(r).toContain('<span data-pairing-stamp className="flex-1 text-[12px] text-[#64748b]"><span className={gone ? GONE : undefined}>{stampText(r, now, zone)}</span>');
+    expect(r).toContain('className="rounded text-[12px] text-[#fca5a5] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-40" disabled={saving} onClick={() => pick(kind, r, null)}>Remove</button>');
     // Notes on their own line inside the row.
     expect(r).toContain('{r.conflict ? <span className="basis-full text-[12px] text-[#fbbf24]">{PAIRINGS_CONFLICT}</span> : null}');
     expect(r).toContain('{rowNote[k] ? <span data-pairing-note className="basis-full text-[12px] text-[#fbbf24]">{rowNote[k]}</span> : null}');
@@ -141,5 +143,26 @@ describe("PairSelect, shared (src/app/pair-select.tsx)", () => {
     expect(disc).toContain('import { PairSelect } from "./pair-select";');
     expect(disc).not.toContain("function PairSelect(");
     expect(src("merge-file-dialog.tsx")).not.toContain("function PairSelect(");
+  });
+});
+
+describe("card #1020: mockup M1c rev 2 (Save and Cancel)", () => {
+  const row = () => body(pairings, "data-pairing-row={kind}", "\n          </div>\n");
+  it("a change is .pr.chg (blue edge) with \"· changed\"; a Remove is struck through with Undo", () => {
+    expect(pairings).toContain('const PR_CHG = "-mx-2 rounded-md bg-[#0f1d36] px-2 py-[7px] shadow-[inset_3px_0_0_#3b82f6]";');
+    expect(pairings).toContain('const GONE = "opacity-45 line-through";');
+    expect(row()).toContain('{moved ? <span className="text-[11px] text-[#93c5fd]"> · changed</span> : null}');
+    expect(row()).toContain('data-pairing-undo className="rounded text-[12px] text-[#93c5fd]');
+    expect(row()).toContain("disabled={!editable || saving || gone}");
+    expect(row()).toContain('value={moved ? d.to ?? "" : r.to ?? ""}');
+  });
+  it("Save and Cancel are the Discrepancies buttons, with the count on the right (.pfoot); only for editors", () => {
+    const foot = body(pairings, "{editor ? (\n          <>", "\n        ) : null}");
+    expect(foot).toContain('<div className="mt-4 flex items-center gap-[10px] border-t border-[#1e293b] pt-[14px]">');
+    expect(foot).toContain('<button data-pairings-save type="button" disabled={saving || drafts.size === 0} onClick={() => void save()}');
+    expect(foot).toContain('className="rounded-lg bg-[#2563eb] px-4 py-[9px] text-[14px] font-semibold text-white hover:bg-[#1d4ed8] disabled:opacity-45 disabled:hover:bg-[#2563eb]">Save</button>');
+    expect(foot).toContain('<button data-pairings-cancel type="button" onClick={close}');
+    expect(foot).toContain('className="rounded-lg bg-[#334155] px-4 py-[9px] text-[14px] font-medium text-[#e2e8f0] hover:bg-[#475569]">Cancel</button>');
+    expect(foot).toContain('<span data-pairings-left className="ml-auto text-[12px] text-[#64748b]">{saving ? "Saving…" : footText(drafts.size)}</span>');
   });
 });
