@@ -25,13 +25,23 @@ describe("the merge window's Show on schedule", () => {
   it("compares, then stages only its own reply, and only when nothing must be answered", () => {
     const s = body(dialog, "async function showNow(", "\n  }\n");
     expect(s).toMatch(/const rv = leave && review \? review : await post\(false\);/);
-    expect(s).toMatch(/if \(!rv \|\| !mounted\.current\) return;/);
+    expect(s).toMatch(/if \(!rv \|\| !mounted\.current \|\| stageAt !== stageSeq\.current\) return;/);
     expect(s).toMatch(/if \(!mayStage\(needsAnswer\(rv, \{ codes, names, dateCols \}\), leave\)\) return;/);
     expect(s).toMatch(/await stage\(rv, "close"\);/);
     // post() hands back its own review, or null when stale, refused or lost.
     const p = body(dialog, "async function post(", "\n  }\n");
     expect(p).toMatch(/Promise<Review \| null>/);
     expect(p).toMatch(/return rv;/);
+  });
+  it("review #7074: a name typed while the file is read stops Show (its stage would send the old name)", () => {
+    const s = body(dialog, "async function showNow(", "\n  }\n");
+    // Captured before the compare, checked after it, before staging.
+    const cap = s.indexOf("const stageAt = stageSeq.current;");
+    expect(cap).toBeGreaterThan(-1);
+    expect(cap).toBeLessThan(s.indexOf("await post(false)"));
+    expect(s).toMatch(/if \(!rv \|\| !mounted\.current \|\| stageAt !== stageSeq\.current\) return;/);
+    // The name box moves that sequence (and is the only input change that does not call invalidate()).
+    expect(body(dialog, "maxLength={80}", "/>")).toMatch(/stageSeq\.current\+\+;/);
   });
   it("a stage reply refreshes the schedule always, but jumps and closes (through close()) only while current", () => {
     const s = body(dialog, "async function stage(", "\n  }\n");
@@ -86,6 +96,9 @@ describe("the grid after Show on schedule", () => {
     expect(e).toMatch(/pendingJump\.current = null;/);
     expect(e).toMatch(/if \(step === "jump"\) focusFileChange\(p\);/);
     const f = body(grid, "const focusFileChange = ", "\n  };\n");
+    // Review #7074: an earlier selection, its anchor and column focus go first (shortcuts prefer a selection).
+    expect(f).toMatch(/^const focusFileChange = \(c: FirstChange\) => \{\n    clearColFocus\(\);/);
+    expect(f).not.toMatch(/clearDedFocus\(\)/);
     expect(f).toMatch(/gridStaff\.some\(\(s\) => s\.id === c\.staffId\)/);
     expect(f).toMatch(/jumpToDate\(c\.date\)/);
     // After the month's own scroll to its first day, so the jump wins.

@@ -517,9 +517,12 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, staff, shiftType
    *  something first. `leave`: show the review shown without its unread columns, codes and names. */
   async function showNow(leave = false) {
     if (!file || !idReady || !named || busy || staging || applying || long) return;
+    // A name typed while the file is read moves stageSeq, not seq: this click's stage would still
+    // send the old name (review #7074), so it stops and Show is clicked again.
+    const stageAt = stageSeq.current;
     // "Without these" stages the review shown, as it was read (review #7064); else compare first.
     const rv = leave && review ? review : await post(false);
-    if (!rv || !mounted.current) return;
+    if (!rv || !mounted.current || stageAt !== stageSeq.current) return;
     if (!mayStage(needsAnswer(rv, { codes, names, dateCols }), leave)) return; // the dialog stays with the questions
     await stage(rv, "close");
   }

@@ -1869,7 +1869,7 @@ export function ScheduleGrid({
   const pendingJump = useRef<PendingJump | null>(null);
   // Only a shown person gets the focus (a hidden column must never be a target).
   const focusFileChange = (c: FirstChange) => {
-    clearDedFocus();
+    clearColFocus(); // an earlier selection would win over the new cell for shortcuts (review #7074)
     setActiveRow(c.date);
     if (gridStaff.some((s) => s.id === c.staffId)) setActiveCol(c.staffId);
     jumpToDate(c.date);
