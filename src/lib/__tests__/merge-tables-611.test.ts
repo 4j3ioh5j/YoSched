@@ -34,7 +34,10 @@ describe("the file merge migration", () => {
     expect(sql).toMatch(/"merge_run_cells_runId_fkey" FOREIGN KEY \("runId"\) REFERENCES "merge_runs"\("id"\) ON DELETE CASCADE/);
   });
   it("the column defaults are the Settings defaults", () => {
-    const def = (col: string) => sql.match(new RegExp(`"${col}" [A-Z]+(?:\\(\\d+\\))? NOT NULL DEFAULT ('?[^,']*'?)`))?.[1];
+    // Card #1029: later migrations add File merge settings too (ALTER TABLE … ADD COLUMN).
+    const later = readFileSync(path.join(__dirname, "../../../prisma/migrations/20270102000000_connector_keys_1029/migration.sql"), "utf8");
+    const def = (col: string) => (sql + "\n" + later).match(new RegExp(`"${col}" [A-Z]+(?:\\(\\d+\\))? NOT NULL DEFAULT ('?[^,;']*'?)`))?.[1];
+    expect(def("connectorEnabled")).toBe(String(MERGE_SETTINGS_DEFAULTS.connectorEnabled));
     expect(def("rangeRule")).toBe(`'${MERGE_SETTINGS_DEFAULTS.rangeRule}'`);
     expect(def("outputFormat")).toBe(`'${MERGE_SETTINGS_DEFAULTS.outputFormat}'`);
     expect(def("exportBlankCells")).toBe(`'${MERGE_SETTINGS_DEFAULTS.exportBlankCells}'`);

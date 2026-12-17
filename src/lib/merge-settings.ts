@@ -70,6 +70,11 @@ export type MergeSettings = {
   /** Card #648 slice 6: "prefer" makes each file value waiting on the schedule a soft preference of
    *  the auto-scheduler (never a request); "ignore" (default) leaves it alone until approved. */
   fileProposalMode: (typeof MERGE_FILE_PROPOSAL_MODES)[number];
+  /** Card #1029: whether a spreadsheet macro may reach the merge with a connector key. Off by default
+   *  (fail closed); off refuses every key at use without deleting any. */
+  connectorEnabled: boolean;
+  /** Card #1029: the longest a new connector key lasts, in days. */
+  connectorKeyDays: number;
 };
 
 const MB = 1024 * 1024;
@@ -106,6 +111,8 @@ export const MERGE_SETTINGS_DEFAULTS: MergeSettings = {
   nameSeparators: ",",
   askListNames: false,
   fileProposalMode: "ignore",
+  connectorEnabled: false,
+  connectorKeyDays: 90,
 };
 
 /** [min, max] of each whole-number setting. The caps' upper bounds keep the server's memory safe. */
@@ -119,6 +126,7 @@ export const MERGE_BOUNDS = {
   maxCells: [1_000, 5_000_000],
   historyDays: [1, 3650],
   fileDays: [1, 3650],
+  connectorKeyDays: [1, 365],
 } as const satisfies Record<string, readonly [number, number]>;
 type BoundKey = keyof typeof MERGE_BOUNDS;
 
@@ -132,6 +140,7 @@ export const NUMBER_LABELS: Record<BoundKey, string> = {
   maxCells: "The most cells",
   historyDays: "The days merge history is kept",
   fileDays: "The days merged files are kept",
+  connectorKeyDays: "The days a connector key lasts",
 };
 
 export const HEADER_NAME_MAX = 60;
@@ -197,6 +206,7 @@ function checkField(k: keyof MergeSettings, v: unknown): { ok: true; value: unkn
     case "fileProposalMode": return oneOf(MERGE_FILE_PROPOSAL_MODES, v) ? { ok: true, value: v } : bad("Choose what a file value waiting on the schedule does.");
     case "askListNames": return typeof v === "boolean" ? { ok: true, value: v } : bad("Choose whether to ask about names in list columns.");
     case "importStaffColumns": return typeof v === "boolean" ? { ok: true, value: v } : bad("Choose whether staff columns are imported.");
+    case "connectorEnabled": return typeof v === "boolean" ? { ok: true, value: v } : bad("Choose whether the spreadsheet connector is on.");
     case "skipDedicatedIds": {
       if (!Array.isArray(v) || v.length > SKIP_IDS_MAX || !v.every((x) => typeof x === "string" && x.length > 0 && x.length <= SKIP_ID_LEN_MAX)) return bad("Choose the imported columns from the list.");
       return { ok: true, value: [...new Set(v as string[])] };

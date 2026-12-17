@@ -16,6 +16,8 @@ export type MoreDownload = { enabled: boolean; label: string; title: string; onC
 const ITEM = "block w-full text-left px-3 py-1.5 text-sm text-slate-200 hover:bg-slate-700 disabled:opacity-40 disabled:hover:bg-transparent";
 
 export function FmMoreMenu(p: { onPairings: () => void; download: MoreDownload; onHistory: () => void; onOpen?: () => void;
+  /** Card #1029: the Spreadsheet connector dialog. */
+  onConnector?: () => void;
   /** The host keeps grid keys off while the menu is open; told false again when it closes or unmounts. */
   onOpenChange?: (open: boolean) => void }) {
   const [open, setOpen] = useState(false);
@@ -42,6 +44,7 @@ export function FmMoreMenu(p: { onPairings: () => void; download: MoreDownload; 
         <button type="button" role="menuitem" data-fm-pairings className={ITEM} title="The codes and names Merge with a file remembers, and what each is read as" onClick={pick(p.onPairings)}>Pairings…</button>
         <button type="button" role="menuitem" data-fm-download className={ITEM} disabled={!p.download.enabled} title={p.download.title} onClick={pick(p.download.onClick)}>{p.download.label}</button>
         <button type="button" role="menuitem" data-fm-history className={ITEM} title="The merges made, and Undo" onClick={pick(p.onHistory)}>Merge history and Undo</button>
+        {p.onConnector && <button type="button" role="menuitem" data-fm-connector className={ITEM} title="Keys that let an Excel macro reach this schedule" onClick={pick(p.onConnector)}>Spreadsheet connector…</button>}
         <Link role="menuitem" data-fm-layouts className={ITEM} href={schedHref("/settings#file-merge")} title="Settings › File Merge: the saved column layouts" onClick={() => setOpen(false)}>Saved layouts</Link>
       </div>
     </details>

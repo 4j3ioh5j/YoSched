@@ -32,6 +32,7 @@ model User {
   savedGraphViews SavedGraphView[]
   savedQuestions  SavedQuestion[]
   autoGenPriorityProfiles AutoGenPriorityProfile[]
+  connectorKeys   ConnectorKey[]
 
   @@map("users")
 }
@@ -1067,9 +1068,34 @@ model MergeSettings {
   askListNames       Boolean  @default(false)
   // Card #648 slice 6: what a waiting file value does to the auto-scheduler: ignore | prefer.
   fileProposalMode   String   @default("ignore")
+  // Card #1029: the spreadsheet connector (a desktop spreadsheet macro reaching the merge with a key). Off by default.
+  connectorEnabled   Boolean  @default(false)
+  connectorKeyDays   Int      @default(90)
   updatedAt        DateTime @updatedAt
 
   @@map("merge_settings")
+}
+
+// Card #1029: a spreadsheet connector key. Shown once as ysk_<id>_<secret>; only sha256(secret) is kept.
+// Valid only while its users row is still linked to the login that made it (loginId, never updated) and
+// that login's sessionVersion and the server's auth epoch are the ones it was made under. Never in a
+// backup (EXCLUDED_TABLES); a restore deletes it with its users row (cascade).
+model ConnectorKey {
+  id         String    @id
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  loginId    String
+  name       String    @db.VarChar(60)
+  secretHash String    @db.Char(64)
+  sv         Int
+  epochHash  String    @db.Char(16)
+  createdAt  DateTime  @default(now())
+  expiresAt  DateTime
+  lastUsedAt DateTime?
+  revokedAt  DateTime?
+
+  @@index([userId])
+  @@map("connector_keys")
 }
 
 // Card #611: a saved column layout. `columns` maps a normalized header to a target by id

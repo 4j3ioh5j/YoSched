@@ -5,6 +5,7 @@ import { CSP_RESPONSE_HEADER, buildCsp, generateNonce } from "@/lib/csp";
 import { NextResponse, type NextFetchEvent, type NextMiddleware, type NextRequest } from "next/server";
 import { shouldRedirectToPasswordChange, ACCOUNT_PATH, MUST_CHANGE_QUERY } from "@/lib/must-change-password";
 import { classifyAddress, SCHEDULE_HEADER, LAST_SCHEDULE_COOKIE, REST_HEADER } from "@/lib/address";
+import { hasBearer } from "@/lib/connector-bearer";
 
 const { auth } = NextAuth(authConfig);
 
@@ -63,7 +64,11 @@ const handle: Handler = (req, original) => {
 
   const path = stripBasePath(req.nextUrl.pathname);
   const address = classifyAddress(path);
-  if (!req.auth && !isPublicPath(path)) {
+  // Card #1029 S1: a spreadsheet connector call (a schedule's /api/connector/… carrying a Bearer key) has no
+  // sign-in cookie; its route checks the key itself (src/lib/connector-auth.ts). It still goes through the
+  // schedule branch below (client headers stripped, the schedule header set from the address).
+  const connectorCall = address.kind === "schedule" && (address.rest === "/api/connector" || address.rest.startsWith("/api/connector/")) && hasBearer(req.headers.get("authorization"));
+  if (!req.auth && !isPublicPath(path) && !connectorCall) {
     // Build an absolute login URL that explicitly includes the basePath, so the
     // redirect target is correct no matter how Next surfaces the incoming path.
     const loginUrl = new URL(`${BASE_PATH}/login`, req.nextUrl.origin);

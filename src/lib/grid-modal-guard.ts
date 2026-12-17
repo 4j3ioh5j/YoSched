@@ -6,10 +6,11 @@
 // Card #841: so is YoSched's own confirmation (file changes that break rules).
 // Card #993 P3c-2: so is the Pairings list opened from the FM bar.
 // Card #993 P5-2: so is the merge history opened from the FM bar's More menu, and the open More menu.
-export type GridModals = { showVersions: boolean; showAlerts: boolean; showHelp: boolean; showExport: boolean; showMerge: boolean; showIoMenu: boolean; showFilePanel: boolean; showConfirm: boolean; showPairings: boolean; showMergeHistory: boolean; showFmMore: boolean };
+// Card #1029: so is the Spreadsheet connector dialog.
+export type GridModals = { showVersions: boolean; showAlerts: boolean; showHelp: boolean; showExport: boolean; showMerge: boolean; showIoMenu: boolean; showFilePanel: boolean; showConfirm: boolean; showPairings: boolean; showMergeHistory: boolean; showFmMore: boolean; showConnector: boolean };
 
 export function gridModalOpen(m: GridModals): boolean {
-  return m.showVersions || m.showAlerts || m.showHelp || m.showExport || m.showMerge || m.showIoMenu || m.showFilePanel || m.showConfirm || m.showPairings || m.showMergeHistory || m.showFmMore;
+  return m.showVersions || m.showAlerts || m.showHelp || m.showExport || m.showMerge || m.showIoMenu || m.showFilePanel || m.showConfirm || m.showPairings || m.showMergeHistory || m.showFmMore || m.showConnector;
 }
 
 /** Card #993 P5-2 (review #7179): controls on the page that are not a modal but own the keys while

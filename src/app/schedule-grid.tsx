@@ -118,6 +118,7 @@ import { scopeLabel, scopeMonths, type ExportScope } from "@/lib/export-scope";
 import { MergeFileDialog } from "./merge-file-dialog";
 import MergePairingsDialog from "./merge-pairings-dialog";
 import { MergeHistoryDialog, undoneOnPage } from "./merge-history";
+import { ConnectorDialog } from "./connector-dialog";
 import { MergeListPanel } from "./merge-list-panel";
 import { FmMoreMenu } from "./fm-more-menu";
 import { listRows, NEEDS_CHOICE_RULE, rowAction } from "@/lib/file-merge-list";
@@ -1096,6 +1097,8 @@ export function ScheduleGrid({
   const [showPairings, setShowPairings] = useState(false);
   // Card #993 P5-2: the merge history, from the FM bar's More menu.
   const [showMergeHistory, setShowMergeHistory] = useState(false);
+  // Card #1029: the Spreadsheet connector dialog (connector keys + the Excel macro).
+  const [showConnector, setShowConnector] = useState(false);
   // The FM bar's More ▾ menu is open: like the Import/Export menu, a key typed then must not edit a cell.
   const [fmMoreOpen, setFmMoreOpen] = useState(false);
   // An Undo from either history (the dialog's or the bar's) may finish after its window closed: Live is
@@ -1923,7 +1926,7 @@ export function ScheduleGrid({
   const confirmGate = useMemo(() => new ConfirmGate(setConfirmAsk), []);
   useEffect(() => () => confirmGate.cancel(), [confirmGate]);
   const answerConfirm = useCallback((id: number, yes: boolean) => confirmGate.answer(id, yes), [confirmGate]);
-  const modalOpen = gridModalOpen({ showVersions, showAlerts, showHelp, showExport, showMerge, showIoMenu: ioMenuOpen, showFilePanel: filePanelOpen || fileGroupOpen, showConfirm: !!confirmAsk, showPairings, showMergeHistory, showFmMore: fmMoreOpen });
+  const modalOpen = gridModalOpen({ showVersions, showAlerts, showHelp, showExport, showMerge, showIoMenu: ioMenuOpen, showFilePanel: filePanelOpen || fileGroupOpen, showConfirm: !!confirmAsk, showPairings, showMergeHistory, showFmMore: fmMoreOpen, showConnector });
   // Card #345: the last shown staff column draws the divider before the extra columns.
   const lastStaffId = gridStaff.length > 0 ? gridStaff[gridStaff.length - 1].id : null;
   // Card #343: whenever the shown staff change (an edit hides a column in this view, or the
@@ -5105,6 +5108,15 @@ export function ScheduleGrid({
                 >
                   Merge with a file
                 </button>
+                <button
+                  role="menuitem"
+                  onClick={() => setShowConnector(true)}
+                  disabled={!canEdit}
+                  className="flex w-full items-center px-3 py-1.5 text-left text-sm text-slate-300 hover:bg-slate-700 disabled:opacity-50 disabled:hover:bg-transparent transition-colors"
+                  title="Keys that let an Excel macro on your computer reach this schedule"
+                >
+                  Spreadsheet connector…
+                </button>
               </div>
             </>
           )}
@@ -5263,6 +5275,7 @@ export function ScheduleGrid({
             <FmMoreMenu
               onPairings={() => setShowPairings(true)}
               onHistory={() => setShowMergeHistory(true)}
+              onConnector={() => setShowConnector(true)}
               onOpen={() => void askMergeCount()}
               onOpenChange={setFmMoreOpen}
               download={mergeForm
@@ -6428,6 +6441,8 @@ export function ScheduleGrid({
         <MergeHistoryDialog onClose={() => setShowMergeHistory(false)}
           onUndone={mergeUndone} />
       )}
+
+      {showConnector && <ConnectorDialog onClose={() => setShowConnector(false)} />}
 
       {/* Card #611: Merge with a file (read only in this release). */}
       {showMerge && !liveMode && (

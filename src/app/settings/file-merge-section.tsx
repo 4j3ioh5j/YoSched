@@ -242,6 +242,16 @@ export function FileMergePanel({ canEdit, people, dedicated, shifts = [], onStat
         </select>
       ))}
 
+      <h3 className={H3}>Spreadsheet connector</h3>
+      <div className="space-y-1 text-sm">
+        <label className="flex items-center gap-2">
+          <input type="checkbox" className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" disabled={off} checked={draft.connectorEnabled} onChange={(e) => set("connectorEnabled", e.target.checked)} />
+          Let a desktop spreadsheet reach the schedule with a connector key
+        </label>
+        <p className="text-xs text-slate-500">Each person who may merge makes their own key in Import/Export › Spreadsheet connector, with their password. Off: every key is refused, and none is deleted.</p>
+      </div>
+      {number("connectorKeyDays", "A new key stops working after this many days at most.")}
+
       <h3 className={H3}>Limits and keeping</h3>
       {number("maxUploadMb")}
       {number("maxUnzippedMb")}

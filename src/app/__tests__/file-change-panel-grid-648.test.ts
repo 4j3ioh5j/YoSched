@@ -12,7 +12,7 @@ const dialogPath = join(__dirname, "../file-change-panel-dialog.tsx");
 
 describe("the conflict panel in the grid (card #648 slice 4)", () => {
   it("is a modal over the grid", () => {
-    const none = { showVersions: false, showAlerts: false, showHelp: false, showExport: false, showMerge: false, showIoMenu: false, showFilePanel: false, showConfirm: false, showPairings: false, showMergeHistory: false, showFmMore: false };
+    const none = { showVersions: false, showAlerts: false, showHelp: false, showExport: false, showMerge: false, showIoMenu: false, showFilePanel: false, showConfirm: false, showPairings: false, showMergeHistory: false, showFmMore: false, showConnector: false };
     expect(gridModalOpen(none)).toBe(false);
     expect(gridModalOpen({ ...none, showFilePanel: true })).toBe(true);
     expect(grid).toMatch(/gridModalOpen\(\{[^}]*showFilePanel: filePanelOpen[^}]*\}\)/);
