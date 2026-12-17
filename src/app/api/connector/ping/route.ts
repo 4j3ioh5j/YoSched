@@ -14,7 +14,7 @@ async function handleGET(req: Request) {
   const ref = currentScheduleRef();
   const schedule = ref ? await getSchedule(ref.id) : null;
   return NextResponse.json(
-    { ok: true, schedule: schedule?.name ?? null, person: s.value.userName, keyName: s.value.keyName, keyExpires: s.value.keyExpires.toISOString() },
+    { ok: true, schedule: schedule?.name ?? null, person: s.value.userName, keyName: s.value.keyName, keyExpires: s.value.keyExpires.toISOString(), get: s.value.scope === "send-get" },
     // charset named: the macro's WinHttp decodes the text by it (names with accents).
     { headers: { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8" } },
   );

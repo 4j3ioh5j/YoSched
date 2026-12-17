@@ -9,7 +9,7 @@ DECLARE
   t text;
 BEGIN
   FOR s IN SELECT "schemaName" FROM yosched_dir.schedules LOOP
-    FOREACH t IN ARRAY ARRAY['connector_files', 'connector_keys'] LOOP
+    FOREACH t IN ARRAY ARRAY['connector_audit', 'connector_writes', 'connector_files', 'connector_keys'] LOOP
       IF to_regclass(format('%I.%I', s, t)) IS NOT NULL THEN
         EXECUTE format('DELETE FROM %I.%I', s, t);
       END IF;

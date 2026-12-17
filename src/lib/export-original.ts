@@ -8,6 +8,7 @@ import { scopeError, scopeMonths, type ExportScope } from "./export-scope";
 import { MAX_RANGE_DAYS } from "./merge-months";
 import { parseIdentity } from "./merge-file-name";
 import type { PendingView } from "./file-change-marks";
+import { formatClock } from "./time-zone";
 
 export type ExportLayout = "yosched" | "original";
 /** The browser's remembered layout (beside "yosched.exportFormat"). */
@@ -145,4 +146,32 @@ export async function requestOriginal(fetchFn: (url: string, init?: RequestInit)
   }
   if (r.headers.get("X-Export-Layout") !== "original") return { ok: false, message: OLDER_SERVER };
   return { ok: true, name: nameOf(r.headers.get("content-disposition")), mime: r.headers.get("content-type") ?? "application/octet-stream", bytes: new Uint8Array(await r.arrayBuffer()) };
+}
+
+/** Card #1029 S3: "Prepare for Get from YoSched" (the same form as the original layout's export). */
+export const GET_OLDER_SERVER = "The server is older than this page and can't prepare a Get. Reload the page and try again.";
+export const GET_KEY_HINT = "Your connector keys can only send. Make a key with Get in Import/Export › Connect.";
+export type GetPrepared = { ok: true; exportId: string; cells: number; fileName: string; expiresAt: string; getKey: boolean } | { ok: false; message: string };
+
+export async function requestGetPrepare(fetchFn: (url: string, init?: RequestInit) => Promise<Response>, form: FormData, signal?: AbortSignal): Promise<GetPrepared> {
+  const r = await fetchFn("/api/schedule/merge/connector-writes", { method: "POST", body: form, signal });
+  // The route never answers 404 itself: a 404 is a server from before it.
+  if (r.status === 404) return { ok: false, message: GET_OLDER_SERVER };
+  const b = await r.json().catch(() => null) as Record<string, unknown> | null;
+  if (!r.ok) return { ok: false, message: typeof b?.error === "string" ? b.error : `The cells could not be prepared (the server answered ${r.status}).` };
+  if (!b || b.ok !== true || typeof b.exportId !== "string" || typeof b.cells !== "number" || typeof b.fileName !== "string"
+    || typeof b.expiresAt !== "string" || Number.isNaN(Date.parse(b.expiresAt)) || typeof b.getKey !== "boolean") {
+    return { ok: false, message: GET_OLDER_SERVER };
+  }
+  return { ok: true, exportId: b.exportId, cells: b.cells, fileName: b.fileName, expiresAt: b.expiresAt, getKey: b.getKey };
+}
+
+/** What the dialog says after a prepare: when to run the macro (24-hour, the app's time zone), and the hint when
+ *  no key of the person's may Get. */
+export function getReadyText(p: Extract<GetPrepared, { ok: true }>, zone: string): { text: string; hint: string | null } {
+  const n = `${p.cells} ${p.cells === 1 ? "cell" : "cells"}`;
+  return {
+    text: `Ready: ${n} for ${p.fileName}. In Excel run YoSchedGetFromYoSched before ${formatClock(new Date(p.expiresAt), zone)}.`,
+    hint: p.getKey ? null : GET_KEY_HINT,
+  };
 }

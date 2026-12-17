@@ -11,6 +11,7 @@ import { decrypt } from "@/lib/crypto";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { logLogin } from "@/lib/login-log";
 import { cleanKeyName, keyState, newConnectorKey, KEYS_PER_PERSON_MAX } from "@/lib/connector-key";
+import { auditOf, SCOPE_GET, SCOPE_SEND } from "@/lib/connector-get";
 
 // Card #1029 S1: a person's spreadsheet connector keys in THIS schedule (the address names it). A
 // browser call with the sign-in cookie (never a key). Making a key asks for the password again (and a
@@ -53,12 +54,17 @@ async function handleGET() {
   const eh = epochHash(await getEpoch());
   return json({
     maxDays: c.settings.connectorKeyDays,
+    // Card #1029 S3: a key that may also Get lasts at most this long; its reads and confirms (the person's own,
+    // listed from the audit itself, so a key a restore deleted still shows them).
+    maxGetDays: c.settings.connectorGetKeyDays,
+    audit: await auditOf(c.userId, c.loginId),
     canManageAll: all,
     keys: keys.map((k) => ({
       id: k.id, name: k.name, createdAt: k.createdAt.toISOString(), expiresAt: k.expiresAt.toISOString(),
       lastUsedAt: k.lastUsedAt?.toISOString() ?? null,
       state: keyState(k, k.user, logins.get(k.loginId) ?? null, eh, now),
       mine: k.userId === c.userId && k.loginId === c.loginId,
+      scope: k.scope === SCOPE_GET ? SCOPE_GET : SCOPE_SEND,
       owner: k.user.name,
     })),
   });
@@ -68,13 +74,19 @@ async function handlePOST(req: Request) {
   const g = await context();
   if (!g.ok) return g.response;
   const c = g.c;
-  let body: { name?: unknown; days?: unknown; password?: unknown; totpCode?: unknown };
+  let body: { name?: unknown; days?: unknown; password?: unknown; totpCode?: unknown; get?: unknown };
   try { body = await req.json(); } catch { return json({ error: "The request couldn't be read." }, 400); }
   const name = cleanKeyName(body.name);
   if (!name) return json({ error: "Give the key a name (up to 60 characters)." }, 400);
   const days = body.days;
   if (typeof days !== "number" || !Number.isInteger(days) || days < 1 || days > c.settings.connectorKeyDays) {
     return json({ error: `A key lasts 1 to ${c.settings.connectorKeyDays} days.` }, 400);
+  }
+  // Card #1029 S3: Get (reading the cells YoSched would write) only by an explicit choice, with its own shorter cap.
+  if (body.get !== undefined && typeof body.get !== "boolean") return json({ error: "Choose whether the key may also Get." }, 400);
+  const scope = body.get === true ? SCOPE_GET : SCOPE_SEND;
+  if (scope === SCOPE_GET && days > c.settings.connectorGetKeyDays) {
+    return json({ error: `A key that may also Get lasts 1 to ${c.settings.connectorGetKeyDays} days.` }, 400);
   }
   const password = body.password;
   if (typeof password !== "string" || !password || password.length > PASSWORD_MAX) return json({ error: "Enter your password." }, 400);
@@ -120,14 +132,14 @@ async function handlePOST(req: Request) {
     if (active >= KEYS_PER_PERSON_MAX) return null;
     return tx.connectorKey.create({
       data: {
-        id: made.id, userId: c.userId, loginId: c.loginId, name, secretHash: made.secretHash,
+        id: made.id, userId: c.userId, loginId: c.loginId, name, secretHash: made.secretHash, scope,
         sv: c.sv!, epochHash: epochHash(epoch), createdAt: now, expiresAt: new Date(now.getTime() + days * 86_400_000),
       },
     });
   }, { timeout: 15_000, maxWait: 15_000 });
   if (!result) return json({ error: `You already have ${KEYS_PER_PERSON_MAX} keys. Revoke one first.` }, 409);
   await logLogin({ email: login.email ?? "", loginId: login.id, success: true, reason: "connector_key_created" }).catch(() => {}); // advisory log: the key is made either way
-  return json({ id: result.id, name: result.name, expiresAt: result.expiresAt.toISOString(), token: made.token }, 201);
+  return json({ id: result.id, name: result.name, expiresAt: result.expiresAt.toISOString(), scope: result.scope, token: made.token }, 201);
 }
 
 async function handleDELETE(req: Request) {

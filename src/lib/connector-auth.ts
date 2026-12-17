@@ -22,6 +22,8 @@ import { keyRefusal, parseBearer, POLICY_REFUSALS, refusalText, type Refusal } f
 
 export type ConnectorSession = {
   keyId: string; keyName: string; keyExpires: Date;
+  /** Card #1029 S3: "send" (every older key) or "send-get". Anything else is read as "send" (fails closed). */
+  scope: "send" | "send-get";
   userId: string; loginId: string; userName: string; permissions: string[]; staffId: string | null; settings: MergeSettings;
 };
 
@@ -65,7 +67,7 @@ export async function getConnectorSession(req: Request, now: Date = new Date()):
   return {
     ok: true,
     value: {
-      keyId: key.id, keyName: key.name, keyExpires: key.expiresAt,
+      keyId: key.id, keyName: key.name, keyExpires: key.expiresAt, scope: key.scope === "send-get" ? "send-get" : "send",
       userId: user!.id, loginId: key.loginId, userName: (user!.name || login!.name || login!.email || "A user").slice(0, 120),
       permissions, staffId: user!.staffId ?? null, settings,
     },

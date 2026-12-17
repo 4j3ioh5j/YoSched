@@ -34,6 +34,7 @@ model User {
   autoGenPriorityProfiles AutoGenPriorityProfile[]
   connectorKeys   ConnectorKey[]
   connectorFile   ConnectorFile?
+  connectorWrites ConnectorWrites?
 
   @@map("users")
 }
@@ -1074,6 +1075,9 @@ model MergeSettings {
   connectorKeyDays   Int      @default(90)
   // Card #1029 S2: the hours a workbook sent from a spreadsheet is kept.
   connectorFileHours Int      @default(24)
+  /// Card #1029 S3: the longest a key that may also Get lasts, in days; the minutes a prepared Get list is readable.
+  connectorGetKeyDays    Int @default(7)
+  connectorWritesMinutes Int @default(60)
   updatedAt        DateTime @updatedAt
 
   @@map("merge_settings")
@@ -1096,6 +1100,8 @@ model ConnectorKey {
   expiresAt  DateTime
   lastUsedAt DateTime?
   revokedAt  DateTime?
+  /// Card #1029 S3: 'send' (default; every older key) or 'send-get' (may also read and confirm a prepared Get list).
+  scope      String    @default("send")
   files      ConnectorFile[]
 
   @@index([userId])
@@ -1119,6 +1125,46 @@ model ConnectorFile {
 
   @@index([keyId])
   @@map("connector_files")
+}
+
+// Card #1029 S3: a person's one prepared "Get from YoSched" list: the cells their spreadsheet's macro writes into the
+// workbook it sent (sentSha256), with each target's old value and the anchor cells that place it; bound to the
+// login that prepared it. Transient: never in a backup (EXCLUDED_TABLES); deleted with its users row or its export.
+model ConnectorWrites {
+  userId     String      @id
+  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  loginId    String
+  exportId   String      @unique
+  export     MergeExport @relation(fields: [exportId], references: [id], onDelete: Cascade)
+  sentSha256 String      @db.Char(64)
+  fileName   String      @db.VarChar(200)
+  stamp      String      @db.VarChar(80)
+  rows       Json
+  cells      Int
+  preparedAt DateTime
+  expiresAt  DateTime
+  readAt     DateTime?
+
+  @@map("connector_writes")
+}
+
+// Card #1029 S3: every Get and confirm through a connector key, refusals included. No foreign keys: the record of
+// what left the server outlives the key and a restore. Never in a backup (EXCLUDED_TABLES), like login_logs.
+model ConnectorAudit {
+  id       String   @id @default(cuid())
+  at       DateTime @default(now())
+  keyId    String
+  keyName  String   @db.VarChar(60)
+  userId   String
+  loginId  String
+  userName String   @db.VarChar(120)
+  kind     String   @db.VarChar(16)
+  exportId String?
+  cells    Int      @default(0)
+  outcome  String   @db.VarChar(60)
+
+  @@index([userId, at])
+  @@map("connector_audit")
 }
 
 // Card #611: a saved column layout. `columns` maps a normalized header to a target by id
@@ -1335,6 +1381,7 @@ model MergeExport {
   /// confirmation was undone: never confirmed by itself again, listed for Mark as saved).
   confirmMode    String             @default("manual")
   cells          MergeExportCell[]
+  connectorWrites ConnectorWrites?
 
   @@index([fileId])
   @@map("merge_exports")

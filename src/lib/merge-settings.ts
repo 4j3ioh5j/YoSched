@@ -77,6 +77,10 @@ export type MergeSettings = {
   connectorKeyDays: number;
   /** Card #1029 S2: the hours a workbook sent from a spreadsheet is kept for its person's Merge with a file. */
   connectorFileHours: number;
+  /** Card #1029 S3: the longest a key that may also Get lasts, in days (a shorter cap than a send key's). */
+  connectorGetKeyDays: number;
+  /** Card #1029 S3: the minutes a prepared "Get from YoSched" list can be read. */
+  connectorWritesMinutes: number;
 };
 
 const MB = 1024 * 1024;
@@ -116,6 +120,8 @@ export const MERGE_SETTINGS_DEFAULTS: MergeSettings = {
   connectorEnabled: false,
   connectorKeyDays: 90,
   connectorFileHours: 24,
+  connectorGetKeyDays: 7,
+  connectorWritesMinutes: 60,
 };
 
 /** [min, max] of each whole-number setting. The caps' upper bounds keep the server's memory safe. */
@@ -131,6 +137,8 @@ export const MERGE_BOUNDS = {
   fileDays: [1, 3650],
   connectorKeyDays: [1, 365],
   connectorFileHours: [1, 168],
+  connectorGetKeyDays: [1, 30],
+  connectorWritesMinutes: [5, 1440],
 } as const satisfies Record<string, readonly [number, number]>;
 type BoundKey = keyof typeof MERGE_BOUNDS;
 
@@ -146,6 +154,8 @@ export const NUMBER_LABELS: Record<BoundKey, string> = {
   fileDays: "The days exported files are kept",
   connectorKeyDays: "The days a connector key lasts",
   connectorFileHours: "The hours a sent workbook is kept",
+  connectorGetKeyDays: "The days a key with Get lasts",
+  connectorWritesMinutes: "The minutes a prepared Get waits",
 };
 
 export const HEADER_NAME_MAX = 60;

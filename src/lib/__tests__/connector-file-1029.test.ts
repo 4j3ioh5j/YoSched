@@ -106,7 +106,8 @@ describe("card #1029 S2: backups and rollback", () => {
     expect(EXCLUDED_TABLES).toContain("connector_files");
   });
   it("the rollback script empties connector_files too", () => {
-    expect(src("scripts/connector-rollback.sql")).toMatch(/ARRAY\['connector_files', 'connector_keys'\]/);
+    // S3 adds its tables in front; files must still be emptied before the keys they reference.
+    expect(src("scripts/connector-rollback.sql")).toMatch(/ARRAY\[(?:'[a-z_]+', )*'connector_files', 'connector_keys'\]/);
   });
 });
 

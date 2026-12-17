@@ -51,6 +51,8 @@ async function handlePOST(req: Request) {
   const schedule = ref ? await getSchedule(ref.id) : null;
   return json({
     ok: true, schedule: schedule?.name ?? null, name, size: bytes.length, sheets: read.sheets.length, hours: settings.connectorFileHours,
+    // Card #1029 S3: the macro keeps it (with the workbook's full name) to check a later Get is for this very send.
+    sha256,
     sentAt: now.toISOString(), expiresAt: expiresAtOf(now, settings.connectorFileHours).toISOString(),
   });
 }

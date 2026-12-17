@@ -71,3 +71,217 @@ describe("card #1029: the dialog on the schedule page", () => {
     expect(d).not.toContain("/api/connector/");
   });
 });
+
+// Card #1029 S3: Send records which copy it sent; YoSchedGetFromYoSched in the approved order (plan §5, r2, r3 and
+// review #7467). Excel can't run here: the VBA is checked by its text, and the save rules by the model below.
+describe("card #1029 S3: the macro's Get", () => {
+  const m = connectorMacro(ADDR);
+  const sub = (name: string) => {
+    const a = m.indexOf(`Sub ${name}(`);
+    const b = m.indexOf("\r\nEnd Sub", a);
+    expect(a, name).toBeGreaterThan(0);
+    return m.slice(a, b);
+  };
+  const fn = (name: string) => {
+    const a = m.indexOf(`Function ${name}(`);
+    const b = m.indexOf("\r\nEnd Function", a);
+    expect(a, name).toBeGreaterThan(0);
+    return m.slice(a, b);
+  };
+  const inOrder = (text: string, parts: string[]) => {
+    let at = -1;
+    for (const p of parts) {
+      const i = text.indexOf(p, at + 1);
+      expect(i, `"${p}" after position ${at}`).toBeGreaterThan(at);
+      at = i;
+    }
+  };
+
+  it("Send saves the sent copy's sha256, FullName and time only after a 200", () => {
+    const send = sub("YoSchedSendWorkbook");
+    const ok = send.indexOf("If http.Status = 200 Then");
+    const notOk = send.indexOf("ElseIf http.Status >= 300");
+    for (const k of ["LastSendSha", "LastSendFullName", "LastSendAt"]) {
+      const i = send.indexOf(`SaveSetting APP_NAME, SECTION_NAME, "${k}"`);
+      expect(i, k).toBeGreaterThan(ok);
+      expect(i, k).toBeLessThan(notOk);
+    }
+    expect(send).toContain(`"LastSendSha", JsonText(body, "sha256")`);
+    expect(send).toContain(`"LastSendFullName", wb.FullName`);
+  });
+
+  it("Get refuses before any change: leftover journal first, then Path, ReadOnly, FileFormat, the sent FullName, the list, its copy, the preflight", () => {
+    const g = sub("YoSchedGetFromYoSched");
+    inOrder(g, [
+      `Dir$(JournalFolder() & "\\get-*.txt")`, "RecoverJournal",
+      "If Len(wb.Path) = 0 Then", "If wb.ReadOnly Then", "Select Case wb.FileFormat", "Case 50, 51, 52, 56",
+      `StrComp(wb.FullName, lastName, vbTextCompare) <> 0`,
+      `addr & "/api/connector/writes"`, "If Not ParseList(body) Then", "StrComp(gSha, lastSha, vbBinaryCompare) <> 0",
+      "why = Preflight(wb)", "vbQuestion + vbYesNo", "JournalWrite jPath",
+    ]);
+  });
+
+  it("the write order: journal written and closed, writes, stamp, re-check, proven save, re-check, journal deleted, confirm", () => {
+    const g = sub("YoSchedGetFromYoSched");
+    const main = g.slice(0, g.indexOf("\r\nPutBack:"));
+    inOrder(main, [
+      "JournalWrite jPath", "If Len(Dir$(jPath)) = 0 Then Err.Raise", "phase = 1", "Application.EnableEvents = True",
+      "WriteCell(c, gNK(i), gNT(i))", "StampSet wb, True, gStamp", "why = Revalidate(wb)",
+      "phase = 2", "If Not SaveProven(wb, why) Then", "GoTo PutBack",
+      "why = Revalidate(wb)", "GoTo PutBack", "Kill jPath", "ConfirmGet addr, key, wb.Name",
+    ]);
+    // The journal is closed inside JournalWrite before it returns.
+    inOrder(sub("JournalWrite"), ['st.Charset = "utf-8"', "st.WriteText s", "st.SaveToFile path, 2", "st.Close"]);
+    // Only one Kill and one confirm in the main path, and the confirm only there.
+    expect(main.split("Kill jPath").length).toBe(2);
+    expect(g.split("ConfirmGet").length).toBe(2);
+  });
+
+  it("any failure after the first write puts back before any message, and after a Save attempt saves again with proof (#7467)", () => {
+    const g = sub("YoSchedGetFromYoSched");
+    const put = g.slice(g.indexOf("\r\nPutBack:"), g.indexOf("\r\nFailed:"));
+    inOrder(put, ["On Error GoTo RollbackFailed", "changes = Rollback(wb, stampWas, stampOld, nCells, leftOut)", "If phase >= 2", "If Not SaveProven(wb, why) Then", "Do not keep this file as it is", "Exit Sub", "Kill jPath", "MsgBox"]);
+    expect(put.indexOf("MsgBox")).toBeGreaterThan(put.indexOf("Rollback("));
+    // The unproven second save keeps the journal: no Kill before its Exit Sub.
+    const unproven = put.slice(put.indexOf("If Not SaveProven"), put.indexOf("Exit Sub"));
+    expect(unproven).not.toContain("Kill");
+    const failed = g.slice(g.indexOf("\r\nFailed:"));
+    inOrder(failed, ["If phase = 0 Then Resume NothingChanged", "Resume PutBack", "NothingChanged:", "RollbackFailed:", "Do not save this workbook"]);
+    // RollbackFailed keeps the journal.
+    expect(failed.slice(failed.indexOf("RollbackFailed:"), failed.indexOf("NetFailed:"))).not.toContain("Kill");
+  });
+
+  it("Rollback takes the stamp away first (only if it is ours), then each cell that holds its new value", () => {
+    const r = fn("Rollback");
+    inOrder(r, ["cur = StampGet(wb, present)", "StrComp(cur, gStamp, vbBinaryCompare) = 0", "StampSet wb, stampWas, stampOld", "For i = gN To 1 Step -1", "CellMatches(c, gNK(i), gNT(i), True)", "WriteCell(c, gOK(i), gOR(i))"]);
+  });
+
+  it("recovery never trusts a leftover journal as finished: put back, save with proof, then delete it (#7467)", () => {
+    const rj = sub("RecoverJournal");
+    inOrder(rj, ["ParseList(Mid$(jText, p + 1))", "StrComp(wb.FullName, fullName, vbTextCompare)", "changes = Rollback(", "If Not SaveProven(wb, why) Then", "Exit Sub", "Kill jPath"]);
+    expect(rj).not.toMatch(/If wb\.Saved Then/);
+    const unproven = rj.slice(rj.indexOf("If Not SaveProven"), rj.indexOf("Exit Sub", rj.indexOf("If Not SaveProven")));
+    expect(unproven).not.toContain("Kill");
+  });
+
+  it("the checks: HasFormula and exact Value2 for written cells, .Value for anchors, MergeCells, the exact sheet name, the END count", () => {
+    const cm = fn("CellMatches");
+    inOrder(cm, ["If written Then", "If c.HasFormula Then Exit Function", "v = c.Value2", "v = c.Value"]);
+    expect(cm).toContain("StrComp(v, raw, vbBinaryCompare) = 0");
+    expect(cm).toContain(`Format$(v, "yyyy-mm-dd") = raw`);
+    expect(fn("Preflight")).toContain("c.MergeArea.Cells(1, 1).Address <> c.Address");
+    expect(fn("SheetCell")).toContain("StrComp(ws.Name, gSheet(i), vbBinaryCompare) <> 0");
+    expect(fn("ParseList")).toContain(`lines(last) <> "END" & vbTab & CStr(cnt) Or last <> cnt + 1`);
+    expect(fn("ParseList")).toContain(`gExportId Like "*[!A-Za-z0-9_-]*"`);
+    inOrder(fn("SaveProven"), ["ReadSaveTime(wb, t0)", "wb.Save", "ElseIf Not wb.Saved Then", "ElseIf Not ReadSaveTime(wb, t1) Then", "ElseIf t1 <= t0 Then", "SaveProven = True"]);
+    expect(fn("ReadSaveTime")).toContain(`BuiltinDocumentProperties("Last Save Time")`);
+    expect(sub("StampSet")).toContain(`Type:=4`);
+  });
+
+  it("the key goes only in the Authorization header; the confirm sends only the export id", () => {
+    for (const line of m.split("\r\n")) {
+      if (/\bkey\b/.test(line) && /http\./.test(line)) expect(line).toContain(`"Authorization", "Bearer " & key`);
+    }
+    expect(sub("ConfirmGet")).toContain(`http.Send "{""exportId"":""" & gExportId & """}"`);
+  });
+
+  it("the macro's unescape matches the server's escape (a VBA port, run on adversarial names)", async () => {
+    const { encodeList, parseList } = await import("../connector-writes");
+    // A JS port of the VBA Unesc, line for line.
+    const unesc = (s: string) => {
+      if (!s.includes("\\")) return s;
+      let out = "";
+      for (let i = 0; i < s.length; i++) {
+        let c = s[i];
+        if (c === "\\" && i < s.length - 1) { i++; c = s[i]; c = c === "t" ? "\t" : c === "n" ? "\n" : c === "r" ? "\r" : c; }
+        out += c;
+      }
+      return out;
+    };
+    expect(fn("Unesc")).toContain(`If c = "\\" And i < Len(s) Then`);
+    const names = ["Jan\t2027", "a\\b", "x\ny\rz", "Équipe 'été'", `"quoted"`, "trail\\", "\\t literal"];
+    const text = encodeList({ exportId: "e1", sentSha256: "a".repeat(64), stamp: "v1:e1", fileName: names[3] }, names.map((n) => ({ t: "W" as const, sheet: n, ref: "B2", oldKind: "S" as const, oldRaw: n, newKind: "S" as const, newText: n })));
+    const lines = text.slice(0, -1).split("\n");
+    expect(lines.at(-1)).toBe(`END\t${names.length}`);
+    lines.slice(1, -1).forEach((l, i) => {
+      const f = l.split("\t").map(unesc);
+      expect([f[1], f[4], f[6]]).toEqual([names[i], names[i], names[i]]);
+    });
+    expect(parseList(text)?.rows.map((r) => r.sheet)).toEqual(names);
+  });
+});
+
+// Plan r3 + review #7467: the save rules, as a model of the macro's steps 6–12 (getRun). The invariant: the open
+// workbook carries the new stamp after the run ONLY when a save of exactly that state was proven; the confirm is
+// sent only then. A save handler's behavior is a parameter.
+type SaveBehavior = "ok" | "throws" | "cancel" | "savedTrueNoSave" | "timeUnreadable" | "handlerChangesTarget";
+type Book = { cells: Map<string, string>; stamp: string | null; saved: boolean; saveTime: number | null; disk: { cells: Map<string, string>; stamp: string | null } };
+function save(b: Book, how: SaveBehavior, round: number): void {
+  if (how === "throws") throw new Error("save failed");
+  if (how === "cancel") return;
+  if (how === "savedTrueNoSave") { b.saved = true; return; }
+  if (how === "handlerChangesTarget") b.cells.set("C2", `handler-${round}`);
+  b.disk = { cells: new Map(b.cells), stamp: b.stamp };
+  b.saved = true;
+  b.saveTime = how === "timeUnreadable" ? null : (b.saveTime ?? 0) + 1;
+}
+function saveProven(b: Book, how: SaveBehavior, round: number): boolean {
+  const t0 = b.saveTime;
+  if (t0 === null) return false;
+  try { save(b, how, round); } catch { return false; }
+  return b.saved && b.saveTime !== null && b.saveTime > t0;
+}
+function getRun(b: Book, writes: [string, string, string][], stamp: string, how: SaveBehavior): { confirmed: boolean; journal: boolean } {
+  const before = b.stamp;
+  let journal = true; // written and closed before the first write
+  for (const [ref, , nv] of writes) { b.cells.set(ref, nv); b.saved = false; }
+  b.stamp = stamp;
+  const revalidate = () => writes.every(([ref, , nv]) => b.cells.get(ref) === nv) && b.stamp === stamp;
+  if (!revalidate()) throw new Error("model: the writes did not hold");
+  let ok = saveProven(b, how, 1) && revalidate();
+  if (ok) { journal = false; return { confirmed: true, journal }; }
+  // PutBack: stamp first (if ours), then each cell holding its new value; then save again with proof.
+  if (b.stamp === stamp) b.stamp = before;
+  for (const [ref, old, nv] of writes) if (b.cells.get(ref) === nv) b.cells.set(ref, old);
+  b.saved = false;
+  ok = saveProven(b, how, 2);
+  if (ok) journal = false;
+  return { confirmed: false, journal };
+}
+
+describe("card #1029 S3: the save model (plan r3, review #7467)", () => {
+  const fresh = (): Book => ({ cells: new Map([["C2", "E"], ["A2", "2027-01-04"]]), stamp: null, saved: true, saveTime: 100, disk: { cells: new Map([["C2", "E"], ["A2", "2027-01-04"]]), stamp: null } });
+  const W: [string, string, string][] = [["C2", "E", "D"]];
+  const cases: { how: SaveBehavior; confirmed: boolean; journal: boolean }[] = [
+    { how: "ok", confirmed: true, journal: false },
+    { how: "throws", confirmed: false, journal: true },
+    { how: "cancel", confirmed: false, journal: true },
+    { how: "savedTrueNoSave", confirmed: false, journal: true },
+    { how: "timeUnreadable", confirmed: false, journal: true },
+    { how: "handlerChangesTarget", confirmed: false, journal: false },
+  ];
+  for (const c of cases) {
+    it(`save "${c.how}": the stamp stays only after a proven, re-checked save; confirm only then`, () => {
+      const b = fresh();
+      const r = getRun(b, W, "v1:e1", c.how);
+      expect(r).toEqual({ confirmed: c.confirmed, journal: c.journal });
+      expect(b.stamp === "v1:e1").toBe(c.confirmed);
+      if (!c.confirmed) {
+        // Never a stamp in memory, and the disk is consistent: its stamp only with every write.
+        expect(b.stamp).toBeNull();
+        if (b.disk.stamp) expect(b.disk.cells.get("C2")).toBe("D");
+      }
+      if (c.how === "handlerChangesTarget") {
+        // Saved again after the put-back: the disk holds no stamp.
+        expect(b.disk.stamp).toBeNull();
+      }
+    });
+  }
+  it("a save that happened but could not be proven (time unreadable): the disk holds writes AND stamp, memory neither; the journal stays", () => {
+    const b = fresh();
+    expect(getRun(b, W, "v1:e1", "timeUnreadable")).toEqual({ confirmed: false, journal: true });
+    expect(b.disk).toEqual({ cells: new Map([["C2", "D"], ["A2", "2027-01-04"]]), stamp: "v1:e1" });
+    expect(b.stamp).toBeNull();
+    expect(b.cells.get("C2")).toBe("E");
+  });
+});

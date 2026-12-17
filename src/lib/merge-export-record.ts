@@ -3,6 +3,7 @@
  * real database): the record of one export of a named file.
  */
 import { prisma } from "./prisma";
+import type { Prisma } from "@/generated/prisma/client";
 import type { ExportOut, ExportSent } from "./merge-export-run";
 import { writeStamp } from "./xlsx-stamp";
 import { chunks } from "./merge-keyed";
@@ -10,7 +11,10 @@ import { chunks } from "./merge-keyed";
 /** Card #611 slice 6b-2b: one export per download of a named file, with the cells it holds
  *  differently from the upload ("sent, not confirmed"), in its own small write transaction after
  *  the read-only snapshot. A file forgotten meanwhile records nothing; the download still goes. */
-async function recordRow(sent: ExportSent, range: { start: string; end: string }, fileName: string, keepDays: number): Promise<{ id: string; cells: number } | null> {
+/** Card #1029 S3: work that must commit with the record or not at all (the spreadsheet connector's Get list). */
+export type RecordHook = (tx: Prisma.TransactionClient, exportId: string) => Promise<void>;
+
+async function recordRow(sent: ExportSent, range: { start: string; end: string }, fileName: string, keepDays: number, after?: RecordHook): Promise<{ id: string; cells: number } | null> {
   const d = (s: string) => new Date(`${s}T00:00:00Z`);
   try {
     return await prisma.$transaction(async (tx) => {
@@ -28,6 +32,7 @@ async function recordRow(sent: ExportSent, range: { start: string; end: string }
       for (const part of chunks(sent.cells)) {
         await tx.mergeExportCell.createMany({ data: part.map((c) => ({ exportId: e.id, staffId: c.staffId, date: d(c.date), value: c.value, baselineRevision: c.baselineRevision })) });
       }
+      if (after) await after(tx, e.id);
       return { id: e.id, cells: sent.cells.length };
     }, { timeout: 60_000 });
   } catch (e) {
@@ -39,9 +44,9 @@ async function recordRow(sent: ExportSent, range: { start: string; end: string }
 /** Record a built export (when it names a file) and finish its bytes. Card #1030 S3: a stamped file
  *  whose record could not be made (the file was forgotten meanwhile) leaves WITHOUT its stamp, so
  *  no file ever names a record that does not exist. */
-export async function recordExport(r: Extract<ExportOut, { ok: true }>, range: { start: string; end: string }, keepDays: number):
+export async function recordExport(r: Extract<ExportOut, { ok: true }>, range: { start: string; end: string }, keepDays: number, after?: RecordHook):
   Promise<{ ok: true; bytes: Uint8Array; recorded: { id: string; cells: number } | null } | { ok: false; error: string }> {
-  const recorded = r.sent ? await recordRow(r.sent, range, r.name, keepDays) : null;
+  const recorded = r.sent ? await recordRow(r.sent, range, r.name, keepDays, after) : null;
   if (recorded || !r.sent?.stampId) return { ok: true, bytes: r.bytes, recorded };
   const w = writeStamp(r.bytes, null);
   if (!w.ok) return { ok: false, error: "The exported file could not be finished. Export again." };

@@ -251,6 +251,8 @@ export function FileMergePanel({ canEdit, people, dedicated, shifts = [], onStat
       </div>
       {number("connectorKeyDays", "A new key stops working after this many days at most.")}
       {number("connectorFileHours", "A workbook sent from a spreadsheet waits this long for its person's Import, then it is deleted.")}
+      {number("connectorGetKeyDays", "A key that may also Get from YoSched (read the cells YoSched would write) stops working after this many days at most.")}
+      {number("connectorWritesMinutes", "Cells prepared for Get from YoSched can be read by the spreadsheet for this long.")}
 
       <h3 className={H3}>Limits and keeping</h3>
       {number("maxUploadMb")}

@@ -13,8 +13,29 @@ import { BASE_PATH } from "@/lib/base-path";
 import { connectorMacro, macroAddress, MACRO_FILE_NAME } from "@/lib/connector-macro";
 import { useScheduleInfo } from "./schedule-providers";
 
-type KeyRowView = { id: string; name: string; createdAt: string; expiresAt: string; lastUsedAt: string | null; state: "active" | "revoked" | "expired" | "ended"; mine: boolean; owner: string };
-type ListBody = { maxDays: number; canManageAll: boolean; keys: KeyRowView[] };
+type KeyRowView = { id: string; name: string; createdAt: string; expiresAt: string; lastUsedAt: string | null; state: "active" | "revoked" | "expired" | "ended"; mine: boolean; owner: string; scope: "send" | "send-get" };
+export type AuditRow = { at: string; keyId: string; keyName: string; kind: string; cells: number; outcome: string };
+type ListBody = { maxDays: number; maxGetDays: number | null; canManageAll: boolean; keys: KeyRowView[]; audit: AuditRow[] };
+
+/** Card #1029 S3: the keys route's reply, read defensively. A key without `scope` (a server from before S3) is
+ *  "send" (a new page never claims a Get key an old server didn't make); no `maxGetDays` → no Get choice. */
+export function parseKeyList(b: unknown): ListBody | null {
+  const o = b as Record<string, unknown> | null;
+  if (!o || typeof o !== "object" || !Array.isArray(o.keys) || typeof o.maxDays !== "number") return null;
+  const keys = (o.keys as Record<string, unknown>[]).map((k) => ({ ...(k as unknown as KeyRowView), scope: k.scope === "send-get" ? "send-get" as const : "send" as const }));
+  const audit = Array.isArray(o.audit) ? (o.audit as AuditRow[]).filter((r) => r && typeof r.keyId === "string" && typeof r.at === "string") : [];
+  return { maxDays: o.maxDays, maxGetDays: typeof o.maxGetDays === "number" ? o.maxGetDays : null, canManageAll: o.canManageAll === true, keys, audit };
+}
+
+/** The audit rows by key (newest first, as served): keys still listed first, then "Earlier keys" (revoked and
+ *  pruned, or deleted by a restore): their reads stay on record (review #7462 W3). */
+export function auditGroups(audit: readonly AuditRow[], keyIds: ReadonlySet<string>): { listed: { keyId: string; keyName: string; count: number; rows: AuditRow[] }[]; earlier: { keyId: string; keyName: string; count: number; rows: AuditRow[] }[] } {
+  const by = new Map<string, AuditRow[]>();
+  for (const r of audit) by.set(r.keyId, [...(by.get(r.keyId) ?? []), r]);
+  const groups = [...by].map(([keyId, rows]) => ({ keyId, keyName: rows[0].keyName, count: rows.length, rows: rows.slice(0, AUDIT_ROWS_SHOWN) }));
+  return { listed: groups.filter((g) => keyIds.has(g.keyId)), earlier: groups.filter((g) => !keyIds.has(g.keyId)) };
+}
+const AUDIT_ROWS_SHOWN = 20;
 
 const BTN = "px-3 py-1.5 text-xs rounded disabled:opacity-40";
 const INPUT = "bg-slate-800 border border-slate-600 rounded px-2 py-1 text-sm text-slate-100 disabled:opacity-50";
@@ -41,6 +62,7 @@ export function ConnectorDialog({ onClose }: { onClose: () => void }) {
   const [password, setPassword] = useState("");
   const [totp, setTotp] = useState("");
   const [needTotp, setNeedTotp] = useState(false);
+  const [allowGet, setAllowGet] = useState(false);
   const [made, setMade] = useState<{ name: string; token: string; expiresAt: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const mounted = useRef(true);
@@ -53,9 +75,10 @@ export function ConnectorDialog({ onClose }: { onClose: () => void }) {
       const r = await fetch("/api/schedule/merge/connector-keys", { cache: "no-store" });
       const b = await r.json().catch(() => null);
       if (!mounted.current || my !== seq.current) return;
-      if (r.ok && Array.isArray(b?.keys)) {
-        setList(b as ListBody); setError(null);
-        setDays((d) => d || String(Math.min(90, (b as ListBody).maxDays)));
+      const parsed = r.ok ? parseKeyList(b) : null;
+      if (parsed) {
+        setList(parsed); setError(null);
+        setDays((d) => d || String(Math.min(90, parsed.maxDays)));
       } else { setList(null); setError(b?.error ?? `The server answered ${r.status}.`); }
     } catch (e) {
       if (mounted.current && my === seq.current) setError(e instanceof Error ? e.message : "Could not load the keys.");
@@ -71,13 +94,14 @@ export function ConnectorDialog({ onClose }: { onClose: () => void }) {
     try {
       const r = await fetch("/api/schedule/merge/connector-keys", {
         method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ name, days: d, password, ...(totp.trim() ? { totpCode: totp.trim() } : {}) }),
+        // Card #1029 S3: `get` only when chosen (an unchosen key sends the same body as before S3).
+        body: JSON.stringify({ name, days: d, password, ...(totp.trim() ? { totpCode: totp.trim() } : {}), ...(allowGet ? { get: true } : {}) }),
       });
       const b = await r.json().catch(() => null);
       if (!mounted.current) return;
       setPassword(""); setTotp("");
       if (r.status === 201 && typeof b?.token === "string") {
-        setMade({ name: b.name, token: b.token, expiresAt: b.expiresAt }); setName(""); setNeedTotp(false);
+        setMade({ name: b.name, token: b.token, expiresAt: b.expiresAt }); setName(""); setNeedTotp(false); setAllowGet(false);
         void load();
       } else {
         if (b?.needTotp) setNeedTotp(true);
@@ -124,7 +148,9 @@ export function ConnectorDialog({ onClose }: { onClose: () => void }) {
     catch { if (mounted.current) setError("Copy didn't work here: select the key and copy it yourself."); }
   }
 
-  const canMake = !busy && name.trim().length > 0 && password.length > 0 && /^\d+$/.test(days.trim()) && (!needTotp || /^\d{6}$/.test(totp.replace(/\s+/g, "")));
+  const dayCap = list ? (allowGet && list.maxGetDays !== null ? list.maxGetDays : list.maxDays) : 0;
+  const groups = list ? auditGroups(list.audit, new Set(list.keys.map((k) => k.id))) : null;
+  const canMake = !busy && Number(days.trim()) <= dayCap && name.trim().length > 0 && password.length > 0 && /^\d+$/.test(days.trim()) && (!needTotp || /^\d{6}$/.test(totp.replace(/\s+/g, "")));
 
   return (
     <div data-print-hide className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50" onClick={onClose}>
@@ -138,7 +164,9 @@ export function ConnectorDialog({ onClose }: { onClose: () => void }) {
           A connector key lets an Excel macro on your Windows computer reach this schedule as you. Make a key, get the
           macro, import it into Excel (Developer › Visual Basic › File › Import File), run YoSchedSetup and paste the key, then
           run YoSchedTestConnection. Then, with your workbook open, run YoSchedSendWorkbook: a copy goes to YoSched, and
-          Import offers it as &ldquo;Sent from your spreadsheet&rdquo; (Use it).
+          Import offers it as &ldquo;Sent from your spreadsheet&rdquo; (Use it). With a key that may also Get: Export in the
+          original file&apos;s layout, Prepare for Get from YoSched, then run YoSchedGetFromYoSched to write those cells into
+          that workbook and save it.
         </p>
         {error && <p className="text-xs text-red-400" role="alert">{error}</p>}
 
@@ -159,7 +187,7 @@ export function ConnectorDialog({ onClose }: { onClose: () => void }) {
               <label className="flex flex-col text-xs gap-1">Name of the key
                 <input className={`${INPUT} w-48`} maxLength={60} value={name} placeholder="Office PC" onChange={(e) => setName(e.target.value)} />
               </label>
-              <label className="flex flex-col text-xs gap-1">Days it works (1 to {list.maxDays})
+              <label className="flex flex-col text-xs gap-1">Days it works (1 to {dayCap})
                 <input className={`${INPUT} w-20`} inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value)} />
               </label>
               <label className="flex flex-col text-xs gap-1">Your password
@@ -168,6 +196,16 @@ export function ConnectorDialog({ onClose }: { onClose: () => void }) {
               <label className="flex flex-col text-xs gap-1">{needTotp ? "Two-factor code" : "Two-factor code (if you use it)"}
                 <input inputMode="numeric" autoComplete="one-time-code" className={`${INPUT} w-28`} value={totp} onChange={(e) => setTotp(e.target.value)} />
               </label>
+              {list.maxGetDays !== null && (
+                <label data-connector-allow-get className="flex items-center gap-1 text-xs basis-full">
+                  <input type="checkbox" checked={allowGet} onChange={(e) => {
+                    const on = e.target.checked;
+                    setAllowGet(on);
+                    if (on && list.maxGetDays !== null && Number(days.trim()) > list.maxGetDays) setDays(String(list.maxGetDays));
+                  }} />
+                  Also allow Get from YoSched (your spreadsheet reads the cells YoSched would write; at most {list.maxGetDays} days)
+                </label>
+              )}
               <button type="button" className={`${BTN} bg-indigo-700 text-indigo-50`} disabled={!canMake} onClick={() => void create()}>Make a key</button>
               <button type="button" className={`${BTN} bg-slate-700 text-slate-200 ml-auto`} onClick={downloadMacro} title="A macro module for Windows desktop Excel, made for this schedule's address. It holds no key.">Get the Excel macro</button>
             </div>
@@ -182,6 +220,7 @@ export function ConnectorDialog({ onClose }: { onClose: () => void }) {
                     <th className="p-1 text-left font-normal">Works until</th>
                     <th className="p-1 text-left font-normal">Last used</th>
                     <th className="p-1 text-left font-normal">State</th>
+                    <th className="p-1 text-left font-normal">Can</th>
                     <th className="p-1" />
                   </tr>
                 </thead>
@@ -194,6 +233,7 @@ export function ConnectorDialog({ onClose }: { onClose: () => void }) {
                       <td className="p-1">{day(k.expiresAt)}</td>
                       <td className="p-1">{when(k.lastUsedAt)}</td>
                       <td className="p-1">{STATE_TEXT[k.state]}</td>
+                      <td className="p-1" data-connector-scope>{k.scope === "send-get" ? "Send and Get" : "Send only"}</td>
                       <td className="p-1 text-right">{k.state !== "revoked" && (
                         <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} disabled={busy} onClick={() => void revoke(k)}>Revoke</button>
                       )}</td>
@@ -203,6 +243,22 @@ export function ConnectorDialog({ onClose }: { onClose: () => void }) {
               </table>
             )}
           </>
+        )}
+        {groups && (groups.listed.length > 0 || groups.earlier.length > 0) && (
+          <div data-connector-audit className="border-t border-slate-800 pt-3 space-y-2">
+            <h3 className="text-xs font-semibold text-slate-200">Your Gets from YoSched</h3>
+            {[...groups.listed.map((g) => ({ ...g, earlier: false })), ...groups.earlier.map((g) => ({ ...g, earlier: true }))].map((g, i, all) => (
+              <div key={g.keyId} className="space-y-1">
+                {g.earlier && (i === 0 || !all[i - 1].earlier) && <p className="text-xs text-slate-400">Earlier keys</p>}
+                <p className="text-xs text-slate-300">{g.keyName}: {g.count} {g.count === 1 ? "call" : "calls"}{g.count > AUDIT_ROWS_SHOWN ? ` (the last ${AUDIT_ROWS_SHOWN} shown)` : ""}</p>
+                <ul className="text-xs text-slate-400 pl-3">
+                  {g.rows.map((r, j) => (
+                    <li key={j}>{when(r.at)} · {r.kind === "get" ? "Get" : "Marked as saved"} · {r.cells} {r.cells === 1 ? "cell" : "cells"} · {r.outcome === "ok" ? "done" : `refused (${r.outcome})`}</li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
         )}
         {!list && !error && <p className="text-xs text-slate-500">Loading…</p>}
       </div>
