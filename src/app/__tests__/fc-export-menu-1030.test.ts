@@ -36,7 +36,9 @@ describe("FcExportMenu", () => {
   it("closes on a click outside and on Esc, and tells the host while it is open", () => {
     const src = read("src/app/fc-export-menu.tsx");
     expect(src).toContain('document.addEventListener("mousedown", down);');
-    expect(src).toContain('if (e.key === "Escape") setOpen(false);');
+    // Review #7400 W2: Escape gives focus back to ▾, so a keyboard user is not left on a removed item.
+    expect(src).toContain('if (e.key === "Escape") { e.preventDefault(); setOpen(false); summaryRef.current?.focus(); }');
+    expect(src).toMatch(/<summary ref=\{summaryRef\}/);
     expect(src).toMatch(/onOpenChangeRef\.current\?\.\(true\);/);
     expect(src).toMatch(/return \(\) => \{[^\n]*onOpenChangeRef\.current\?\.\(false\); \};/);
   });

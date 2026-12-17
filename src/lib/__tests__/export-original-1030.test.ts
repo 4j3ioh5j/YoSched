@@ -102,6 +102,14 @@ describe("waiting changes (review #7396 W1)", () => {
     expect(waitingWarning({ kind: "count", count: 3, truncated: true })).toMatch(/^3 or more changes are still waiting/);
     expect(waitingWarning({ kind: "unknown" })).toMatch(/could not tell whether changes from this file are still waiting/);
   });
+  it("review #7400 W1: a read cut short with none of this file's changes is unknown, never 'nothing waiting'", async () => {
+    // Other files' changes can fill the route's cap and leave this file's out of the read.
+    expect(waitingWarning({ kind: "count", count: 0, truncated: true })).toBe(waitingWarning({ kind: "unknown" }));
+    const cut = { ...view([{ id: "i2", fileId: "f2" }], [{ importId: "i2", staffId: "s1", date: "2027-01-02" }]), truncated: true };
+    const w = await readWaiting(async () => json(cut), { kind: "month", year: 2027, month: 0 }, "f1");
+    expect(w).toEqual({ kind: "count", count: 0, truncated: true });
+    expect(waitingWarning(w)).toMatch(/could not tell whether changes from this file are still waiting/);
+  });
 });
 
 describe("the request", () => {

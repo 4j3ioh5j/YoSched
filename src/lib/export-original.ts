@@ -108,10 +108,12 @@ export async function readWaiting(fetchFn: (url: string, init?: RequestInit) => 
 }
 
 /** The warning above Export (the owner's words, card #1030), or null when nothing is waiting. */
+const UNKNOWN_WAITING = "YoSched could not tell whether changes from this file are still waiting in these months. If some are, the file will get YoSched's values in those cells. Export anyway?";
 export function waitingWarning(w: Waiting | null): string | null {
   if (!w) return null;
-  if (w.kind === "unknown") return "YoSched could not tell whether changes from this file are still waiting in these months. If some are, the file will get YoSched's values in those cells. Export anyway?";
-  if (w.count === 0) return null;
+  if (w.kind === "unknown") return UNKNOWN_WAITING;
+  // Review #7400 W1: a read cut short can leave this file's changes out (other files filled the cap): unknown.
+  if (w.count === 0) return w.truncated ? UNKNOWN_WAITING : null;
   const n = `${w.count}${w.truncated ? " or more" : ""}`;
   return `${n} ${w.count === 1 && !w.truncated ? "change is" : "changes are"} still waiting in these months; the file will get YoSched's values in those cells. Export anyway?`;
 }
