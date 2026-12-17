@@ -14,13 +14,13 @@
  */
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { buttonClass } from "@/components/ui/button";
-import { filterRows, listCounts, LIST_MAX, PLAIN_REASON, rowParts, type ListFilter, type ListRow } from "@/lib/file-merge-list";
+import { filterRows, listCounts, LIST_MAX, NEEDS_CHOICE_RULE, PLAIN_REASON, rowParts, type ListFilter, type ListRow } from "@/lib/file-merge-list";
 import { clampBox, defaultBox, moveBy, parseStoredBox, resizeBy, type Box, type Viewport } from "@/lib/list-box-geometry";
 import { schedGet, schedSet } from "@/lib/sched-storage";
 
 const FILTERS: { id: ListFilter; label: string; title: string }[] = [
   { id: "all", label: "All", title: "Every file change of the month in the shown columns" },
-  { id: "conflicts", label: "Conflicts", title: "Changes that need a choice: files that disagree, and changes made on both sides" },
+  { id: "conflicts", label: "Conflicts", title: `Changes that need a choice: ${NEEDS_CHOICE_RULE}` },
   { id: "warnings", label: "Warnings", title: "Changes whose cell changed since they were shown, or that already match the file" },
 ];
 const ICON = "w-6 h-6 shrink-0 inline-flex items-center justify-center rounded-md text-xs font-extrabold leading-none disabled:opacity-40";

@@ -4,14 +4,18 @@
  * Its rows are the bar's own set: the file changes (FM marks) of the shown month in the shown
  * columns, so the panel and the bar's counts can't disagree (fileBarModel counts these rows).
  * Sorted by date, then column order. "Conflicts" are the rows that need a choice to approve, by the
- * decision's own rule (needsChoice: kind conflict, files that disagree, and a change both sides made
- * since they last agreed, which is kind "change": review #7168 W2). "Warnings" are rows whose live
+ * decision's own rule (needsChoice: kind conflict, files that disagree, and since card #1019 a change
+ * of a kind Settings › File merge asks about, which is kind "change": review #7168 W2). "Warnings" are rows whose live
  * cell changed since the Show, or that already match the file.
  */
 import type { FileMark } from "./file-change-marks";
 import { askedReason, conflictNow, needsChoice, yoschedOnlyNow } from "./file-change-decide";
 
 export type ListFilter = "all" | "conflicts" | "warnings";
+
+/** Card #1028: what needs a choice before Approve, in the words Settings › File merge uses (card #1019:
+ *  every kind of change set to Ask each time asks; a file that disagrees with itself always does). */
+export const NEEDS_CHOICE_RULE = "files that disagree, and the kinds of change set to Ask each time in Settings › File merge";
 
 export type ListRow = {
   /** The grid cell key, `${staffId}:${date}`. */

@@ -120,7 +120,7 @@ import MergePairingsDialog from "./merge-pairings-dialog";
 import { MergeHistoryDialog, undoneOnPage } from "./merge-history";
 import { MergeListPanel } from "./merge-list-panel";
 import { FmMoreMenu } from "./fm-more-menu";
-import { listRows, rowAction } from "@/lib/file-merge-list";
+import { listRows, NEEDS_CHOICE_RULE, rowAction } from "@/lib/file-merge-list";
 import { browserExportEnv, downloadNameOf, startDownloads, type ExportOutcome } from "@/lib/save-export";
 import type { ExportPreview } from "@/lib/merge-export-diff";
 import { changesWord, outboundMarks, previewAnswerApplies, previewSummary } from "@/lib/merge-preview-text";
@@ -5274,7 +5274,7 @@ export function ScheduleGrid({
           // An empty month (a good, whole read with nothing in the shown columns) offers only Done.
           approve={fileBarEmpty ? undefined : {
             label: fileBar.approve.label, enabled: fileBarActs.approve,
-            title: `Take the file's value in these cells (+). Files that disagree, and changes made on both sides, need a choice.${fileBar.scope === "all" ? FM_SCOPE_HINT : ""}`,
+            title: `Take the file's value in these cells (+). Needs a choice: ${NEEDS_CHOICE_RULE}.${fileBar.scope === "all" ? FM_SCOPE_HINT : ""}`,
             onClick: () => void fileDecideRef.current("approve", fileBar.targets),
           }}
           reject={fileBarEmpty ? undefined : {
