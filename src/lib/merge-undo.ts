@@ -18,6 +18,7 @@ import { MERGE_SETTINGS_DEFAULTS, type MergeSettings } from "./merge-settings";
 import type { DiffRow } from "./merge-file-diff";
 import type { ReviewPick } from "./merge-review";
 import { lockMergeFiles, undoRejections } from "./merge-rejections";
+import { cellKey, chunks, keyBox, onlyKeys } from "./merge-keyed";
 
 export type UndoResult =
   | {
@@ -127,15 +128,18 @@ export async function undoMerge(runId: string, user: { id: string }, settings: M
       // identity is never recreated or matched by name.
       let agreedLeftAlone = 0;
       const agreedBack: typeof run.baselines = [];
+      const currentAgreed = new Map<string, { id: string; revision: string | null }>();
       if (run.baselines.length && !run.fileId) agreedLeftAlone = run.baselines.length;
       else if (run.baselines.length) {
-        const now = await tx.mergeBaseline.findMany({
-          where: { fileId: run.fileId!, OR: run.baselines.map((b) => ({ staffId: b.staffId, date: b.date })) },
-          select: { staffId: true, date: true, revision: true },
-        });
-        const rev = new Map(now.map((b) => [`${b.staffId}|${day(b.date)}`, b.revision] as const));
+        // Review #7436: a stamped export's confirmation holds up to a year × the roster; read the box
+        // (its staff × its dates) and keep the exact cells, never one query parameter per cell.
+        const now = onlyKeys(await tx.mergeBaseline.findMany({
+          where: { fileId: run.fileId!, ...keyBox(run.baselines)! },
+          select: { id: true, staffId: true, date: true, revision: true },
+        }), run.baselines);
+        for (const b of now) currentAgreed.set(cellKey(b.staffId, b.date), b);
         for (const b of run.baselines) {
-          if (rev.get(`${b.staffId}|${day(b.date)}`) === b.afterRevision) agreedBack.push(b);
+          if (currentAgreed.get(cellKey(b.staffId, b.date))?.revision === b.afterRevision) agreedBack.push(b);
           else agreedLeftAlone++;
         }
       }
@@ -161,16 +165,12 @@ export async function undoMerge(runId: string, user: { id: string }, settings: M
           await tx.assignment.upsert({ where: { staffId_date: { staffId: r.staffId, date: r.date } }, update: data, create: { staffId: r.staffId, date: r.date, ...data } });
         }
       }
-      for (const b of agreedBack) {
-        if (b.existed) {
-          await tx.mergeBaseline.upsert({
-            where: { fileId_staffId_date: { fileId: run.fileId!, staffId: b.staffId, date: b.date } },
-            update: { value: b.before, revision: b.beforeRevision },
-            create: { fileId: run.fileId!, staffId: b.staffId, date: b.date, value: b.before, revision: b.beforeRevision },
-          });
-        } else {
-          await tx.mergeBaseline.deleteMany({ where: { fileId: run.fileId!, staffId: b.staffId, date: b.date } });
-        }
+      // Each agreed value this run wrote (still carrying its revision, read above) goes; the ones that
+      // existed before come back as they were. In bounded chunks (review #7436), not one query per cell.
+      const ours = agreedBack.flatMap((b) => currentAgreed.get(cellKey(b.staffId, b.date))?.id ?? []);
+      for (const ids of chunks(ours)) await tx.mergeBaseline.deleteMany({ where: { id: { in: ids } } });
+      for (const part of chunks(agreedBack.filter((b) => b.existed))) {
+        await tx.mergeBaseline.createMany({ data: part.map((b) => ({ fileId: run.fileId!, staffId: b.staffId, date: b.date, value: b.before, revision: b.beforeRevision })) });
       }
       if (agreedBack.length) await tx.mergeFile.update({ where: { id: run.fileId! }, data: { updatedAt: new Date() } });
       if (backToPending.length) {
@@ -183,7 +183,12 @@ export async function undoMerge(runId: string, user: { id: string }, settings: M
         const reopen = [...new Set(backToPending.filter((c) => c.import.closedByRunId === runId).map((c) => c.importId))];
         for (const id of reopen) await tx.mergeImport.updateMany({ where: { id, closedByRunId: runId }, data: { closedAt: null, closedByRunId: null } });
       }
-      if (confirmRun) await tx.mergeExport.updateMany({ where: { confirmedRunId: runId }, data: { confirmedAt: null, confirmedRunId: null } });
+      if (confirmRun) {
+        // Card #1030 S3: an undone automatic confirmation is never made again by the file's stamp
+        // (the next import would otherwise redo it); the export waits for Mark as saved instead.
+        await tx.mergeExport.updateMany({ where: { confirmedRunId: runId, confirmMode: "stamp" }, data: { confirmedAt: null, confirmedRunId: null, confirmMode: "stamp-undone" } });
+        await tx.mergeExport.updateMany({ where: { confirmedRunId: runId }, data: { confirmedAt: null, confirmedRunId: null } });
+      }
       return { ok: true as const, state, restored: restore.map((r) => ({ staffId: r.staffId, date: day(r.date) })), leftAlone, warnings, agreedLeftAlone, rejectionsLeftAlone: rej.leftAlone,
         pendingRestored: backToPending.length, pendingLeftAlone };
     }, DAY_CAP_TX);

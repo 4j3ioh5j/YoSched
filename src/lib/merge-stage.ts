@@ -28,6 +28,7 @@ import { lockMergeFiles } from "./merge-rejections";
 import { proposalKey, proposalOf } from "./merge-proposal";
 import { agreementAtShow } from "./merge-show-agree";
 import { rememberFileColumns } from "./merge-file-columns";
+import { settleStamp } from "./merge-stamp";
 
 export type StageArgs = ReviewArgs & {
   importKey: string | null;
@@ -81,6 +82,8 @@ export async function stageMerge(a: StageArgs): Promise<StageOk | ApplyFail> {
   const fileHash = createHash("sha256").update(a.bytes).digest("hex");
   const earlier = await replayOf(prisma, a.stageKey);
   if (earlier) return earlier;
+  // Card #1030 S3: a stamped file's own export is marked as saved before the snapshot below.
+  await settleStamp(read, a.fileId, a.user);
   // getPayPeriods may regenerate rows in a transaction of its own: never inside ours.
   const payPeriods = await getPayPeriods();
   const lock = monthDays(liveSpan(a.range, payPeriods).start, liveSpan(a.range, payPeriods).end);

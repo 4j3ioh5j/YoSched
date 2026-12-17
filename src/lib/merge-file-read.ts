@@ -5,6 +5,7 @@
 // Server-only: exceljs is loaded on demand.
 
 import { Unzip, UnzipInflate } from "fflate";
+import { readStamp, type StampRead } from "./xlsx-stamp";
 
 /** One cell as the matcher sees it. Dates are ISO days; a formula keeps its cached result. */
 export type RawScalar = null | string | number | { date: string };
@@ -42,7 +43,8 @@ export type ReadErrorCode =
   | "unsupported-type";
 
 export type ReadResult =
-  | { ok: true; kind: "xlsx"; sheets: RawSheet[] }
+  /** Card #1030 S3: `stamp` is the workbook's YoSched export stamp (null: none). */
+  | { ok: true; kind: "xlsx"; sheets: RawSheet[]; stamp: StampRead }
   | { ok: true; kind: "csv"; sheets: RawSheet[]; csv: CsvFormat }
   | { ok: false; code: ReadErrorCode; error: string };
 
@@ -290,7 +292,8 @@ async function readXlsx(bytes: Uint8Array, limits: ReadLimits): Promise<ReadResu
     if (tooMany) return fail("too-many-cells", `The workbook has more than ${limits.maxCells} filled cells.`);
     sheets.push({ name: ws.name, rows });
   }
-  return { ok: true, kind: "xlsx", sheets };
+  // Card #1030 S3: only the two small parts the stamp needs, after scanZip passed the whole zip.
+  return { ok: true, kind: "xlsx", sheets, stamp: readStamp(bytes) };
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -3,7 +3,8 @@
  * upload to be. Pure: no database, no React, so the server route and the dialog's fallback (an
  * older server that does not answer with an identity) read a file the same way.
  *
- * Recognition, in this order: YoSched's own merged download (its recorded file name), the same
+ * Recognition, in this order: the export whose YoSched stamp the workbook carries (card #1030 S3),
+ * YoSched's own merged download (its recorded file name), the same
  * bytes merged or shown before, then a file of the same name. Nothing is guessed: two known files
  * whose names differ only in case leave the upload a new file.
  */
@@ -62,6 +63,9 @@ export type FileIdentity =
 export type RecognizeInput = {
   uploadName: string;
   autoName: string;
+  /** Card #1030 S3: the kept export whose YoSched stamp the upload carries (its file still kept).
+   *  The strongest signal: the stamp survives a renamed file, a name alone does not. */
+  stamped?: { fileId: string; fileName: string; exportedAt: Date; fileLabel: string; range?: { start: string; end: string } } | null;
   /** Kept merged downloads whose recorded name may be this upload's (with its file's name). */
   exports: readonly { fileId: string; fileName: string; exportedAt: Date; fileLabel: string; range?: { start: string; end: string } }[];
   /** Earlier merges and shown uploads of the same bytes that kept a file. */
@@ -73,6 +77,8 @@ const newest = <T>(rows: readonly T[], when: (r: T) => Date): T | null =>
   rows.reduce<T | null>((best, r) => (best === null || when(r) > when(best) ? r : best), null);
 
 export function recognizeFile(a: RecognizeInput): FileIdentity {
+  const st = a.stamped;
+  if (st) return { kind: "export", fileId: st.fileId, name: st.fileLabel, exportedAt: st.exportedAt.toISOString(), exportFileName: st.fileName, ...(st.range ? { range: st.range } : {}) };
   const plain = withoutCopyMark(a.uploadName);
   // Review #7034: downloads of two different files can share a name; then the name proves nothing.
   const named = a.exports.filter((e) => e.fileName === a.uploadName || e.fileName === plain);

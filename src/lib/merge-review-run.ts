@@ -31,8 +31,11 @@ import { listMembersForMonth, printedStaffIdsForMonth } from "./print-month-mode
 import { readTuning } from "./scheduler-tuning";
 import { resolveZone } from "./time-zone";
 import { SKIP_TEXTS_MAX } from "./merge-skip";
+import { settleStamp } from "./merge-stamp";
 
 export type ReviewArgs = {
+  /** Card #1030 S3: who imports (a stamped file's export is marked as saved in their name). */
+  user?: { id: string; name: string };
   fileName: string;
   bytes: Uint8Array;
   range: { start: string; end: string };
@@ -103,20 +106,30 @@ export async function loadMergeData(tx: Prisma.TransactionClient, a: Pick<Review
     tx.mergeSkipText.findMany({ select: { kind: true, normalized: true }, orderBy: [{ kind: "asc" }, { normalized: "asc" }], take: 2 * SKIP_TEXTS_MAX }),
   ]);
   // Card #611 slice 6b-2b: this file's downloads not yet confirmed as saved in place of the file.
-  const exports = a.fileId
+  // Card #1030 S3: a stamped export is marked as saved by importing its file, so only the others wait
+  // for Mark as saved: "manual" ones and stamped ones whose automatic confirmation was undone. A
+  // stamped export holds every day of its range, so its cells are never read here (review #7435):
+  // the "sent" notes read only manual exports' cells.
+  const exportRows = a.fileId
     ? await tx.mergeExport.findMany({
       // Bounded (review #3659): the newest few within the "merged files are kept" days, and only
       // their cells in this range.
-      where: { fileId: a.fileId, confirmedAt: null, exportedAt: { gte: new Date(Date.now() - (opts.exportDays ?? 30) * 86_400_000) } },
+      where: { fileId: a.fileId, confirmedAt: null, confirmMode: { in: ["manual", "stamp-undone"] }, exportedAt: { gte: new Date(Date.now() - (opts.exportDays ?? 30) * 86_400_000) } },
       orderBy: { exportedAt: "desc" },
       take: EXPORTS_SHOWN,
-      select: {
-        id: true, exportedAt: true, rangeStart: true, rangeEnd: true, layout: true, fileName: true,
-        cells: { where: { date: { gte: asDate(a.range.start), lte: asDate(a.range.end) } }, select: { staffId: true, date: true, value: true } },
-        _count: { select: { cells: true } },
-      },
+      select: { id: true, exportedAt: true, rangeStart: true, rangeEnd: true, layout: true, fileName: true, confirmMode: true, _count: { select: { cells: true } } },
     })
     : [];
+  const manualIds = exportRows.filter((e) => e.confirmMode === "manual").map((e) => e.id);
+  const sentCells = manualIds.length
+    ? await tx.mergeExportCell.findMany({
+      where: { exportId: { in: manualIds }, date: { gte: asDate(a.range.start), lte: asDate(a.range.end) } },
+      select: { exportId: true, staffId: true, date: true, value: true },
+    })
+    : [];
+  const cellsOf = new Map<string, { staffId: string; date: Date; value: string | null }[]>();
+  for (const c of sentCells) (cellsOf.get(c.exportId) ?? cellsOf.set(c.exportId, []).get(c.exportId)!).push({ staffId: c.staffId, date: c.date, value: c.value });
+  const exports = exportRows.map((e) => ({ ...e, cells: cellsOf.get(e.id) ?? [] }));
   // Card #648: this file's remembered rejections in the range (tombstones are not rejections).
   const rejections = a.fileId
     ? await tx.mergeRejection.findMany({
@@ -392,6 +405,8 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
     // Card #611 slice 6b-2b: downloads of this file not yet confirmed as saved in place of the file.
     exports: (snap.exports ?? []).map((e) => ({
       id: e.id, exportedAt: e.exportedAt.toISOString(), rangeStart: day(e.rangeStart), rangeEnd: day(e.rangeEnd), layout: e.layout, fileName: e.fileName, cells: e._count?.cells ?? e.cells.length,
+      // Card #1030 S3: a stamped export whose automatic confirmation was undone (its cells are every day its file held).
+      ...(e.confirmMode === "stamp-undone" ? { stamped: true } : {}),
     })),
     countDiffs: diff.countDiffs,
     // Card #631: differences in columns Settings do not import (shown only), and what was imported.
@@ -434,12 +449,17 @@ export async function runReview(a: ReviewArgs): Promise<ReviewResult> {
   const read = await readScheduleFile(a.fileName, a.bytes, readLimitsFrom(a.settings));
   if (!read.ok) return { ok: false, status: 400, error: read.error };
   const fileHash = createHash("sha256").update(a.bytes).digest("hex");
+  // Card #1030 S3: the one write a review makes: a stamped file's own export is marked as saved,
+  // before the snapshot, so this review (and every later step) compares against it.
+  const stamp = a.user ? await settleStamp(read, a.fileId, a.user) : null;
   // getPayPeriods may regenerate rows in a transaction of its own: never inside the snapshot.
   const payPeriods = await getPayPeriods();
   const snap = await inReviewSnapshot((tx) => loadMergeData(tx, a, payPeriods, { exportDays: a.settings.fileDays }));
   if (a.fileId && !snap.file) return { ok: false, status: 409, error: "That file was forgotten in Settings. Choose the file again." };
   const c = computeReview(a, read.sheets, fileHash, snap, { defaults: true });
-  return c.ok ? { ok: true, review: c.review } : c;
+  // An unknown stamp's note says how long exports are kept (Settings › File merge).
+  const said = stamp?.state === "unknown" ? { ...stamp, keptDays: a.settings.fileDays } : stamp;
+  return c.ok ? { ok: true, review: { ...c.review, stamp: said } } : c;
 }
 
 /** The blocking and everyday checks of a set of picked rows, on the whole proposed schedule. */

@@ -26,7 +26,7 @@ async function handlePOST(req: NextRequest) {
   if (!u.ok) return u.response;
   const read = await readScheduleFile(u.value.fileName, u.value.bytes, readLimitsFrom(u.value.settings));
   if (!read.ok) return bad(read.error);
-  const identity = await identifyUpload(u.value.fileName, u.value.bytes, u.value.settings.fileNamePattern);
+  const identity = await identifyUpload(u.value.fileName, u.value.bytes, u.value.settings.fileNamePattern, read.kind === "xlsx" ? read.stamp : null);
   const [prefs, staff, aliases] = await Promise.all([
     prisma.schedulingPreferences.findFirst(),
     prisma.staff.findMany({ select: { id: true, initials: true, name: true } }),

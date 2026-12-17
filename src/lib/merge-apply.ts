@@ -23,6 +23,7 @@ import { resolveAutoOverride } from "./assignment-attribution";
 import { clearRejections, lockMergeFiles, rejectCells, type RejectItem } from "./merge-rejections";
 import type { Prisma } from "@/generated/prisma/client";
 import type { Warning } from "./merge-review-run";
+import { settleStamp } from "./merge-stamp";
 
 export type ApplyArgs = ReviewArgs & {
   picks: Record<string, ReviewPick>;
@@ -70,6 +71,8 @@ export async function applyMerge(a: ApplyArgs): Promise<ApplyOk | ApplyFail> {
   const fileHash = createHash("sha256").update(a.bytes).digest("hex");
   const earlier = await prisma.mergeRun.findUnique({ where: { applyKey: a.applyKey }, select: { id: true, fileId: true, cells: { select: { staffId: true, date: true } } } });
   if (earlier) return { ok: true, replay: true, runId: earlier.id, cells: earlier.cells.map((c) => ({ staffId: c.staffId, date: day(c.date) })), fileId: earlier.fileId };
+  // Card #1030 S3: a stamped file's own export is marked as saved before the snapshot below.
+  await settleStamp(read, a.fileId ?? null, a.user);
   // getPayPeriods may regenerate rows in a transaction of its own: never inside ours.
   const payPeriods = await getPayPeriods();
   // Every month the checks read (whole pay periods and a day either side), not only the range's.

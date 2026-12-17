@@ -16,6 +16,9 @@ import { computeReview, NOTHING_COMPARED, loadMergeData } from "./merge-review-r
 import { buildOriginal } from "./merge-original";
 import { sentCellsOriginal, sentCellsYoSched, type SentCell } from "./merge-sent";
 import { diffExport, type ExportPreview } from "./merge-export-diff";
+import type { ReadResult } from "./merge-file-read";
+import { readStamp, stampValue, writeStamp } from "./xlsx-stamp";
+import { settleStamp } from "./merge-stamp";
 
 const MB = 1024 * 1024;
 export const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -27,10 +30,17 @@ export type ExportArgs = {
   fileId?: string | null; columns?: Record<string, unknown>; dateCols?: Record<string, number>; codes?: Record<string, string>; names?: Record<string, string>;
   /** Card #1030 S2: Export's own choice; absent (an older page), Settings' outputFormat decides. */
   layout?: "original" | "yosched" | null;
+  /** Card #1030 S3: a real export (the route) passes the id its record will get and who exports.
+   *  An Excel file of a named file then carries it as its stamp and records every person-day it
+   *  holds; any other file leaves with no stamp at all. Absent (the preview): no stamp work. */
+  stampId?: string;
+  user?: { id: string; name: string };
 };
 /** Card #611 slice 6b-2b: for a named file, the cells the downloaded file holds differently from the
- *  upload (recorded by the route as one export, "sent, not confirmed"). */
-export type ExportSent = { fileId: string; layout: "yosched" | "original"; cells: SentCell[] };
+ *  upload (recorded by the route as one export, "sent, not confirmed").
+ *  Card #1030 S3: `stampId` set: the file carries that id as its stamp, and `cells` are EVERY
+ *  person-day of the range the file holds, read back from the file itself. */
+export type ExportSent = { fileId: string; layout: "yosched" | "original"; cells: SentCell[]; stampId: string | null };
 export type ExportOut = { ok: true; bytes: Uint8Array; name: string; mime: string; sent: ExportSent | null; layout: "yosched" | "original" } | { ok: false; status: number; error: string };
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -46,6 +56,8 @@ export async function runExport(a: ExportArgs, now: Date = new Date(), seen?: (b
   const span = { start: printed.start < a.range.start ? printed.start : a.range.start, end: printed.end > a.range.end ? printed.end : a.range.end };
   const original = (a.layout ?? a.settings.outputFormat) === "original";
   const named = !!a.fileId;
+  // Card #1030 S3: a stamped upload's own export is marked as saved before the snapshot (as on import).
+  if (a.stampId !== undefined && a.user) await settleStamp(read, a.fileId ?? null, a.user);
   const { input, data } = await inReviewSnapshot(async (tx) => ({
     input: await loadExportInput(tx, span),
     // Every download is matched exactly as the review matches it (card #624: a file outside the
@@ -63,14 +75,72 @@ export async function runExport(a: ExportArgs, now: Date = new Date(), seen?: (b
   if (!c.ok) return { ok: false, status: c.status, error: c.error };
   if (c.match.datesSeen.length === 0) return { ok: false, status: 400, error: NOTHING_COMPARED };
   seen?.({ sheets: read.sheets, data, span });
-  const sentFor = (cells: SentCell[]): ExportSent | null => (named && a.fileId ? { fileId: a.fileId, layout: original ? "original" : "yosched", cells } : null);
+  const sentFor = (cells: SentCell[], stampId: string | null = null): ExportSent | null => (named && a.fileId ? { fileId: a.fileId, layout: original ? "original" : "yosched", cells, stampId } : null);
+
+  /** Card #1030 S3: what the file the person gets holds, person by person and day, read back from
+   *  its bytes by the reader and matcher the next import uses. Cells whose copies disagree and
+   *  texts that are no shift code are left out (nothing to agree on). */
+  const snapshotOf = (back: Extract<ReadResult, { ok: true }>, bytes: Uint8Array, own: boolean): SentCell[] | null => {
+    const args = { fileName: a.fileName, bytes, range: a.range, fileId: a.fileId ?? null, columns: a.columns, dateCols: a.dateCols, codes: a.codes, names: a.names, settings: a.settings };
+    // YoSched's own layout is read as YoSched wrote it (as the preview reads it, review #5771).
+    const used = own ? { ...args, columns: undefined, dateCols: undefined, codes: undefined, names: undefined, settings: ownLayoutReadSettings(a.settings) } : args;
+    const r = computeReview(used, back.sheets, "", data, { defaults: true });
+    if (!r.ok) return null;
+    const out: SentCell[] = [];
+    for (const [k, cell] of r.match.staffCells) {
+      const [staffId, date] = k.split("|");
+      if (date < a.range.start || date > a.range.end || cell.differs?.length || cell.value.kind === "unknown-code") continue;
+      out.push({ staffId, date, value: cell.value.kind === "code" ? cell.value.shiftTypeId : null, baselineRevision: revisions.get(k) ?? null });
+    }
+    return out.sort((p, q) => (p.date === q.date ? p.staffId.localeCompare(q.staffId) : p.date.localeCompare(q.date)));
+  };
+  /** Card #1030 S3: an Excel file never leaves with an inherited stamp. A named file's real export
+   *  carries its own (read back to prove it); one that can't be stamped goes unstamped and waits
+   *  for Mark as saved, as before. The original layout is always read back under the upload limits
+   *  (review #3650); YoSched's own only when stamped, under the preview's limits. */
+  const finishXlsx = async (built: Uint8Array, own: boolean): Promise<{ ok: true; bytes: Uint8Array; stampId: string | null; snapshot: SentCell[] | null } | { ok: false; status: number; error: string }> => {
+    if (a.stampId === undefined) return { ok: true, bytes: built, stampId: null, snapshot: null };
+    const readLimits = own ? { ...readLimitsFrom(a.settings), maxBytes: a.settings.maxUploadMb * 4 * MB } : readLimitsFrom(a.settings);
+    let plain = built;
+    if (readStamp(built) !== null) {
+      const w = writeStamp(built, null);
+      if (!w.ok) return { ok: false, status: 400, error: w.error };
+      plain = w.bytes;
+    }
+    if (named) {
+      const w = writeStamp(plain, stampValue(a.stampId));
+      if (w.ok) {
+        const back = await readScheduleFile("export.xlsx", w.bytes, readLimits);
+        if (!back.ok && !own) return { ok: false, status: 400, error: `The exported file could not be read back (${back.error})` };
+        const st = back.ok && back.kind === "xlsx" ? back.stamp : null;
+        if (back.ok && st && st !== "unreadable" && st.exportId === a.stampId) {
+          const snapshot = snapshotOf(back, w.bytes, own);
+          if (snapshot) return { ok: true, bytes: w.bytes, stampId: a.stampId, snapshot };
+        }
+      }
+    }
+    if (!own) {
+      const back = await readScheduleFile("export.xlsx", plain, readLimits);
+      if (!back.ok) return { ok: false, status: 400, error: `The exported file could not be read back (${back.error})` };
+    }
+    // Review #7436 W1: an unstamped (manual) export never leaves carrying a stamp it inherited.
+    if (readStamp(plain) !== null) return { ok: false, status: 400, error: "The file carries a YoSched stamp the export could not remove. Save it again in Excel and try again." };
+    return { ok: true, bytes: plain, stampId: null, snapshot: null };
+  };
 
   if (original) {
-    const built = await buildOriginal({ bytes: a.bytes, read, match: c.match, input, range: a.range, settings: a.settings, now, allInitials: c.initials });
+    const built = await buildOriginal({ bytes: a.bytes, read, match: c.match, input, range: a.range, settings: a.settings, now, allInitials: c.initials, readBack: a.stampId === undefined });
     if (!built.ok) return { ok: false, status: 400, error: built.error };
-    if (built.bytes.length > limits.maxBytes) return { ok: false, status: 400, error: "The exported file would be too large." };
     const ext = read.kind === "csv" ? "csv" : "xlsx";
-    return { ok: true, bytes: built.bytes, name: `${base}.${ext}`, mime: ext === "csv" ? CSV_MIME : XLSX_MIME, sent: sentFor(sentCellsOriginal(built.writes, revisions)), layout: "original" };
+    if (ext === "csv") {
+      if (built.bytes.length > limits.maxBytes) return { ok: false, status: 400, error: "The exported file would be too large." };
+      return { ok: true, bytes: built.bytes, name: `${base}.csv`, mime: CSV_MIME, sent: sentFor(sentCellsOriginal(built.writes, revisions)), layout: "original" };
+    }
+    const fin = await finishXlsx(built.bytes, false);
+    if (!fin.ok) return fin;
+    if (fin.bytes.length > limits.maxBytes) return { ok: false, status: 400, error: "The exported file would be too large." };
+    const sent = fin.stampId ? sentFor(fin.snapshot!, fin.stampId) : sentFor(sentCellsOriginal(built.writes, revisions));
+    return { ok: true, bytes: fin.bytes, name: `${base}.xlsx`, mime: XLSX_MIME, sent, layout: "original" };
   }
   const yoSent = () => (named ? sentFor(sentCellsYoSched(input, a.range, now, c.match, revisions)) : null);
   if (read.kind === "csv") {
@@ -85,7 +155,10 @@ export async function runExport(a: ExportArgs, now: Date = new Date(), seen?: (b
   }
   const built = await buildYoSchedXlsx(input, months, now, limits);
   if (!built.ok) return { ok: false, status: 400, error: built.error };
-  return { ok: true, bytes: built.bytes, name: `${base}.xlsx`, mime: XLSX_MIME, sent: yoSent(), layout: "yosched" };
+  const fin = await finishXlsx(built.bytes, true);
+  if (!fin.ok) return fin;
+  if (fin.bytes.length > limits.maxBytes) return { ok: false, status: 400, error: "The exported file would be too large. Choose fewer days." };
+  return { ok: true, bytes: fin.bytes, name: `${base}.xlsx`, mime: XLSX_MIME, sent: fin.stampId ? sentFor(fin.snapshot!, fin.stampId) : yoSent(), layout: "yosched" };
 }
 
 /** RFC 6266 / 5987: a plain fallback name and the exact UTF-8 one. */

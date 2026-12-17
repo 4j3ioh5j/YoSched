@@ -72,6 +72,17 @@ describe("recognizeFile", () => {
   it("nothing known: a new file under the auto name", () => {
     expect(recognizeFile(base())).toEqual({ kind: "new", name: "Shared MD" });
   });
+  it("card #1030 S3: the stamp's kept export comes before everything, whatever the upload is called", () => {
+    const r = recognizeFile(base({
+      uploadName: "Shared MD.xlsx",
+      stamped: { fileId: "f9", fileName: "Dept roster.xlsx", exportedAt: at("2026-12-15T09:00:00Z"), fileLabel: "Dept roster", range: { start: "2027-01-01", end: "2027-01-31" } },
+      exports: [{ fileId: "f1", fileName: "Shared MD.xlsx", exportedAt: at("2026-12-16T10:00:00Z"), fileLabel: "Shared MD" }],
+      hashed: [{ fileId: "f2", fileLabel: "Corey", at: at("2026-12-16T11:00:00Z") }],
+      files: [{ id: "f4", name: "Shared MD" }],
+    }));
+    expect(r).toEqual({ kind: "export", fileId: "f9", name: "Dept roster", exportedAt: "2026-12-15T09:00:00.000Z", exportFileName: "Dept roster.xlsx", range: { start: "2027-01-01", end: "2027-01-31" } });
+    expect(recognizeFile(base({ stamped: null, files: [{ id: "f4", name: "Shared MD" }] }))).toEqual({ kind: "name", fileId: "f4", name: "Shared MD" });
+  });
   it("YoSched's merged download comes first, newest wins", () => {
     const r = recognizeFile(base({
       exports: [

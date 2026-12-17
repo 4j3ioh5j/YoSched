@@ -1330,6 +1330,10 @@ model MergeExport {
   fileName       String
   confirmedAt    DateTime?
   confirmedRunId String?
+  /// Card #1030 S3: "stamp" (the file carries this export's id; importing it marks it as saved by itself),
+  /// "manual" (CSV, older exports: Mark as saved by hand) or "stamp-undone" (a stamped export whose automatic
+  /// confirmation was undone: never confirmed by itself again, listed for Mark as saved).
+  confirmMode    String             @default("manual")
   cells          MergeExportCell[]
 
   @@index([fileId])

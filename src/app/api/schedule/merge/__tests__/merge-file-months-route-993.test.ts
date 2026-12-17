@@ -13,7 +13,7 @@ const h = vi.hoisted(() => ({
   writes: [] as string[],
   bodyRead: false,
   // Card #993 P2: rows the identity reads find, by model; and the where clauses they were asked.
-  rows: {} as Record<string, { findMany?: unknown[]; findFirst?: unknown }>,
+  rows: {} as Record<string, { findMany?: unknown[]; findFirst?: unknown; findUnique?: unknown }>,
   asked: {} as Record<string, unknown>,
   // Card #1018 L1: the staff and remembered names the people count reads.
   staff: [] as unknown[],
@@ -46,13 +46,16 @@ vi.mock("@/lib/prisma", () => {
           ...reads,
           findMany: async (a: { where: unknown }) => { h.asked[`${model}.findMany`] = a.where; return h.rows[model]?.findMany ?? []; },
           findFirst: async (a: { where: unknown }) => { h.asked[`${model}.findFirst`] = a.where; return h.rows[model]?.findFirst ?? null; },
+          findUnique: async (a: { where: unknown }) => { h.asked[`${model}.findUnique`] = a.where; return h.rows[model]?.findUnique ?? null; },
         }
         : reads),
     }),
   };
 });
 
+import ExcelJS from "exceljs";
 import { POST } from "../file-months/route";
+import { writeStamp, stampValue } from "@/lib/xlsx-stamp";
 import { FORM_FIELDS_MAX } from "@/lib/merge-form";
 
 const MB = 1024 * 1024;
@@ -176,6 +179,44 @@ describe("POST /api/schedule/merge/file-months: which file it is (card #993 P2)"
   it("still writes nothing", async () => {
     h.rows.mergeFile = { findMany: [{ id: "f4", name: "jan" }] };
     await POST(upload({ name: "jan.csv", body: csv }));
+    expect(h.writes).toEqual([]);
+  });
+});
+
+// Card #1030 S3: a workbook carrying YoSched's export stamp is the file that export was made for,
+// whatever it is called now. Still read only: the export is marked as saved by the review, not here.
+describe("POST /api/schedule/merge/file-months: the export stamp (card #1030 S3)", () => {
+  async function workbook(stamp: string | null): Promise<Uint8Array<ArrayBuffer>> {
+    const wb = new ExcelJS.Workbook();
+    wb.addWorksheet("JAN 2027").addRow(["DATE", "AA"]);
+    const bytes = new Uint8Array(await wb.xlsx.writeBuffer());
+    if (stamp === null) return bytes as Uint8Array<ArrayBuffer>;
+    const w = writeStamp(bytes, stamp);
+    if (!w.ok) throw new Error(w.error);
+    return new Uint8Array(w.bytes) as Uint8Array<ArrayBuffer>;
+  }
+  const kept = { fileId: "f9", fileName: "Shared MD.xlsx", exportedAt: new Date("2026-12-15T09:00:00Z"), rangeStart: new Date("2027-01-01T00:00:00Z"), rangeEnd: new Date("2027-01-31T00:00:00Z"), file: { name: "Shared MD" } };
+  it("a renamed file is still the stamp's file, ahead of a same-named file and the same bytes", async () => {
+    h.rows.mergeExport = { findUnique: kept };
+    h.rows.mergeFile = { findMany: [{ id: "f4", name: "Renamed copy" }] };
+    h.rows.mergeRun = { findFirst: { fileId: "f2", createdAt: new Date("2026-12-16T00:00:00Z"), file: { name: "Corey file" } } };
+    const r = await POST(upload({ name: "Renamed copy.xlsx", body: await workbook(stampValue("x1")) }));
+    expect(r.status).toBe(200);
+    expect((await r.json()).identity).toEqual({ kind: "export", fileId: "f9", name: "Shared MD", exportedAt: "2026-12-15T09:00:00.000Z", exportFileName: "Shared MD.xlsx", range: { start: "2027-01-01", end: "2027-01-31" } });
+    expect(h.asked["mergeExport.findUnique"]).toEqual({ id: "x1" });
+    expect(h.writes).toEqual([]);
+  });
+  it("a stamp YoSched no longer keeps (or its file was forgotten) changes nothing: the usual rules decide", async () => {
+    h.rows.mergeFile = { findMany: [{ id: "f4", name: "Renamed copy" }] };
+    const r = await POST(upload({ name: "Renamed copy.xlsx", body: await workbook(stampValue("gone")) }));
+    expect((await r.json()).identity).toEqual({ kind: "name", fileId: "f4", name: "Renamed copy" });
+    expect(h.asked["mergeExport.findUnique"]).toEqual({ id: "gone" });
+    expect(h.writes).toEqual([]);
+  });
+  it("an unreadable stamp or none asks nothing about exports by id", async () => {
+    await POST(upload({ name: "a.xlsx", body: await workbook(null) }));
+    await POST(upload({ name: "b.xlsx", body: await workbook("not-a-stamp") }));
+    expect(h.asked["mergeExport.findUnique"]).toBeUndefined();
     expect(h.writes).toEqual([]);
   });
 });

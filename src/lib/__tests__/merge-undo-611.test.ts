@@ -60,15 +60,23 @@ vi.mock("../prisma", () => {
       },
     },
     staff: { findMany: async () => h.staffIds.map((id) => ({ id })) },
+    // Card #1030 S3 (review #7436): Undo reads the box (staff × dates) and keeps exact cells, then
+    // deletes this run's agreed values by id and re-creates the ones that existed, in chunks.
     mergeBaseline: {
-      findMany: async () => [...h.baselines.values()],
-      upsert: async (a: { where: { fileId_staffId_date: { staffId: string; date: Date } }; update: Row }) => {
-        const k = `${a.where.fileId_staffId_date.staffId}|${a.where.fileId_staffId_date.date.toISOString().slice(0, 10)}`;
-        h.log.push(`baseline:set:${k}`); h.baselines.set(k, { ...(h.baselines.get(k) ?? {}), ...a.update }); return {};
+      findMany: async (a: { where: { staffId: { in: string[] }; date: { gte: Date; lte: Date } } }) => {
+        h.log.push(`baseline:box:${a.where.staffId.in.join(",")}:${a.where.date.gte.toISOString().slice(0, 10)}..${a.where.date.lte.toISOString().slice(0, 10)}`);
+        return [...h.baselines.entries()].map(([k, b]) => ({ ...b, id: k }));
       },
-      deleteMany: async (a: { where: { staffId: string; date: Date } }) => {
-        const k = `${a.where.staffId}|${a.where.date.toISOString().slice(0, 10)}`;
-        h.log.push(`baseline:delete:${k}`); h.baselines.delete(k); return { count: 1 };
+      deleteMany: async (a: { where: { id: { in: string[] } } }) => {
+        for (const k of a.where.id.in) { h.log.push(`baseline:delete:${k}`); h.baselines.delete(k); }
+        return { count: a.where.id.in.length };
+      },
+      createMany: async (a: { data: (Row & { staffId: string; date: Date })[] }) => {
+        for (const d of a.data) {
+          const k = `${d.staffId}|${d.date.toISOString().slice(0, 10)}`;
+          h.log.push(`baseline:set:${k}`); h.baselines.set(k, { ...d });
+        }
+        return { count: a.data.length };
       },
     },
     mergeFile: { update: async () => { h.log.push("touch"); return {}; } },
@@ -174,6 +182,8 @@ describe("undoMerge", () => {
       const r = await undoMerge("run1", { id: "u2" });
       expect(r).toMatchObject({ ok: true, state: "full" });
       expect(h.log).toContain("baseline:set:a|2026-12-05");
+      // One bounded read: the run's people × its dates, never a parameter per cell.
+      expect(h.log).toContain("baseline:box:a:2026-12-05..2026-12-05");
     });
     it("card #648: a run that only rejected can be undone (its dates come from its rejections); the rejection goes back by its revision", async () => {
       h.cells = [];

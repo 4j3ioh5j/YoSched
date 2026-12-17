@@ -23,6 +23,7 @@ import { afterStage, agreedRecorded, makeStageKeys, mayStage, moreMenuReads, mus
 import { parseIdentity, resolveIdentity, type FileChoice, type IdentReply } from "@/lib/merge-file-name";
 import { chipDim, exportBox, fileBadge, importMeta, pairingsCountOf } from "@/lib/merge-dialog-look";
 import { sentController, sentWhen, type SentMeta } from "@/lib/sent-file-client";
+import { stampNote, type StampKept } from "@/lib/merge-stamp-note";
 import { MergeMoreMenu, type MoreItem } from "./merge-more-menu";
 import { useSchedHref } from "./schedule-providers";
 import { useTimeZone } from "./time-zone-provider";
@@ -74,7 +75,11 @@ type Review = {
   /** Card #640: picked names the server still asks about (older servers omit it). */
   pickedNames?: string[];
   countDiffs: { countId: string; date: string; file: number; yosched: number }[];
-  exports?: { id: string; exportedAt: string; rangeStart: string; rangeEnd: string; layout: string; fileName: string; cells: number }[];
+  /** Card #1030 S3: `stamped` — an Excel export whose automatic Mark as saved was undone: its cells
+   *  are every day its file held, not only the changed ones (older servers omit it). */
+  exports?: { id: string; exportedAt: string; rangeStart: string; rangeEnd: string; layout: string; fileName: string; cells: number; stamped?: boolean }[];
+  /** Card #1030 S3: what the file's YoSched stamp did (merge-stamp.ts; read by stampNote; older servers omit it). */
+  stamp?: unknown;
   live: { staffId: string; date: string; shiftTypeId: string; isLocked: boolean }[];
 };
 type Start = { range: { start: string; end: string } | null; files: { id: string; name: string }[]; today: string; outputFormat?: "yosched" | "original"; fileNamePattern?: string };
@@ -148,6 +153,8 @@ export function MergeFileDialog({ onClose, onStaged, onFormStale, onMergeForm, o
   const [columns, setColumns] = useState<Record<string, unknown>>({});
   const [dateCols, setDateCols] = useState<Record<string, number>>({});
   const [review, setReview] = useState<Review | null>(null);
+  /** Card #1030 S3: the note of the review that marked this upload's export as saved, kept while it is compared again. */
+  const [stampKept, setStampKept] = useState<StampKept | null>(null);
   // Card #629 (review #3703): the column picker outlives a cleared review, so choosing a column
   // never hides the picker or its "Remember" boxes. It is reset with the file.
   const [kept, setKept] = useState<Pick<Review, "unmatched" | "columnChoices" | "staffAliases" | "mayRemember" | "headers" | "unknownCodes" | "codeAliases" | "unknownNames" | "skipTexts" | "remembersColumns" | "resolvedDateCols"> & { hiddenNames?: UnknownCode[]; dupAt?: Record<string, string> } | null>(null);
@@ -351,6 +358,8 @@ export function MergeFileDialog({ onClose, onStaged, onFormStale, onMergeForm, o
       if (!r.ok) { setError(b?.error ?? `The server answered ${r.status}.`); return null; }
       const rv = b as Review;
       setReview(rv);
+      // Kept only while each new review of this upload says "already" for the same export (an Undo's next review says "manual").
+      setStampKept((k) => stampNote(rv.stamp, k, zone)?.kept ?? null);
       // A code read through this upload's choice is no longer unknown; keep it listed so the choice
       // can still be changed.
       const stillChosen = (kept?.unknownCodes ?? []).filter((u) => codes[u.normalized] && !(rv.unknownCodes ?? []).some((x) => x.normalized === u.normalized));
@@ -503,7 +512,7 @@ export function MergeFileDialog({ onClose, onStaged, onFormStale, onMergeForm, o
   }
 
   async function confirmSaved(e: NonNullable<Review["exports"]>[number]) {
-    if (!window.confirm(`Mark the copy exported ${new Date(e.exportedAt).toLocaleString(undefined, { hour12: false })} (${e.rangeStart} to ${e.rangeEnd}) as saved in place of the file you import? Its ${e.cells} changed cells become the agreed values. Only do this if THIS file is now the one everyone uses.`)) return;
+    if (!window.confirm(`Mark the copy exported ${new Date(e.exportedAt).toLocaleString(undefined, { hour12: false })} (${e.rangeStart} to ${e.rangeEnd}) as saved in place of the file you import? Its ${e.cells} ${e.stamped ? "recorded" : "changed"} ${e.cells === 1 ? "cell becomes the agreed value" : "cells become the agreed values"}. Only do this if THIS file is now the one everyone uses.`)) return;
     setSaving(true);
     setError(null);
     try {
@@ -540,9 +549,10 @@ export function MergeFileDialog({ onClose, onStaged, onFormStale, onMergeForm, o
    *  read for the last one is dropped, then the new one is read. */
   function pickFile(f: File | null) {
     sentCtl.cancel(); // card #1029 S2: a "Use it" still loading never replaces this choice
-    setDiscOpen(false); invalidate(); setColumns({}); setDateCols({}); setKept(null); setCodes({}); setNames({}); setRememberNote(null); notRememberedRef.current = null; setIdent(null); setChoice(null); setChanging(false); setFile(f); void readFileMonths(f);
+    setDiscOpen(false); invalidate(); setColumns({}); setDateCols({}); setKept(null); setCodes({}); setNames({}); setRememberNote(null); notRememberedRef.current = null; setStampKept(null); setIdent(null); setChoice(null); setChanging(false); setFile(f); void readFileMonths(f);
   }
   const need = review ? needsAnswer(review, { codes, names, dateCols }) : null;
+  const stampLine = review ? stampNote(review.stamp, stampKept, zone)?.text ?? null : null;
   // Card #993 P3b: one row per question; Show waits for a choice on each ("Don't import" is one).
   const rstate = { codes, names, columns, dateCols };
   const askRows = kept ? reconcileRows(reconcileQ(kept), rstate) : [];
@@ -707,6 +717,7 @@ export function MergeFileDialog({ onClose, onStaged, onFormStale, onMergeForm, o
         {error && <p className="text-sm text-red-400">{error}</p>}
         {notice && <p className="text-sm text-amber-300">{notice}</p>}
         {stageNote && <p className="text-sm text-amber-300">{stageNote}</p>}
+        {stampLine && <p data-merge-stamp className="text-[12px] text-[#94a3b8]">{stampLine}</p>}
 
         {panel !== null && review && (
           <div data-merge-panel className="space-y-2 border-t border-slate-800 pt-2">
@@ -720,7 +731,7 @@ export function MergeFileDialog({ onClose, onStaged, onFormStale, onMergeForm, o
                 {(review.exports ?? []).length === 0 && <p className="text-slate-500">None left.</p>}
                 {(review.exports ?? []).map((e) => (
                   <div key={e.id} className="flex flex-wrap items-center gap-2">
-                    <span>{new Date(e.exportedAt).toLocaleString(undefined, { hour12: false })} · {e.rangeStart} to {e.rangeEnd} · {e.cells} changed cell{e.cells === 1 ? "" : "s"}</span>
+                    <span>{new Date(e.exportedAt).toLocaleString(undefined, { hour12: false })} · {e.rangeStart} to {e.rangeEnd} · {e.stamped ? `${e.cells} cell${e.cells === 1 ? "" : "s"} recorded (Excel; marking it as saved was undone)` : `${e.cells} changed cell${e.cells === 1 ? "" : "s"}`}</span>
                     <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} disabled={saving || busy} onClick={() => void confirmSaved(e)}>Mark as saved</button>
                   </div>
                 ))}
@@ -786,7 +797,8 @@ export function MergeFileDialog({ onClose, onStaged, onFormStale, onMergeForm, o
                 <p className="text-slate-500">
                   To send YoSched&apos;s values back into this file, use Export › In the original file&apos;s layout: only
                   the matched cells change; everything else stays as it was (in a CSV, only quote marks may differ).
-                  {" "}Exporting does not record that the file was replaced: Mark as saved does.
+                  {" "}An Excel export carries a YoSched stamp: importing the saved file later marks that export as saved
+                  by itself. CSV exports and older ones still need Mark as saved.
                 </p>
                 <p className="text-slate-500">Show on schedule records where YoSched and the file already agree, so the next import can tell a change on one side from a conflict.</p>
               </div>

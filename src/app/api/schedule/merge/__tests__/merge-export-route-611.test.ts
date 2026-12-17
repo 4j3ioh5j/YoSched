@@ -5,12 +5,12 @@ import { MERGE_SETTINGS_DEFAULTS } from "@/lib/merge-settings";
 // Card #611 slice 6b-1: POST /api/schedule/merge/export. "Who may merge" before the upload is
 // read; the reply is the file with its name; nothing is written.
 
-const h = vi.hoisted(() => ({ perms: ["schedule:edit"] as string[], bodyRead: false, calls: 0, writes: 0, sent: null as unknown, exports: [] as unknown[], cells: [] as unknown[], failFk: false, pruned: [] as unknown[], args: null as unknown }));
+const h = vi.hoisted(() => ({ bytes: new Uint8Array([1, 2]) as Uint8Array, perms: ["schedule:edit"] as string[], bodyRead: false, calls: 0, writes: 0, sent: null as unknown, exports: [] as unknown[], cells: [] as unknown[], failFk: false, pruned: [] as unknown[], args: null as unknown }));
 vi.mock("@/lib/auth-guard", () => ({ getSession: async () => ({ error: null, session: { user: { id: "u1" } }, userId: "u1", permissions: h.perms, staffId: null }) }));
 vi.mock("@/lib/prisma", () => {
   const tx = {
     mergeExport: {
-      create: async (a: { data: unknown }) => { if (h.failFk) throw Object.assign(new Error("fk"), { code: "P2003" }); h.exports.push(a.data); return { id: "e1" }; },
+      create: async (a: { data: { id?: string } }) => { if (h.failFk) throw Object.assign(new Error("fk"), { code: "P2003" }); h.exports.push(a.data); return { id: a.data.id ?? "e1" }; },
       deleteMany: async (a: { where: unknown }) => { h.pruned.push(a.where); return { count: 0 }; },
     },
     mergeExportCell: { createMany: async (a: { data: unknown[] }) => { h.cells.push(...a.data); return { count: a.data.length }; } },
@@ -19,7 +19,7 @@ vi.mock("@/lib/prisma", () => {
 });
 vi.mock("@/lib/merge-export-run", async (orig) => ({
   ...(await orig<typeof import("@/lib/merge-export-run")>()),
-  runExport: async (a: unknown) => { h.calls++; h.args = a; return { ok: true, bytes: new Uint8Array([1, 2]), name: "MD merged 2026-11-30.xlsx", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", sent: h.sent }; },
+  runExport: async (a: unknown) => { h.calls++; h.args = a; return { ok: true, bytes: h.bytes, name: "MD merged 2026-11-30.xlsx", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", sent: h.sent }; },
 }));
 
 import { POST } from "../export/route";
@@ -34,7 +34,7 @@ function upload(extra: Record<string, string> = {}): NextRequest {
   const body = new ReadableStream<Uint8Array>({ async pull(c) { h.bodyRead = true; const { done, value } = await reader.read(); if (done) c.close(); else c.enqueue(value); } }, { highWaterMark: 0 });
   return { headers: new Headers(r.headers), body } as unknown as NextRequest;
 }
-beforeEach(() => { h.perms = ["schedule:edit"]; h.bodyRead = false; h.calls = 0; h.sent = null; h.exports = []; h.cells = []; h.failFk = false; h.pruned = []; });
+beforeEach(() => { h.bytes = new Uint8Array([1, 2]); h.perms = ["schedule:edit"]; h.bodyRead = false; h.calls = 0; h.sent = null; h.exports = []; h.cells = []; h.failFk = false; h.pruned = []; });
 
 describe("POST /api/schedule/merge/export", () => {
   it("card #629 slice 2: the codes chosen in the review reach the merged file, normalized", async () => {
@@ -73,5 +73,34 @@ describe("POST /api/schedule/merge/export", () => {
     h.sent = { fileId: "gone", layout: "yosched", cells: [] };
     h.failFk = true;
     expect((await POST(upload())).status).toBe(200);
+  });
+  it("card #1030 S3: the export gets a fresh stamp id and the exporter; a stamped record takes that id", async () => {
+    expect((await POST(upload())).status).toBe(200);
+    const a = h.args as { stampId?: string; user?: { id: string } };
+    expect(a.stampId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(a.user).toMatchObject({ id: "u1" });
+    h.sent = { fileId: "f1", layout: "original", cells: [], stampId: "st-1" };
+    const r = await POST(upload());
+    expect(h.exports.at(-1)).toMatchObject({ id: "st-1", confirmMode: "stamp" });
+    expect(r.headers.get("x-merge-export-id")).toBe("st-1");
+    h.sent = { fileId: "f1", layout: "original", cells: [], stampId: null };
+    await POST(upload());
+    expect(h.exports.at(-1)).toMatchObject({ confirmMode: "manual" });
+    expect(h.exports.at(-1)).not.toHaveProperty("id");
+  });
+  it("card #1030 S3: a stamped file whose record could not be made leaves without its stamp", async () => {
+    const ExcelJS = (await import("exceljs")).default;
+    const wb = new ExcelJS.Workbook();
+    wb.addWorksheet("S").getCell("A1").value = "DATE";
+    const { writeStamp, readStamp, stampValue } = await import("@/lib/xlsx-stamp");
+    const w = writeStamp(new Uint8Array(await wb.xlsx.writeBuffer()), stampValue("st-2"));
+    if (!w.ok) throw new Error(w.error);
+    h.bytes = w.bytes;
+    h.sent = { fileId: "gone", layout: "original", cells: [], stampId: "st-2" };
+    h.failFk = true;
+    const r = await POST(upload());
+    expect(r.status).toBe(200);
+    expect(r.headers.get("x-merge-export-id")).toBeNull();
+    expect(readStamp(new Uint8Array(await r.arrayBuffer()))).toBeNull();
   });
 });

@@ -10,7 +10,9 @@ import { BASE_PATH } from "../base-path";
 // address.ts uses to parse relative paths (.invalid can never be a real host).
 
 const ROOT = path.resolve(__dirname, "../../..");
-const ALLOWED = new Set(["http://x.invalid"]);
+// Card #1030 S3: the Office Open XML namespace and relationship-type names xlsx-stamp.ts writes are fixed
+// identifiers from the file format (ECMA-376), never fetched and never a server of ours.
+const ALLOWED = new Set(["http://x.invalid", "http://schemas.openxmlformats.org"]);
 
 /** Every tracked source file under src that is not a test. */
 function sources(): string[] {

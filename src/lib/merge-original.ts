@@ -28,6 +28,9 @@ export type OriginalArgs = {
   /** Everyone's initials, as the matcher had them (review #3695): the export roster leaves some
    *  out, and an "X" that is someone's initials is that person, not nobody. */
   allInitials: readonly string[];
+  /** Read the written workbook back here (default). Card #1030 S3: a real export reads back the
+   *  final, stamped bytes instead (merge-export-run.ts), so this one is skipped. */
+  readBack?: boolean;
 };
 
 
@@ -88,6 +91,7 @@ export async function buildOriginal(a: OriginalArgs): Promise<{ ok: true; bytes:
   const patched = patchXlsx(a.bytes, cells);
   if (!patched.ok) return patched;
   // The written file must pass exactly the limits a later upload of it will meet (review #3650).
+  if (a.readBack === false) return { ok: true, bytes: patched.bytes, writes };
   const back = await readScheduleFile("merged.xlsx", patched.bytes, readLimitsFrom(a.settings));
   if (!back.ok) return { ok: false, error: `The exported file could not be read back (${back.error})` };
   return { ok: true, bytes: patched.bytes, writes };
