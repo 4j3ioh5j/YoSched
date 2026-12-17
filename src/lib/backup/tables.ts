@@ -8,7 +8,7 @@ import { BackupFileError } from "./format";
  *  migration ledger (the file records migration names separately) and the install's auth
  *  epoch (card #319: a restore rotates it instead). A file that holds one of these anyway
  *  (an older exporter) has that table ignored. */
-export const EXCLUDED_TABLES = ["login_logs", "user_activity", "backup_status", "_prisma_migrations", "auth_state", "connector_keys"] as const; // card #1029: credentials never travel in a backup
+export const EXCLUDED_TABLES = ["login_logs", "user_activity", "backup_status", "_prisma_migrations", "auth_state", "connector_keys", "connector_files"] as const; // card #1029: credentials (and S2's transient sent workbooks) never travel in a backup
 const IGNORED = new Set<string>(EXCLUDED_TABLES);
 
 export type Column = { name: string; nullable: boolean; hasDefault: boolean };

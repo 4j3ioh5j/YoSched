@@ -251,6 +251,7 @@ export function FileMergePanel({ canEdit, people, dedicated, shifts = [], onStat
         <p className="text-xs text-slate-500">Each person who may merge makes their own key in Import/Export › Spreadsheet connector, with their password. Off: every key is refused, and none is deleted.</p>
       </div>
       {number("connectorKeyDays", "A new key stops working after this many days at most.")}
+      {number("connectorFileHours", "A workbook sent from a spreadsheet waits this long for its person's Merge with a file, then it is deleted.")}
 
       <h3 className={H3}>Limits and keeping</h3>
       {number("maxUploadMb")}

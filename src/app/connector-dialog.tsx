@@ -137,7 +137,8 @@ export function ConnectorDialog({ onClose }: { onClose: () => void }) {
         <p className="text-xs text-slate-400">
           A connector key lets an Excel macro on your Windows computer reach this schedule as you. Make a key, download the
           macro, import it into Excel (Developer › Visual Basic › File › Import File), run YoSchedSetup and paste the key, then
-          run YoSchedTestConnection.
+          run YoSchedTestConnection. Then, with your workbook open, run YoSchedSendWorkbook: a copy goes to YoSched, and
+          Merge with a file offers it as &ldquo;Sent from your spreadsheet&rdquo; (Use it).
         </p>
         {error && <p className="text-xs text-red-400" role="alert">{error}</p>}
 

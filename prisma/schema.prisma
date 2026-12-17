@@ -33,6 +33,7 @@ model User {
   savedQuestions  SavedQuestion[]
   autoGenPriorityProfiles AutoGenPriorityProfile[]
   connectorKeys   ConnectorKey[]
+  connectorFile   ConnectorFile?
 
   @@map("users")
 }
@@ -1071,6 +1072,8 @@ model MergeSettings {
   // Card #1029: the spreadsheet connector (a desktop spreadsheet macro reaching the merge with a key). Off by default.
   connectorEnabled   Boolean  @default(false)
   connectorKeyDays   Int      @default(90)
+  // Card #1029 S2: the hours a workbook sent from a spreadsheet is kept.
+  connectorFileHours Int      @default(24)
   updatedAt        DateTime @updatedAt
 
   @@map("merge_settings")
@@ -1093,9 +1096,29 @@ model ConnectorKey {
   expiresAt  DateTime
   lastUsedAt DateTime?
   revokedAt  DateTime?
+  files      ConnectorFile[]
 
   @@index([userId])
   @@map("connector_keys")
+}
+
+// Card #1029 S2: the one workbook a person last sent from their spreadsheet ("Send to YoSched"), waiting for
+// their Merge with a file dialog. Read only by the login that sent it (the sending key's loginId, never the
+// users row alone: a row keeps its id when it is reset and given to another login), only while that key is
+// not revoked, and only for connectorFileHours. Transient input: never in a backup (EXCLUDED_TABLES).
+model ConnectorFile {
+  userId   String       @id
+  user     User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  keyId    String
+  key      ConnectorKey @relation(fields: [keyId], references: [id], onDelete: Cascade)
+  fileName String       @db.VarChar(160)
+  bytes    Bytes
+  size     Int
+  sha256   String       @db.Char(64)
+  sentAt   DateTime
+
+  @@index([keyId])
+  @@map("connector_files")
 }
 
 // Card #611: a saved column layout. `columns` maps a normalized header to a target by id

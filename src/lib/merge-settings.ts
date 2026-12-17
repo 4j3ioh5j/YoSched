@@ -75,6 +75,8 @@ export type MergeSettings = {
   connectorEnabled: boolean;
   /** Card #1029: the longest a new connector key lasts, in days. */
   connectorKeyDays: number;
+  /** Card #1029 S2: the hours a workbook sent from a spreadsheet is kept for its person's Merge with a file. */
+  connectorFileHours: number;
 };
 
 const MB = 1024 * 1024;
@@ -113,6 +115,7 @@ export const MERGE_SETTINGS_DEFAULTS: MergeSettings = {
   fileProposalMode: "ignore",
   connectorEnabled: false,
   connectorKeyDays: 90,
+  connectorFileHours: 24,
 };
 
 /** [min, max] of each whole-number setting. The caps' upper bounds keep the server's memory safe. */
@@ -127,6 +130,7 @@ export const MERGE_BOUNDS = {
   historyDays: [1, 3650],
   fileDays: [1, 3650],
   connectorKeyDays: [1, 365],
+  connectorFileHours: [1, 168],
 } as const satisfies Record<string, readonly [number, number]>;
 type BoundKey = keyof typeof MERGE_BOUNDS;
 
@@ -141,6 +145,7 @@ export const NUMBER_LABELS: Record<BoundKey, string> = {
   historyDays: "The days merge history is kept",
   fileDays: "The days merged files are kept",
   connectorKeyDays: "The days a connector key lasts",
+  connectorFileHours: "The hours a sent workbook is kept",
 };
 
 export const HEADER_NAME_MAX = 60;
