@@ -9,9 +9,10 @@
  *   - each live cell must carry the version the page showed, else 409 with the live value and version;
  *   - each proposal is classed again against the live cell: YoSched already has it → closed as
  *     agreed, the agreed value moves forward, nothing is written ("already matches");
- *   - an approve where both sides changed since they last agreed (classed now, against the live
- *     cell, whatever the upload saw) needs that cell's explicit choice (conflictAck), bound by the
- *     version check to the value the page showed, else 409 with the cell ids (review #3841);
+ *   - an approve whose kind of difference (classed now, against the live cell and the agreed value,
+ *     whatever the upload saw) Settings › File merge does not set to Take the file's (card #1019;
+ *     asksFor) needs that cell's explicit choice (conflictAck), bound by the version check to the
+ *     value the page showed, else 409 with the cell ids (review #3841);
  *   - an approve where another file proposes something else needs the panel's choice, bound to
  *     exactly the competing cells it showed (import, cell, proposal, revision), else 409 with the
  *     current set. The other file's cell is never touched (review #3813).
@@ -31,7 +32,7 @@ import { lockMergeFiles, type RejectItem } from "./merge-rejections";
 import type { Proposal } from "./merge-proposal";
 import type { DiffClass, DiffRow, FileValue } from "./merge-file-diff";
 import type { ReviewPick } from "./merge-review";
-import type { MergeSettings } from "./merge-settings";
+import { asksFor, asksKey, type MergeSettings } from "./merge-settings";
 import { DECIDE_MAX } from "./file-change-decide";
 
 export type DecideAction = "approve" | "reject" | { option: number };
@@ -65,6 +66,13 @@ export const REPLACED = "This upload was replaced by a newer one. Showing the ne
 
 const day = (d: Date) => d.toISOString().slice(0, 10);
 const keyOf = (staffId: string, date: string) => `${staffId}|${date}`;
+
+/** Card #1019: why approving needs a choice, by the kinds that asked (the #1015 and conflict texts kept). */
+export function needChoiceText(asked: ReadonlySet<DiffClass>): string {
+  if (asked.has("yosched-only")) return "YoSched changed some of these since they last agreed with the file. Choose which value to keep.";
+  if (asked.has("conflict")) return "YoSched and the file both changed here since they last agreed. Choose which value to keep.";
+  return "Settings › File merge ask before taking the file's value here (first merge with the file, or changed only in the file). Choose which value to keep.";
+}
 
 class Refused extends Error { constructor(public readonly fail: DecideFail) { super(fail.error); } }
 
@@ -163,7 +171,8 @@ export async function decidePending(a: DecideArgs): Promise<DecideOk | DecideFai
       let refusedCompetitors: Competitor[] | null = null;
       const conflictAck = new Set(a.conflictAck ?? []);
       const needChoice: string[] = [];
-      let yoschedOnlyAsked = false;
+      const asks = asksFor(a.settings);
+      const asked = new Set<DiffClass>();
       for (const d of a.decisions) {
         const c = byId.get(d.cellId)!;
         const date = day(c.date);
@@ -201,10 +210,11 @@ export async function decidePending(a: DecideArgs): Promise<DecideOk | DecideFai
         }
         const b = baseline.has(k) ? baseline.get(k)! : undefined;
         const cls: DiffClass = p.kind === "options" ? "in-file-conflict" : b === undefined ? "first-sync" : y === b ? "file-only" : value === b ? "yosched-only" : "conflict";
-        if (cls === "conflict" && !conflictAck.has(c.id)) { needChoice.push(c.id); continue; }
-        // Card #1015: the file's value where only YoSched changed puts back the old value: that needs
-        // the cell's explicit choice unless Settings › File merge says Take the file's (fail closed).
-        if (cls === "yosched-only" && a.settings.pickYoschedOnly !== "file" && !conflictAck.has(c.id)) { needChoice.push(c.id); yoschedOnlyAsked = true; continue; }
+        // Card #1019 (and #1015): approving the file's value needs the cell's explicit choice unless
+        // Settings › File merge sets this kind of difference, classed NOW, to Take the file's. The
+        // settings are this request's own, so a setting changed after the Show counts (fail closed).
+        const askKey = asksKey(cls);
+        if (askKey !== null && asks[askKey] && !conflictAck.has(c.id)) { needChoice.push(c.id); asked.add(cls); continue; }
         rows.push({ staffId: c.staffId, date, class: cls, yosched: y, file: fv.file, fileOptions: fv.options, baseline: b, from: ["staff"], at: [] } as DiffRow);
         picks.set(k, typeof d.action === "object" ? d.action : "file");
         writes.push({ key: k, staffId: c.staffId, date, shiftTypeId: value });
@@ -212,7 +222,7 @@ export async function decidePending(a: DecideArgs): Promise<DecideOk | DecideFai
         outcome.set(c.id, "approved");
       }
       if (refusedCompetitors) throw new Refused({ ok: false, status: 409, error: "Another file proposes something else here. Choose between the files.", competitors: refusedCompetitors });
-      if (needChoice.length) throw new Refused({ ok: false, status: 409, error: yoschedOnlyAsked ? "YoSched changed some of these since they last agreed with the file. Choose which value to keep." : "YoSched and the file both changed here since they last agreed. Choose which value to keep.", needChoice });
+      if (needChoice.length) throw new Refused({ ok: false, status: 409, error: needChoiceText(asked), needChoice });
 
       const warnings = rows.length ? checkRows(snap, rows, picks, live, a.settings) : new Map();
       const run = await commitMerge(tx, {

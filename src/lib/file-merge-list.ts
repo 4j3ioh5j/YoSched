@@ -9,7 +9,7 @@
  * cell changed since the Show, or that already match the file.
  */
 import type { FileMark } from "./file-change-marks";
-import { conflictNow, needsChoice, yoschedOnlyNow } from "./file-change-decide";
+import { askedReason, conflictNow, needsChoice, yoschedOnlyNow } from "./file-change-decide";
 
 export type ListFilter = "all" | "conflicts" | "warnings";
 
@@ -41,6 +41,9 @@ function reasonOf(m: FileMark, now: string | null): string {
   if (m.kind === "conflict") return "The file disagrees with itself";
   if (m.cells.some((x) => conflictNow(x, now))) return "YoSched changed it too";
   if (m.cells.some((x) => yoschedOnlyNow(x, now))) return "Only YoSched changed it";
+  // Card #1019: a first merge or a change only in the file that Settings › File merge asks about.
+  const asked = askedReason(m, now);
+  if (asked) return asked;
   if (m.changedSince) return "Changed since shown";
   if (m.matchesNow) return "Already matches";
   return PLAIN_REASON;

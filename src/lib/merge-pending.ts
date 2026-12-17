@@ -5,6 +5,8 @@
  * generation (an older upload left open is never current again). Only undecided cells. Each cell
  * carries the LIVE value and version of its schedule cell, so a later decide checks against what
  * the page showed (plan #3812 point 4), and whether YoSched changed the cell since the upload.
+ * Card #1019: each cell's agreed value is the file's agreed value NOW (merge_baselines), not the one
+ * the upload saw, so the page classes a cell as decide does.
  * Bounded: one more than the limit is read, and a cut-short answer says so.
  */
 import type { Prisma } from "@/generated/prisma/client";
@@ -29,7 +31,7 @@ export function parsePendingRange(start: string | null, end: string | null): { o
   return { ok: true, range: { start, end } };
 }
 
-type Client = Pick<Prisma.TransactionClient, "mergeImport" | "mergePendingCell" | "mergePendingNote" | "assignment">;
+type Client = Pick<Prisma.TransactionClient, "mergeImport" | "mergePendingCell" | "mergePendingNote" | "assignment" | "mergeBaseline">;
 
 /** The current upload of each file: open, and its generation is the file's import generation (an
  *  older upload left open is never current again). Sorted by file name. Card #648 slice 6: the
@@ -54,7 +56,7 @@ export async function loadPending(tx: Client, range: { start: string; end: strin
       where: { importId: { in: ids }, status: "pending", date: dates },
       orderBy: [{ date: "asc" }, { staffId: "asc" }, { importId: "asc" }],
       take: PENDING_CELLS_MAX + 1,
-      select: { id: true, importId: true, staffId: true, date: true, class: true, proposal: true, proposalKey: true, baselineKnown: true, baseline: true, yoschedAtStage: true, yoschedVersion: true, dedIds: true, revision: true },
+      select: { id: true, importId: true, staffId: true, date: true, class: true, proposal: true, proposalKey: true, yoschedAtStage: true, yoschedVersion: true, dedIds: true, revision: true },
     }),
     tx.mergePendingNote.findMany({
       where: { importId: { in: ids }, date: dates },
@@ -70,6 +72,14 @@ export async function loadPending(tx: Client, range: { start: string; end: strin
     ? await tx.assignment.findMany({ where: { staffId: { in: staffIds }, date: dates }, select: { staffId: true, date: true, shiftTypeId: true, updatedAt: true } })
     : [];
   const liveBy = new Map(live.map((a) => [`${a.staffId}|${day(a.date)}`, a]));
+  // Card #1019 (review #7339 W): the agreed value as it is NOW (an export confirmation or an Undo may
+  // have moved it since the upload), as decide reads it, so the page asks where decide asks.
+  const fileOf = new Map(current.map((i) => [i.id, i.fileId]));
+  const fileIds = [...new Set(keptCells.map((c) => fileOf.get(c.importId)!))];
+  const agreed = staffIds.length
+    ? await tx.mergeBaseline.findMany({ where: { fileId: { in: fileIds }, staffId: { in: staffIds }, date: dates }, select: { fileId: true, staffId: true, date: true, value: true } })
+    : [];
+  const agreedBy = new Map<string, string | null>(agreed.map((b) => [`${b.fileId}|${b.staffId}|${day(b.date)}`, b.value]));
 
   return {
     imports: current.map((i) => ({ id: i.id, fileId: i.fileId, fileLabel: i.file.name, fileName: i.fileName, stagedAt: i.createdAt.toISOString(), stagedBy: i.userName, notImported: i.notImported })),
@@ -77,9 +87,10 @@ export async function loadPending(tx: Client, range: { start: string; end: strin
       const d = day(c.date);
       const now = liveBy.get(`${c.staffId}|${d}`);
       const version = now ? now.updatedAt.toISOString() : null;
+      const ak = `${fileOf.get(c.importId)}|${c.staffId}|${d}`;
       return {
         id: c.id, importId: c.importId, staffId: c.staffId, date: d, class: c.class, proposal: c.proposal as PendingView["cells"][number]["proposal"], proposalKey: c.proposalKey,
-        baselineKnown: c.baselineKnown, baseline: c.baseline, yoschedAtStage: c.yoschedAtStage, dedIds: c.dedIds, revision: c.revision,
+        baselineKnown: agreedBy.has(ak), baseline: agreedBy.get(ak) ?? null, yoschedAtStage: c.yoschedAtStage, dedIds: c.dedIds, revision: c.revision,
         now: now?.shiftTypeId ?? null, version, changedSince: (c.yoschedVersion ?? null) !== version,
       };
     }),

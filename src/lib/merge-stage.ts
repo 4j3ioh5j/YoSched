@@ -19,7 +19,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { prisma } from "./prisma";
 import { getPayPeriods } from "./pay-periods-server";
 import { readScheduleFile } from "./merge-file-read";
-import { readLimitsFrom } from "./merge-settings";
+import { asksKey, defaultPick, readLimitsFrom } from "./merge-settings";
+import type { DiffClass } from "./merge-file-diff";
 import { computeReview, NOTHING_COMPARED, loadMergeData, liveSpan, type ReviewArgs } from "./merge-review-run";
 import { DAY_CAP_TX, lockDayCaps } from "./day-cap-db";
 import { commitMerge, monthDays, MergeRefused, type ApplyFail } from "./merge-apply";
@@ -41,7 +42,7 @@ export type StageOk = { ok: true; replay: boolean; importId: string | null; file
   notImported: number;
   /** Card #993 P5-1: cells recorded as the file's agreed values by this Show (0: none, or a server before P5-1 sends none). */
   agreed: number;
-  /** Card #1015: cells changed only in YoSched that were not staged (Settings › File merge: Keep YoSched's). */
+  /** Card #1015 / #1019: cells not staged because Settings › File merge sets their kind to Keep YoSched's. */
   keptYosched: number };
 
 export const NAME_FIRST = "Changes shown on the schedule are remembered per file. Give this file a name first.";
@@ -121,14 +122,17 @@ export async function stageMerge(a: StageArgs): Promise<StageOk | ApplyFail> {
       if (a.mayRemember === true) await rememberFileColumns(tx, fileId, c.remember);
 
       const rejectedEarlier = Number(c.review.rejectedEarlier ?? 0);
-      // Card #1015: a cell changed only in YoSched (the file still holds the last agreed value) is
-      // kept as YoSched has it when Settings say so: not staged, counted; no agreed value moves (as Apply).
-      const keep = a.settings.pickYoschedOnly === "yosched";
+      // Card #1015 / #1019: a difference whose kind Settings › File merge sets to Keep YoSched's
+      // (changed only in YoSched, only in the file, on both sides, or a first merge) is kept as
+      // YoSched has it: not staged, counted; no agreed value moves and nothing is remembered as
+      // rejected (the next Show keeps it again while the setting says so). A file that disagrees
+      // with itself always asks; a blank in the file is a note.
+      const kept = (cls: DiffClass) => asksKey(cls) !== null && defaultPick(a.settings, cls) === "yosched";
       let keptYosched = 0;
       const cells = c.rows.flatMap((r) => {
         const p = proposalOf(r);
         if (!p) return [];
-        if (keep && r.class === "yosched-only") { keptYosched++; return []; }
+        if (kept(r.class)) { keptYosched++; return []; }
         const now = c.live.get(`${r.staffId}|${r.date}`);
         return [{
           staffId: r.staffId, date: asDate(r.date), class: r.class, proposal: p, proposalKey: proposalKey(p),

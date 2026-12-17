@@ -12,6 +12,7 @@ const h = {
   cells: [] as Record<string, unknown>[],
   notes: [] as Record<string, unknown>[],
   live: [] as { staffId: string; date: Date; shiftTypeId: string; updatedAt: Date }[],
+  baselines: [] as { fileId: string; staffId: string; date: Date; value: string | null }[],
   cellWhere: null as unknown,
   noteWhere: null as unknown,
   take: 0,
@@ -27,6 +28,7 @@ const client = {
   mergePendingCell: { findMany: async (a: { where: unknown; take: number }) => { h.cellWhere = a.where; h.take = a.take; return h.cells.slice(0, a.take); } },
   mergePendingNote: { findMany: async (a: { where: unknown; take: number }) => { h.noteWhere = a.where; return h.notes.slice(0, a.take); } },
   assignment: { findMany: async () => { h.liveCalls++; return h.live; } },
+  mergeBaseline: { findMany: async (a: { where: { fileId: { in: string[] }; staffId: { in: string[] } } }) => h.baselines.filter((b) => a.where.fileId.in.includes(b.fileId) && a.where.staffId.in.includes(b.staffId)) },
 };
 const range = { start: "2026-12-01", end: "2026-12-31" };
 
@@ -41,6 +43,7 @@ beforeEach(() => {
   h.notes = [{ id: "n1", importId: "i1", kind: "blank", columnId: null, staffId: "s2", date: D("2026-12-06"), detail: { yosched: "D" } }];
   h.live = [{ staffId: "s1", date: D("2026-12-05"), shiftTypeId: "D", updatedAt: new Date("2026-12-01T10:00:00.000Z") }];
   h.liveCalls = 0;
+  h.baselines = [{ fileId: "f1", staffId: "s1", date: D("2026-12-05"), value: "D" }];
 });
 
 describe("loadPending", () => {
@@ -64,6 +67,13 @@ describe("loadPending", () => {
     h.live = []; // the cell was cleared since
     v = await loadPending(client as never, range);
     expect(v.cells[0]).toMatchObject({ now: null, version: null, changedSince: true });
+  });
+  it("card #1019 (review #7339 W): each cell carries the file's agreed value as it is NOW, not the upload's", async () => {
+    expect((await loadPending(client as never, range)).cells[0]).toMatchObject({ baselineKnown: true, baseline: "D" });
+    h.baselines = [{ fileId: "f1", staffId: "s1", date: D("2026-12-05"), value: null }]; // agreed: blank
+    expect((await loadPending(client as never, range)).cells[0]).toMatchObject({ baselineKnown: true, baseline: null });
+    h.baselines = [{ fileId: "f2", staffId: "s1", date: D("2026-12-05"), value: "D" }]; // another file's only
+    expect((await loadPending(client as never, range)).cells[0]).toMatchObject({ baselineKnown: false, baseline: null });
   });
   it("a cell empty both at the upload and now is unchanged", async () => {
     h.cells = [cell({ yoschedAtStage: null, yoschedVersion: null })];

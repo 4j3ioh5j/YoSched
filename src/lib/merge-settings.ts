@@ -367,6 +367,26 @@ export function mayMerge(permissions: readonly string[], s: MergeSettings): bool
   return s.extraPermission === null || permissions.includes(s.extraPermission);
 }
 
+/** Card #1019: per kind of difference, whether approving the file's value on the schedule (FM) needs
+ *  the cell's explicit choice. Every pick but Take the file's asks: a cell set to Keep YoSched's is
+ *  not staged by Show, so one reaching Approve was staged under another setting or classed otherwise
+ *  then (fail closed, never a silent take). */
+export type MergeAsks = { yoschedOnly: boolean; fileOnly: boolean; conflict: boolean; firstSync: boolean };
+export function asksFor(s: Pick<MergeSettings, "pickYoschedOnly" | "pickFileOnly" | "pickConflict" | "pickFirstSync">): MergeAsks {
+  return { yoschedOnly: s.pickYoschedOnly !== "file", fileOnly: s.pickFileOnly !== "file", conflict: s.pickConflict !== "file", firstSync: s.pickFirstSync !== "file" };
+}
+/** Card #1019 (review #7339 NOTE): a diff class as its asksFor key; classes that always ask or never stage have none. */
+export function asksKey(cls: DiffClass): keyof MergeAsks | null {
+  switch (cls) {
+    case "yosched-only": return "yoschedOnly";
+    case "file-only": return "fileOnly";
+    case "conflict": return "conflict";
+    case "first-sync": return "firstSync";
+    case "file-blank": return null;
+    case "in-file-conflict": return null;
+  }
+}
+
 /** The pick a review row starts with. Rows the file can't settle (it disagrees with itself) ask. */
 export function defaultPick(s: MergeSettings, cls: DiffClass): MergePick {
   switch (cls) {

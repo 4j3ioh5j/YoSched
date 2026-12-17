@@ -2,13 +2,14 @@
  * Card #648 slice 3: what an Approve or Reject on the grid's file-change marks (FM) sends. Pure.
  * Like requests: the selected cells (or the active one), "+" approves and "!" rejects. A choice is
  * never made for the user: Approve skips a file that disagrees with itself (it needs one of its
- * values), a change both sides made since they last agreed (classed against what the page shows
- * NOW, not what the upload saw: review #3841), and files that disagree with each other; Reject
+ * values), a change whose kind Settings › File merge does not set to Take the file's (card #1019;
+ * classed against what the page shows NOW, not what the upload saw: review #3841), and files that
+ * disagree with each other; Reject
  * skips only files that disagree with each other (one file at a time). The skipped marks are
  * counted, so the page can say they need a choice. One request per upload, at most DECIDE_MAX
  * decisions each (more are split).
  */
-import type { FileMark } from "./file-change-marks";
+import type { FileMark, MergeAsks } from "./file-change-marks";
 
 export type FileDecision = { cellId: string; revision: string; action: "approve" | "reject" | { option: number }; version: string | null };
 export type FileCompetitor = { importId: string; cellId: string; proposalKey: string; revision: string };
@@ -49,15 +50,45 @@ export function yoschedOnlyNow(x: FileMark["cells"][number], now: string | null)
   return f === x.baseline && now !== f;
 }
 
+/** Card #1019: the page shows the last agreed value and the file proposes another: only the file changed it. */
+export function fileOnlyNow(x: FileMark["cells"][number], now: string | null): boolean {
+  if (!x.baselineKnown || x.proposal.kind === "options") return false;
+  const f = x.proposal.kind === "shift" ? x.proposal.id : null;
+  return now === x.baseline && f !== now;
+}
+
+/** Card #1019: nothing agreed with the file yet, and the page shows something else than the file: a first merge. */
+export function firstSyncNow(x: FileMark["cells"][number], now: string | null): boolean {
+  if (x.baselineKnown || x.proposal.kind === "options") return false;
+  const f = x.proposal.kind === "shift" ? x.proposal.id : null;
+  return f !== now;
+}
+
+/** The mark's asks; a mark built without them asks where a server before card #1019 asked. */
+const asksOf = (m: FileMark): MergeAsks => m.asks ?? { conflict: true, yoschedOnly: true, fileOnly: false, firstSync: false };
+
 /**
  * Card #993 P5-2 (review #7168 W2): whether a mark needs a choice for this action, the one rule
- * behind the decision, the bar's counts, the List's Conflicts filter and its ✓ / ✕ routing. A
- * change both sides made since they last agreed is kind "change" but needs a choice to approve.
+ * behind the decision, the bar's counts, the List's Conflicts filter and its ✓ / ✕ routing.
+ * Card #1019: approving asks for each kind of difference, classed against the page now, that
+ * Settings › File merge does not set to Take the file's (the view's asks; decide checks it again).
  */
 export function needsChoice(m: FileMark, now: string | null, action: "approve" | "reject"): boolean {
-  return m.kind === "files-disagree" || (action === "approve" && (m.kind === "conflict" || m.cells.some((x) => conflictNow(x, now))
-    // Card #1015: taking the file's old value over YoSched's own change needs the choice too (unless Settings say Take the file's).
-    || ((m.askYoschedOnly ?? true) && m.cells.some((x) => yoschedOnlyNow(x, now)))));
+  if (m.kind === "files-disagree") return true;
+  if (action !== "approve") return false;
+  if (m.kind === "conflict") return true;
+  const a = asksOf(m);
+  return m.cells.some((x) => (a.conflict && conflictNow(x, now)) || (a.yoschedOnly && yoschedOnlyNow(x, now))
+    || (a.fileOnly && fileOnlyNow(x, now)) || (a.firstSync && firstSyncNow(x, now)));
+}
+
+/** Card #1019: why a plain change asks before approving (null: it does not, or another reason comes first). */
+export function askedReason(m: FileMark, now: string | null): string | null {
+  if (m.kind !== "change") return null;
+  const a = asksOf(m);
+  if (a.firstSync && m.cells.some((x) => firstSyncNow(x, now))) return "Nothing agreed with the file yet";
+  if (a.fileOnly && m.cells.some((x) => fileOnlyNow(x, now))) return "Changed in the file (Settings › File merge ask)";
+  return null;
 }
 
 export function planFileDecisions(marks: ReadonlyMap<string, FileMark>, cells: readonly Target[], action: "approve" | "reject", nowOf: (staffId: string, date: string) => string | null): FilePlan {

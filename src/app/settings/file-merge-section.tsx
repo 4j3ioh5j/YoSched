@@ -170,7 +170,7 @@ export function FileMergePanel({ canEdit, people, dedicated, shifts = [], onStat
 
       <h3 className={H3}>What each difference starts as</h3>
       {PICK_FIELDS.map(([k, label]) => <div key={k}>{row(label, select(k, PICK_LABELS))}</div>)}
-      <p className={HELP}>Every difference is shown before anything is saved; these only set what each one starts as.</p>
+      <p className={HELP}>Show on the schedule leaves out the differences set to Keep YoSched&apos;s. Approve takes the file&apos;s value where it is set to Take the file&apos;s, and asks you cell by cell where it is set to Ask each time. A file that disagrees with itself always asks.</p>
 
       <h3 className={H3}>Reading the file</h3>
       {row("Match a person's column by", select("staffMatchKey", STAFF_KEY_LABELS), "Other names a column may carry are set below, per person.")}

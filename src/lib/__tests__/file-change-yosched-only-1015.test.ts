@@ -38,9 +38,9 @@ describe("card #1015: yosched-only changes need a choice on the FM path", () => 
   });
 
   it("marks carry the view's askYoschedOnly; an older server's view (absent) asks", () => {
-    expect(marksOf(view(true)).get(`a:${D}`)!.askYoschedOnly).toBe(true);
-    expect(marksOf(view(false)).get(`a:${D}`)!.askYoschedOnly).toBe(false);
-    expect(marksOf(view()).get(`a:${D}`)!.askYoschedOnly).toBe(true);
+    expect(marksOf(view(true)).get(`a:${D}`)!.asks!.yoschedOnly).toBe(true);
+    expect(marksOf(view(false)).get(`a:${D}`)!.asks!.yoschedOnly).toBe(false);
+    expect(marksOf(view()).get(`a:${D}`)!.asks!.yoschedOnly).toBe(true);
   });
 
   it("approve needs a choice when asking (or absent); reject never does; Take the file's approves it plainly", () => {
@@ -81,8 +81,8 @@ describe("card #1015: yosched-only changes need a choice on the FM path", () => 
   });
 
   it("the Show's note counts the cells it kept", () => {
-    expect(stagedMergeNote({ pending: 3, notes: 0, keptYosched: 1 })).toBe("1 cell changed only in YoSched was kept as YoSched has it (Settings › File merge)");
-    expect(stagedMergeNote({ pending: 0, notes: 0, keptYosched: 2 })).toBe("Nothing to show from the file. 2 cells changed only in YoSched were kept as YoSched has them (Settings › File merge)");
+    expect(stagedMergeNote({ pending: 3, notes: 0, keptYosched: 1 })).toBe("1 cell was kept as YoSched has it (Settings › File merge)");
+    expect(stagedMergeNote({ pending: 0, notes: 0, keptYosched: 2 })).toBe("Nothing to show from the file. 2 cells were kept as YoSched has them (Settings › File merge)");
     expect(stagedMergeNote({ pending: 3, notes: 0, keptYosched: 0 })).toBeNull();
     expect(stagedMergeNote({ pending: 3, notes: 0 })).toBeNull();
   });

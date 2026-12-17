@@ -13,7 +13,7 @@
  * cells' versions come from. If the page shows another value (the cell changed in another tab),
  * it says so and offers no choice until the page is reloaded.
  */
-import { conflictNow, yoschedOnlyNow, type FileBatch, type FileDecision } from "./file-change-decide";
+import { askedReason, conflictNow, yoschedOnlyNow, type FileBatch, type FileDecision } from "./file-change-decide";
 import type { FileMark } from "./file-change-marks";
 import type { Proposal } from "./merge-proposal";
 
@@ -45,7 +45,7 @@ export function panelModel(mark: FileMark, pageNow: string | null, code: (id: st
     : mark.kind === "conflict" ? "The file disagrees with itself"
     : mark.cells.some((c) => conflictNow(c, now)) ? "YoSched and the file both changed here since they last agreed"
     : mark.cells.some((c) => yoschedOnlyNow(c, now)) ? "YoSched changed this since it last agreed with the file"
-    : "File change";
+    : askedReason(mark, now) ?? "File change";
   const lines = [
     { label: "Last agreed", value: first.baselineKnown ? code(first.baseline) : "nothing yet" },
     { label: "YoSched now", value: code(now) },

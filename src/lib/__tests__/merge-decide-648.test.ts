@@ -271,7 +271,8 @@ describe("decidePending", () => {
     expect(h.runs).toEqual([]);
     expect(await decidePending(args({ applyKey: "k2", seenWarnings: ["w1"] }))).toMatchObject({ ok: true });
     h.warnings = new Map([["b|2026-12-06", [{ id: "w2", kind: "locked", blocking: true, message: "Locked." }]]]);
-    expect(await decidePending(args({ applyKey: "k3", decisions: [{ cellId: "c2", revision: "r-c2", action: "approve", version: V }] }))).toMatchObject({ ok: false, status: 409, error: expect.stringContaining("Locked.") });
+    // c2 is a first merge: the default settings ask there (card #1019), so the choice is given.
+    expect(await decidePending(args({ applyKey: "k3", decisions: [{ cellId: "c2", revision: "r-c2", action: "approve", version: V }], conflictAck: ["c2"] }))).toMatchObject({ ok: false, status: 409, error: expect.stringContaining("Locked.") });
   });
 
   it("a reject is never refused by a warning (it changes no cell)", async () => {
