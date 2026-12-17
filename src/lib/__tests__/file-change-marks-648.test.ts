@@ -38,10 +38,10 @@ describe("fileChangeMarks", () => {
     expect(k.matchesNow).toBe(true);
     expect(k.tip).toContain("YoSched already has this");
   });
-  it("a cell YoSched changed since the upload says so", () => {
+  it("a cell YoSched changed since the import says so", () => {
     const k = fileChangeMarks(view([pc({ changedSince: true, now: "X" })]), codeOf, nowFrom({ "s1:2026-12-05": "X" })).get("s1:2026-12-05")!;
     expect(k.changedSince).toBe(true);
-    expect(k.tip).toContain("Changed in YoSched since the upload: now X");
+    expect(k.tip).toContain("Changed in YoSched since the import: now X");
   });
   it("a file that disagrees with itself gets its own mark listing each value", () => {
     const k = fileChangeMarks(view([pc({ class: "in-file-conflict", proposal: { kind: "options", values: ["D", null] }, proposalKey: "options:-,D" })]), codeOf, nowFrom({})).get("s1:2026-12-05")!;
@@ -68,9 +68,9 @@ describe("fileChangeMarks", () => {
   it("cells of an import the view does not list are ignored", () => {
     expect(fileChangeMarks(view([pc({ importId: "gone" })]), codeOf, nowFrom({})).size).toBe(0);
   });
-  it("an edit on the page after the read counts as changed since the upload (review #3829)", () => {
+  it("an edit on the page after the read counts as changed since the import (review #3829)", () => {
     const k = fileChangeMarks(view([pc({ now: "D", changedSince: false })]), codeOf, nowFrom({ "s1:2026-12-05": "X" })).get("s1:2026-12-05")!;
     expect(k.changedSince).toBe(true);
-    expect(k.tip).toContain("Changed in YoSched since the upload: now X");
+    expect(k.tip).toContain("Changed in YoSched since the import: now X");
   });
 });

@@ -62,9 +62,9 @@ const bytes = { xlsx: new Uint8Array([1]), pdf: new Uint8Array([2]) };
 
 describe("runExport (card #655)", () => {
   it.each([
-    ["xlsx", ["N.xlsx"], /^Download started: N\.xlsx\./],
-    ["pdf", ["N.pdf"], /^Download started: N\.pdf\./],
-    ["both", ["N.xlsx", "N.pdf"], /^Downloads started: N\.xlsx and N\.pdf\./],
+    ["xlsx", ["N.xlsx"], /^Export started: N\.xlsx\./],
+    ["pdf", ["N.pdf"], /^Export started: N\.pdf\./],
+    ["both", ["N.xlsx", "N.pdf"], /^Exports started: N\.xlsx and N\.pdf\./],
   ] as const)("%s downloads only its files and names them", async (format, names, msg) => {
     const e = env();
     const r = await runExport("N", async () => bytes, e, format);

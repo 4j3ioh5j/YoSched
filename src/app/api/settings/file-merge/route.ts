@@ -26,13 +26,13 @@ async function handlePUT(req: NextRequest) {
   const { error } = await getSession("settings:edit");
   if (error) return error;
   const body = await readBody(req);
-  if (!body) return bad("Send the File merge settings.");
+  if (!body) return bad("Send the File import settings.");
   const parsed = parseMergeSettings(body.settings);
   if (!parsed.ok) return bad(parsed.error);
   // Card #631: only a current dedicated column can be left out of the import.
   if (parsed.value.skipDedicatedIds.length) {
     const ded = await prisma.shiftType.findMany({ where: { id: { in: parsed.value.skipDedicatedIds }, dedicatedColumn: true }, select: { id: true } });
-    if (ded.length !== parsed.value.skipDedicatedIds.length) return bad("A column in \"Columns a merge imports\" is no longer a dedicated column. Reload the page and try again.");
+    if (ded.length !== parsed.value.skipDedicatedIds.length) return bad("A column in \"Columns imported\" is no longer a dedicated column. Reload the page and try again.");
   }
   const atLoad = parseStamp(body.updatedAtAtLoad);
   if (!atLoad.ok) return bad("Reload the page and try again (the page did not say when it loaded the settings).");
@@ -40,12 +40,12 @@ async function handlePUT(req: NextRequest) {
     try {
       await prisma.mergeSettings.create({ data: { id: ID, ...parsed.value } });
     } catch (e) {
-      if (isUniqueViolation(e)) return stale("the File merge settings");
+      if (isUniqueViolation(e)) return stale("the File import settings");
       throw e;
     }
   } else {
     const { count } = await prisma.mergeSettings.updateMany({ where: { id: ID, updatedAt: atLoad.value }, data: parsed.value });
-    if (count === 0) return stale("the File merge settings");
+    if (count === 0) return stale("the File import settings");
   }
   return NextResponse.json(await current());
 }

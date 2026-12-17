@@ -7,7 +7,7 @@ import { panelModel } from "../file-change-panel";
 import { stagedMergeNote } from "../merge-skip";
 
 // Card #1015: on the FM path a "yosched-only" change (the file still holds the last agreed value,
-// YoSched changed it since) needs the cell's choice to approve, unless Settings › File merge
+// YoSched changed it since) needs the cell's choice to approve, unless Settings › File import
 // "Changed only in YoSched" is "Take the file's" (the view's askYoschedOnly false). Classed against
 // what the page shows NOW. One rule (needsChoice) behind Approve, the bar's counts, the List's
 // Conflicts filter and its ✓ routing. A view from an older server (no askYoschedOnly) asks.
@@ -81,8 +81,8 @@ describe("card #1015: yosched-only changes need a choice on the FM path", () => 
   });
 
   it("the Show's note counts the cells it kept", () => {
-    expect(stagedMergeNote({ pending: 3, notes: 0, keptYosched: 1 })).toBe("1 cell was kept as YoSched has it (Settings › File merge)");
-    expect(stagedMergeNote({ pending: 0, notes: 0, keptYosched: 2 })).toBe("Nothing to show from the file. 2 cells were kept as YoSched has them (Settings › File merge)");
+    expect(stagedMergeNote({ pending: 3, notes: 0, keptYosched: 1 })).toBe("1 cell was kept as YoSched has it (Settings › File import)");
+    expect(stagedMergeNote({ pending: 0, notes: 0, keptYosched: 2 })).toBe("Nothing to show from the file. 2 cells were kept as YoSched has them (Settings › File import)");
     expect(stagedMergeNote({ pending: 3, notes: 0, keptYosched: 0 })).toBeNull();
     expect(stagedMergeNote({ pending: 3, notes: 0 })).toBeNull();
   });

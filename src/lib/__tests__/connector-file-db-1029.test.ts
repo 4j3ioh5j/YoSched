@@ -238,7 +238,7 @@ describe("card #1029 S2: refused after reading, nothing stored", () => {
   it("a workbook with macros → 422 with the merge engine's own text", async () => {
     const withMacro = zipSync({ "[Content_Types].xml": strToU8("<x/>"), "xl/vbaProject.bin": new Uint8Array(10) });
     const b = await refusedStored(withMacro, 422);
-    expect(b).toMatchObject({ code: "macros", error: "Workbooks with macros can't be merged. Save it as an .xlsx without macros." });
+    expect(b).toMatchObject({ code: "macros", error: "Workbooks with macros can't be imported. Save it as an .xlsx without macros." });
   });
   it("a broken zip → 422", async () => {
     const broken = new Uint8Array(200);

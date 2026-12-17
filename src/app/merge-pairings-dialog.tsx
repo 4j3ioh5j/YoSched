@@ -76,7 +76,7 @@ export const PAIRINGS_OLD_SERVER_SAVE = "This YoSched cannot save pairings toget
 export const PAIRINGS_SAVE_UNKNOWN = "No answer from the server. The list was reloaded to show what was saved.";
 /** Statuses after which nothing was saved; any other failure may have been (SaveLedger "unknown"). */
 export const PAIRINGS_REFUSED_STATUSES: readonly number[] = [400, 403, 404, 405, 409];
-export const PAIRINGS_CONFLICT = "Remembered for more than one person: fix it in Settings › File merge.";
+export const PAIRINGS_CONFLICT = "Remembered for more than one person: fix it in Settings › File import.";
 /** The owner of a row is not among the codes/initials this page has (a select must never show another). */
 export const PAIRINGS_NOT_HERE = "(not on this page)";
 

@@ -120,6 +120,7 @@ import MergePairingsDialog from "./merge-pairings-dialog";
 import { MergeHistoryDialog, undoneOnPage } from "./merge-history";
 import { ConnectorDialog } from "./connector-dialog";
 import { MergeListPanel } from "./merge-list-panel";
+import { ImportExportMenuItems } from "./import-export-menu";
 import { FmMoreMenu } from "./fm-more-menu";
 import { listRows, NEEDS_CHOICE_RULE, rowAction } from "@/lib/file-merge-list";
 import { browserExportEnv, downloadNameOf, startDownloads, type ExportOutcome } from "@/lib/save-export";
@@ -676,7 +677,7 @@ export function ScheduleGrid({
   // or audit what was denied, without losing the others. Persisted per browser.
   const [requestFilter, setRequestFilter] = useState<RequestFilter>(REQUEST_FILTER_FIRST);
   const [requestMenuOpen, setRequestMenuOpen] = useState(false);
-  // Card #623: Print, Export year and Merge with a file sit under one Import/Export menu.
+  // Card #623: Print, Export year and Import (was Merge a file, card #1030) sit under one Import/Export menu.
   const [ioMenuOpen, setIoMenuOpen] = useState(false);
   const ioMenuButtonRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -1091,7 +1092,7 @@ export function ScheduleGrid({
     if (showAlerts) setCollapsedAlertSections(new Set(ALERT_CATEGORIES));
   }, [showAlerts]);
   const [showHelp, setShowHelp] = useState(false);
-  // Card #611: the Merge with a file dialog.
+  // Card #611: the Import dialog (once "Merge" with a file).
   const [showMerge, setShowMerge] = useState(false);
   // Card #993 P3c-2: the Pairings list, from the FM bar.
   const [showPairings, setShowPairings] = useState(false);
@@ -1381,14 +1382,14 @@ export function ScheduleGrid({
           const b = await r.json().catch(() => null);
           if (!previewAnswerApplies(my, outboundSeq.current, showFileChangesRef.current, liveModeRef.current)) return;
           outboundAsked.current = assignmentMap;
-          if (!r.ok || !b?.preview) { setOutbound(null); setOutboundNote("Could not refresh what the file will change. Show it again from Merge with a file."); return; }
+          if (!r.ok || !b?.preview) { setOutbound(null); setOutboundNote("Could not refresh what the file will change. Show it again from Import."); return; }
           setOutbound({ preview: b.preview as ExportPreview, rebuild: outbound.rebuild });
           setOutboundNote(null);
         } catch (e) {
           if (e instanceof DOMException && e.name === "AbortError") return;
           if (!previewAnswerApplies(my, outboundSeq.current, showFileChangesRef.current, liveModeRef.current)) return;
           setOutbound(null);
-          setOutboundNote("Could not refresh what the file will change. Show it again from Merge with a file.");
+          setOutboundNote("Could not refresh what the file will change. Show it again from Import.");
         }
       })();
     }, 1500);
@@ -4183,7 +4184,7 @@ export function ScheduleGrid({
         onMouseEnter={(e) => showTip(setTooltip, p.tip, e)}
         onMouseLeave={() => setTooltip(null)}
       >
-        {compact && p.keys.length ? `FM ${p.keys.length}` : p.label}
+        {compact && p.keys.length ? `FC ${p.keys.length}` : p.label}
       </span>
     );
   };
@@ -5043,10 +5044,10 @@ export function ScheduleGrid({
             disabled={liveMode}
             className={["relative px-3 py-1 text-sm rounded transition-colors disabled:opacity-40", showFileChanges && !liveMode ? "font-bold bg-orange-700 hover:bg-orange-600 text-orange-50 outline outline-1 outline-dashed outline-orange-300 -outline-offset-2" : "bg-slate-700 hover:bg-slate-600 text-slate-400"].join(" ")}
             title={liveMode ? "Exit Live to see file changes" : pendingView?.truncated
-              ? "File merge (FM): show or hide changes from a merged file. Too many to show at once: only the first ones are shown."
-              : "File merge (FM): show or hide changes from a merged file (Merge with a file → Show on the schedule)"}
+              ? "File changes (FC): show or hide changes from an imported file. Too many to show at once: only the first ones are shown."
+              : "File changes (FC): show or hide changes from an imported file (Import → Show on the schedule)"}
           >
-            FM
+            FC
             {/* Card #993: how many people-and-days of this month have a waiting file change; card #1018 L4: the mockup's corner badge. */}
             {badgeText(fileMonthCount) && (
               <span data-fm-count className="pointer-events-none absolute -top-[7px] -right-[7px] rounded-full bg-[#fbbf24] px-[5px] text-[10px] font-extrabold text-[#111]">{badgeText(fileMonthCount)}</span>
@@ -5072,7 +5073,7 @@ export function ScheduleGrid({
             ref={ioMenuButtonRef}
             onClick={() => setIoMenuOpen((o) => !o)}
             className="px-3 py-1 text-sm bg-slate-700 hover:bg-slate-600 rounded transition-colors text-slate-300"
-            title="Print, export or merge with a file"
+            title="Print, import, export, or connect a spreadsheet"
             aria-haspopup="menu"
             aria-expanded={ioMenuOpen}
           >
@@ -5082,41 +5083,7 @@ export function ScheduleGrid({
             <>
               <div className="fixed inset-0 z-[35]" onClick={() => setIoMenuOpen(false)} />
               <div className="absolute left-0 top-full mt-1 z-40 min-w-[180px] rounded border border-slate-600 bg-slate-800 py-1 shadow-lg" role="menu" onClick={() => setIoMenuOpen(false)}>
-                <button
-                  role="menuitem"
-                  onClick={() => void printMonth()}
-                  className="flex w-full items-center px-3 py-1.5 text-left text-sm text-slate-300 hover:bg-slate-700 disabled:opacity-50 disabled:hover:bg-transparent transition-colors"
-                  title="Print this month"
-                >
-                  Print
-                </button>
-                <button
-                  role="menuitem"
-                  onClick={() => setExportMonth({ year: viewYear, month: viewMonth })}
-                  disabled={liveMode}
-                  className="flex w-full items-center px-3 py-1.5 text-left text-sm text-slate-300 hover:bg-slate-700 disabled:opacity-50 disabled:hover:bg-transparent transition-colors"
-                  title={liveMode ? "Exit Live to export the saved schedule" : "Save this month, a year or a range as Excel or PDF"}
-                >
-                  Export…
-                </button>
-                <button
-                  role="menuitem"
-                  onClick={() => setShowMerge(true)}
-                  disabled={liveMode || !canEdit}
-                  className="flex w-full items-center px-3 py-1.5 text-left text-sm text-slate-300 hover:bg-slate-700 disabled:opacity-50 disabled:hover:bg-transparent transition-colors"
-                  title={liveMode ? "Exit Live to merge with a file" : "Compare the schedule with an Excel or CSV file"}
-                >
-                  Merge with a file
-                </button>
-                <button
-                  role="menuitem"
-                  onClick={() => setShowConnector(true)}
-                  disabled={!canEdit}
-                  className="flex w-full items-center px-3 py-1.5 text-left text-sm text-slate-300 hover:bg-slate-700 disabled:opacity-50 disabled:hover:bg-transparent transition-colors"
-                  title="Keys that let an Excel macro on your computer reach this schedule"
-                >
-                  Spreadsheet connector…
-                </button>
+                <ImportExportMenuItems liveMode={liveMode} canEdit={canEdit} onPrint={() => void printMonth()} onImport={() => setShowMerge(true)} onExport={() => setExportMonth({ year: viewYear, month: viewMonth })} onConnect={() => setShowConnector(true)} />
               </div>
             </>
           )}
@@ -5236,14 +5203,14 @@ export function ScheduleGrid({
       {barMode === "file" && fileBar && (
         <ScheduleApprovalBar
           tone="file"
-          lead={<>{filesText(fileBar.files) ?? "File merge"} <span className="font-normal text-orange-300/80">· {fileBar.month}</span></>}
+          lead={<>{filesText(fileBar.files) ?? "File import"} <span className="font-normal text-orange-300/80">· {fileBar.month}</span></>}
           pills={pendingReadState !== "ok" ? [] : [
             ...(fileBar.changes > 0 ? [{ text: fileBar.changes === 1 ? "1 change" : `${fileBar.changes} changes` }] : []),
             ...(fileBar.needChoice > 0 ? [{ text: `${fileBar.needChoice} need${fileBar.needChoice === 1 ? "s" : ""} a choice`, warn: true, title: "Approve skips these: click the small orange code in the cell to choose" }] : []),
           ]}
           note={<>
             {pendingReadState === "reading" ? "Reading file changes…"
-              : pendingReadState === "failed" ? "Could not read the file changes. Turn FM off and on to try again."
+              : pendingReadState === "failed" ? "Could not read the file changes. Turn FC off and on to try again."
               : pendingView?.truncated ? "Too many to show at once: select cells and approve a part at a time."
               : fileBar.changes === 0 && fileBar.hidden === 0 ? `No file changes waiting in ${fileBar.month}.`
               : null}
@@ -5281,7 +5248,7 @@ export function ScheduleGrid({
               download={mergeForm
                 ? { enabled: !mergeDownloading, label: mergeDownloading ? "Making the merged file…" : `Download the merged file${mergeTotal !== null ? ` (${changesWord(mergeTotal)})` : ""}`,
                     title: `The file you showed (${mergeForm.fileLabel}) with YoSched's values as they are now`, onClick: () => void downloadMergedHere() }
-                : { enabled: false, label: "Download the merged file", title: "Open Merge with a file and choose the file to download it", onClick: () => {} }}
+                : { enabled: false, label: "Download the merged file", title: "Open Import and choose the file to download it", onClick: () => {} }}
             />
           </>}
           // An empty month (a good, whole read with nothing in the shown columns) offers only Done.
@@ -5295,7 +5262,7 @@ export function ScheduleGrid({
             title: `Keep YoSched's value in these cells and remember it for this file (!).${fileBar.scope === "all" ? FM_SCOPE_HINT : ""}`,
             onClick: () => void fileDecideRef.current("reject", fileBar.targets),
           }}
-          doneTitle="Hide the file changes (FM off). They stay stored until approved or rejected."
+          doneTitle="Hide the file changes (FC off). They stay stored until approved or rejected."
           onDone={turnFileChangesOff}
         />
       )}
@@ -6444,7 +6411,7 @@ export function ScheduleGrid({
 
       {showConnector && <ConnectorDialog onClose={() => setShowConnector(false)} />}
 
-      {/* Card #611: Merge with a file (read only in this release). */}
+      {/* Card #611: Import (read only in this release). */}
       {showMerge && !liveMode && (
         <MergeFileDialog
           onClose={() => setShowMerge(false)}

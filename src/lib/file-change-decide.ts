@@ -87,7 +87,7 @@ export function askedReason(m: FileMark, now: string | null): string | null {
   if (m.kind !== "change") return null;
   const a = asksOf(m);
   if (a.firstSync && m.cells.some((x) => firstSyncNow(x, now))) return "Nothing agreed with the file yet";
-  if (a.fileOnly && m.cells.some((x) => fileOnlyNow(x, now))) return "Changed in the file (Settings › File merge ask)";
+  if (a.fileOnly && m.cells.some((x) => fileOnlyNow(x, now))) return "Changed in the file (Settings › File import ask)";
   return null;
 }
 

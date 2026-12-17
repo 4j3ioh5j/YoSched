@@ -792,7 +792,7 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
           }
           const canon = value.kind === "blank" ? "" : value.kind === "code" ? `code:${value.shiftTypeId}` : `unknown:${value.text.toUpperCase()}`;
           addCopy(out.staffCells, staffCopies, `${t.staffId}|${iso}`, { value, text, at: [where] }, canon, () =>
-            flags.push({ code: "repeated-date-differs", date: iso, staffId: t.staffId, sheet: sheet.name, ...at, message: `${iso} for ${staffName(t.staffId)} differs between sheets; it was not merged.` }),
+            flags.push({ code: "repeated-date-differs", date: iso, staffId: t.staffId, sheet: sheet.name, ...at, message: `${iso} for ${staffName(t.staffId)} differs between sheets; it was not imported.` }),
           );
         } else if (t.kind === "ded" || t.kind === "agg") {
           askingNow = t.kind === "ded" || ctx.settings.askListNames === true;
@@ -821,7 +821,7 @@ export function matchScheduleFile(sheets: readonly RawSheet[], ctx: MatchContext
           const map = t.kind === "ded" ? out.dedCells : out.aggCells;
           const copies = t.kind === "ded" ? dedCopies : aggCopies;
           addCopy(map, copies, `${id}|${iso}`, { staffIds, unknown: res.unknown, text, at: [where] }, canon, () =>
-            flags.push({ code: "repeated-date-differs", date: iso, sheet: sheet.name, ...at, message: `${iso} in column "${c.header}" differs between sheets; it was not merged.` }),
+            flags.push({ code: "repeated-date-differs", date: iso, sheet: sheet.name, ...at, message: `${iso} in column "${c.header}" differs between sheets; it was not imported.` }),
           );
         } else if (t.kind === "count") {
           let value: number | null = null;

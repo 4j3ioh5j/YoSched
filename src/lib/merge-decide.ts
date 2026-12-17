@@ -62,7 +62,7 @@ export type DecideFail = ApplyFail & {
 };
 
 export { DECIDE_MAX };
-export const REPLACED = "This upload was replaced by a newer one. Showing the newer changes.";
+export const REPLACED = "This import was replaced by a newer one. Showing the newer changes.";
 
 const day = (d: Date) => d.toISOString().slice(0, 10);
 const keyOf = (staffId: string, date: string) => `${staffId}|${date}`;
@@ -71,7 +71,7 @@ const keyOf = (staffId: string, date: string) => `${staffId}|${date}`;
 export function needChoiceText(asked: ReadonlySet<DiffClass>): string {
   if (asked.has("yosched-only")) return "YoSched changed some of these since they last agreed with the file. Choose which value to keep.";
   if (asked.has("conflict")) return "YoSched and the file both changed here since they last agreed. Choose which value to keep.";
-  return "Settings › File merge ask before taking the file's value here (first merge with the file, or changed only in the file). Choose which value to keep.";
+  return "Settings › File import ask before taking the file's value here (first import of the file, or changed only in the file). Choose which value to keep.";
 }
 
 class Refused extends Error { constructor(public readonly fail: DecideFail) { super(fail.error); } }

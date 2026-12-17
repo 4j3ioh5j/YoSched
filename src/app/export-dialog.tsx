@@ -196,7 +196,7 @@ export function ExportDialog({ yearChoices, currentMonth, templates, prepare, on
           />
         </label>
         <p className="text-xs text-slate-500">{nameError ? <span className="text-red-400">{nameError}</span> : <>Saves {files.join(" and ")}</>}</p>
-        <p className="text-xs text-slate-500">{"Export downloads to the browser's download folder. To choose the folder each time, turn on \"Ask where to save each file\" in the browser's download settings."}</p>
+        <p className="text-xs text-slate-500">{"Export saves to the browser's Downloads folder. To choose the folder each time, turn on \"Ask where to save each file\" in the browser's settings."}</p>
         {busy && <p className="text-xs text-slate-300" role="status">Exporting…</p>}
         {result && (
           <div role="status" className={`text-xs ${tone} space-y-1`}>

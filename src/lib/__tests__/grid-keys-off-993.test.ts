@@ -114,7 +114,7 @@ describe("review #7182: an Undo that finishes after the dialog closed never relo
     const done = () => undoneOnPage(() => live, d);
     live = true; // entered Live after the Undo was sent
     done();
-    expect(calls).toEqual(["alert:The merge was undone. Leave Live mode and reload the page to see it."]);
+    expect(calls).toEqual(["alert:The import was undone. Leave Live mode and reload the page to see it."]);
     live = false;
     done();
     expect(calls.at(-1)).toBe("reload");

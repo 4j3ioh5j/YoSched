@@ -33,10 +33,10 @@ export function stagedMergeNote(r: { pending: number; notes: number; notRemember
   const kept = r.keptYosched ?? 0;
   // Card #1015 / #1019: cells the Show kept as YoSched has them (Settings › File merge: Keep YoSched's,
   // any of the four rows); the bar never has them.
-  const keptText = kept > 0 ? `${kept} ${kept === 1 ? "cell was" : "cells were"} kept as YoSched has ${kept === 1 ? "it" : "them"} (Settings › File merge)` : "";
+  const keptText = kept > 0 ? `${kept} ${kept === 1 ? "cell was" : "cells were"} kept as YoSched has ${kept === 1 ? "it" : "them"} (Settings › File import)` : "";
   if (r.pending === 0 && r.notes === 0 && (ni > 0 || kept > 0)) parts.push(["Nothing to show from the file.", ni > 0 ? notImportedText(ni) : "", keptText].filter(Boolean).join(" "));
   else if (keptText) parts.push(keptText);
   // Card #993 P5-3 (review #7168 W4): a server before P5-1 records no agreement on Show.
-  if (r.agreementUnrecorded) parts.push("This YoSched did not record where the file already agrees: the next merge of this file may call those cells a first merge.");
+  if (r.agreementUnrecorded) parts.push("This YoSched did not record where the file already agrees: the next import of this file may call those cells a first import.");
   return parts.length ? parts.join(" · ") : null;
 }

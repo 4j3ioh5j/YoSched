@@ -54,7 +54,7 @@ describe("what is remembered", () => {
     expect(pairingsToRemember(Q, ALL, { ...O, mayRemember: false })).toEqual([]);
     const rows = reconcileRows(Q, s);
     expect(rows.map((r) => notKeptWhy(r, s, { ...O, headers: [{ headers: ["r.mc"] }] }))).toEqual([null, "header", "skip", "not-person", null]);
-    expect(NOT_KEPT_TEXT.skip).toBe("This merge only: save the columns as a layout to keep them.");
+    expect(NOT_KEPT_TEXT.skip).toBe("This import only: save the columns as a layout to keep them.");
     expect(reconcileRows(Q, ALL).map((r) => notKeptWhy(r, ALL, { ...O, mayRemember: false }))).toEqual(["no-permission", "no-permission", "no-permission", "not-person", null]);
   });
   it("an unanswered row is neither remembered nor explained", () => {

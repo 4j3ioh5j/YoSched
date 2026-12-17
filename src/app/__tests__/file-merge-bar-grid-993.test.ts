@@ -47,7 +47,7 @@ describe("FM turning itself on", () => {
 describe("the FM count", () => {
   it("is the viewed month's count, none in Live or for a non-editor", () => {
     expect(grid).toContain("const fileMonthCount = useMemo(() => (liveMode || !canEdit ? null : pendingMonthCount(pendingView, viewYear, viewMonth))");
-    const btn = body(grid, ">\n            FM", "</button>");
+    const btn = body(grid, ">\n            FC", "</button>"); // card #1030: FM became FC
     expect(btn).toContain("badgeText(fileMonthCount) && (");
     expect(btn).toContain("data-fm-count");
   });

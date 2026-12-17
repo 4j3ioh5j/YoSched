@@ -3,7 +3,7 @@ import { getSession } from "@/lib/auth-guard";
 import { gated } from "@/lib/write-gate";
 import { prisma } from "@/lib/prisma";
 import { getPayPeriods } from "@/lib/pay-periods-server";
-import { defaultMergeRange, mayMerge, mergeSettingsFromRow } from "@/lib/merge-settings";
+import { MERGE_DENIED, defaultMergeRange, mayMerge, mergeSettingsFromRow } from "@/lib/merge-settings";
 import { resolveZone, wallClock } from "@/lib/time-zone";
 
 // Card #611 slice 4: what the "Merge with a file" dialog opens with. Who may merge is checked
@@ -17,7 +17,7 @@ async function handleGET() {
   if (error) return error;
   const settings = mergeSettingsFromRow(await prisma.mergeSettings.findUnique({ where: { id: "default" } }) as Record<string, unknown> | null);
   if (!mayMerge(permissions ?? [], settings)) {
-    return NextResponse.json({ error: "You don't have permission to merge the schedule with a file." }, { status: 403 });
+    return NextResponse.json({ error: MERGE_DENIED }, { status: 403 });
   }
   const prefs = await prisma.schedulingPreferences.findFirst({ select: { timeZone: true } });
   const w = wallClock(new Date(), resolveZone(prefs?.timeZone ?? null));

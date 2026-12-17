@@ -140,10 +140,10 @@ export function notKeptWhy(row: Row, s: ReconcileState, o: { mayRemember: boolea
 }
 
 export const NOT_KEPT_TEXT: Record<NotKept, string> = {
-  skip: "This merge only: save the columns as a layout to keep them.",
-  header: "This merge only: the name is also a column header of the file.",
-  "not-person": "This merge only: save the columns as a layout to keep them.",
-  "no-permission": "This merge only.",
+  skip: "This import only: save the columns as a layout to keep them.",
+  header: "This import only: the name is also a column header of the file.",
+  "not-person": "This import only: save the columns as a layout to keep them.",
+  "no-permission": "This import only.",
 };
 
 /**

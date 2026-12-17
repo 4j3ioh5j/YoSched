@@ -142,7 +142,7 @@ export const NUMBER_LABELS: Record<BoundKey, string> = {
   maxSheets: "The most sheets",
   maxRows: "The most rows per sheet",
   maxCells: "The most cells",
-  historyDays: "The days merge history is kept",
+  historyDays: "The days import history is kept",
   fileDays: "The days merged files are kept",
   connectorKeyDays: "The days a connector key lasts",
   connectorFileHours: "The hours a sent workbook is kept",
@@ -203,7 +203,7 @@ function checkField(k: keyof MergeSettings, v: unknown): { ok: true; value: unkn
     case "dayColumn": return oneOf(MERGE_DAY_COLUMN, v) ? { ok: true, value: v } : bad("Choose whether the file has a day column.");
     case "outputFormat": return oneOf(MERGE_OUTPUT_FORMATS, v) ? { ok: true, value: v } : bad("Choose YoSched's format or the original file's format.");
     case "hardRuleMode": return oneOf(MERGE_HARD_RULE_MODES, v) ? { ok: true, value: v } : bad("A broken hard rule either warns or blocks.");
-    case "extraPermission": return v === null || oneOf(MERGE_EXTRA_PERMISSIONS, v) ? { ok: true, value: v } : bad("Choose who may merge from the list.");
+    case "extraPermission": return v === null || oneOf(MERGE_EXTRA_PERMISSIONS, v) ? { ok: true, value: v } : bad("Choose who may import from the list.");
     case "dateHeaders": case "dayHeaders": {
       const list = headerList(v);
       return list ? { ok: true, value: list } : bad(`Header names are text, at most ${HEADER_NAME_MAX} characters each and ${HEADER_LIST_MAX} in all.`);
@@ -247,7 +247,7 @@ function checkField(k: keyof MergeSettings, v: unknown): { ok: true; value: unkn
 
 /** A save: the whole set, every field present and valid, nothing unknown. */
 export function parseMergeSettings(body: unknown): { ok: true; value: MergeSettings } | { ok: false; error: string } {
-  if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "Send the File merge settings." };
+  if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "Send the File import settings." };
   const b = body as Record<string, unknown>;
   const unknown = Object.keys(b).filter((k) => !(KEYS as string[]).includes(k));
   if (unknown.length) return { ok: false, error: `Unknown setting: ${unknown.join(", ")}.` };
@@ -377,6 +377,8 @@ export function importKeyFor(s: Pick<MergeSettings, "importStaffColumns" | "skip
 }
 
 /** Schedule editing is always needed; the Setting can only add a permission on top. */
+export { MERGE_DENIED } from "./merge-denied";
+
 export function mayMerge(permissions: readonly string[], s: MergeSettings): boolean {
   if (!permissions.includes("schedule:edit")) return false;
   return s.extraPermission === null || permissions.includes(s.extraPermission);

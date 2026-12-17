@@ -130,7 +130,7 @@ describe("POST /api/schedule/merge/file-months", () => {
   it("a file that cannot be read → 400 with the reader's reason", async () => {
     const r = await POST(upload({ name: "notes.pdf", body: "hello" }));
     expect(r.status).toBe(400);
-    expect((await r.json()).error).toBe("Only .xlsx and .csv files can be merged.");
+    expect((await r.json()).error).toBe("Only .xlsx and .csv files can be imported.");
   });
 });
 

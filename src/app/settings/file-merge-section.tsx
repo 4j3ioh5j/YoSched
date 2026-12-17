@@ -39,13 +39,13 @@ const PICK_FIELDS = [
   ["pickYoschedOnly", "Changed only in YoSched"],
   ["pickFileOnly", "Changed only in the file"],
   ["pickConflict", "Changed on both sides"],
-  ["pickFirstSync", "First merge with a file (nothing agreed yet)"],
+  ["pickFirstSync", "First import of a file (nothing agreed yet)"],
 ] as const;
 const BLANK_LABELS: Record<(typeof MERGE_BLANK_EXPORT)[number], string> = { fill: "Fill them with YoSched's value", leave: "Leave them blank" };
 const STAFF_KEY_LABELS: Record<(typeof MERGE_STAFF_KEYS)[number], string> = { initials: "Initials", name: "Name" };
 const DAY_COLUMN_LABELS: Record<(typeof MERGE_DAY_COLUMN)[number], string> = { auto: "Find it by its header", none: "The file has no day column" };
 const OUTPUT_LABELS: Record<(typeof MERGE_OUTPUT_FORMATS)[number], string> = { yosched: "YoSched's export format", original: "The original file's layout" };
-const HARD_RULE_LABELS: Record<(typeof MERGE_HARD_RULE_MODES)[number], string> = { warn: "Warn, and let the merge go ahead", block: "Block the merge" };
+const HARD_RULE_LABELS: Record<(typeof MERGE_HARD_RULE_MODES)[number], string> = { warn: "Warn, and let the import go ahead", block: "Block the import" };
 const PERMISSION_LABELS: Record<(typeof MERGE_EXTRA_PERMISSIONS)[number], string> = {
   "schedule:auto": "who can also run Auto-schedule",
   "settings:edit": "who can also edit Settings",
@@ -110,7 +110,7 @@ export function FileMergePanel({ canEdit, people, dedicated, shifts = [], onStat
       setCodeAliases((c.body?.aliases ?? {}) as Record<string, string[]>);
       setLoadError(null);
     } catch (e) {
-      if (mounted.current) setLoadError(e instanceof Error ? e.message : "Could not load the File merge settings.");
+      if (mounted.current) setLoadError(e instanceof Error ? e.message : "Could not load the File import settings.");
     }
   }, []);
   useEffect(() => { void loadAll(); }, [loadAll]);
@@ -165,7 +165,7 @@ export function FileMergePanel({ canEdit, people, dedicated, shifts = [], onStat
   return (
     <div className="space-y-1">
       <h3 className={H3}>Date range</h3>
-      {row("The range a merge starts with", select("rangeRule", RANGE_LABELS), "The person merging can change it each time.")}
+      {row("The range an import starts with", select("rangeRule", RANGE_LABELS), "The person importing can change it each time.")}
       {draft.rangeRule === "days" && number("rangeDays")}
 
       <h3 className={H3}>What each difference starts as</h3>
@@ -198,7 +198,7 @@ export function FileMergePanel({ canEdit, people, dedicated, shifts = [], onStat
         <input type="text" className={`${INPUT} w-24`} disabled={off} value={draft.nameSeparators} maxLength={8} placeholder="," aria-label="Characters between names in a list cell" onChange={(e) => set("nameSeparators", e.target.value)} />
       ), "The characters, besides spaces, that sit between names in a dedicated or list column. Add : to read \"AB:CD\" as AB and CD. Punctuation only, at most 8.")}
 
-      <h3 className={H3}>Columns a merge imports</h3>
+      <h3 className={H3}>Columns imported</h3>
       <div className="space-y-1 text-sm text-slate-300">
         <label className="flex items-center gap-2">
           <input type="checkbox" className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" disabled={off} checked={draft.importStaffColumns} onChange={(e) => set("importStaffColumns", e.target.checked)} />
@@ -211,7 +211,7 @@ export function FileMergePanel({ canEdit, people, dedicated, shifts = [], onStat
             {d.code} column
           </label>
         ))}
-        <p className="text-xs text-slate-500">A column not ticked is still compared and shown, but never merged, and a merged file in your own layout leaves it as it is. List columns and count columns are never imported.</p>
+        <p className="text-xs text-slate-500">A column not ticked is still compared and shown, but never imported, and an export in your own layout leaves it as it is. List columns and count columns are never imported.</p>
         {!draft.importStaffColumns && dedicated.every((d) => draft.skipDedicatedIds.includes(d.id)) && <p className="text-xs text-amber-300">Nothing will be imported.</p>}
         <label className="flex items-center gap-2 pt-2">
           <input type="checkbox" className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" disabled={off} checked={draft.askListNames} onChange={(e) => set("askListNames", e.target.checked)} />
@@ -225,17 +225,17 @@ export function FileMergePanel({ canEdit, people, dedicated, shifts = [], onStat
       {row("Blank cells in the file", select("exportBlankCells", BLANK_LABELS))}
       {row("New file name", (
         <input type="text" className={`${INPUT} w-64`} disabled={off} value={draft.fileNamePattern} onChange={(e) => set("fileNamePattern", e.target.value)} />
-      ), "{original} is the uploaded file's name and {date} is today.")}
+      ), "{original} is the imported file's name and {date} is today.")}
 
       <h3 className={H3}>Rules and access</h3>
-      {row("A merge that breaks a hard rule", select("hardRuleMode", HARD_RULE_LABELS))}
+      {row("An import that breaks a hard rule", select("hardRuleMode", HARD_RULE_LABELS))}
       {row("File values on the schedule", (
         <select className={INPUT} disabled={off} value={draft.fileProposalMode} onChange={(e) => set("fileProposalMode", e.target.value as FileMergeDraft["fileProposalMode"])}>
           <option value="ignore">Ignore until approved</option>
           <option value="prefer">Prefer the file&apos;s value</option>
         </select>
-      ), "Prefer: Auto Schedule leans toward a file value still waiting on the schedule, as it does for a soft request, but never stores it. Days where the files disagree are skipped. Live mode uses them only for people who may merge.")}
-      {row("Who may merge", (
+      ), "Prefer: Auto Schedule leans toward a file value still waiting on the schedule, as it does for a soft request, but never stores it. Days where the files disagree are skipped. Live mode uses them only for people who may import.")}
+      {row("Who may import", (
         <select className={INPUT} disabled={off} value={draft.extraPermission} onChange={(e) => set("extraPermission", e.target.value)}>
           <option value="">Anyone who can edit the schedule</option>
           {MERGE_EXTRA_PERMISSIONS.map((p) => <option key={p} value={p}>Anyone who can edit the schedule {PERMISSION_LABELS[p]}</option>)}
@@ -248,10 +248,10 @@ export function FileMergePanel({ canEdit, people, dedicated, shifts = [], onStat
           <input type="checkbox" className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" disabled={off} checked={draft.connectorEnabled} onChange={(e) => set("connectorEnabled", e.target.checked)} />
           Let a desktop spreadsheet reach the schedule with a connector key
         </label>
-        <p className="text-xs text-slate-500">Each person who may merge makes their own key in Import/Export › Spreadsheet connector, with their password. Off: every key is refused, and none is deleted.</p>
+        <p className="text-xs text-slate-500">Each person who may import makes their own key in Import/Export › Connect, with their password. Off: every key is refused, and none is deleted.</p>
       </div>
       {number("connectorKeyDays", "A new key stops working after this many days at most.")}
-      {number("connectorFileHours", "A workbook sent from a spreadsheet waits this long for its person's Merge with a file, then it is deleted.")}
+      {number("connectorFileHours", "A workbook sent from a spreadsheet waits this long for its person's Import, then it is deleted.")}
 
       <h3 className={H3}>Limits and keeping</h3>
       {number("maxUploadMb")}
@@ -296,7 +296,7 @@ function FilesBlock({ files, layouts, off, write, setFiles }: {
   return (
     <>
       <h3 className={H3}>Files</h3>
-      <p className={HELP}>Each file YoSched merges with keeps the values both sides last agreed on, so a change made on one side is told apart from a conflict.</p>
+      <p className={HELP}>Each file YoSched imports keeps the values both sides last agreed on, so a change made on one side is told apart from a conflict.</p>
       <div className="space-y-2 mt-2">
         {files.map((f) => {
           const own = edits[f.id];
@@ -319,7 +319,7 @@ function FilesBlock({ files, layouts, off, write, setFiles }: {
                 },
               )}>Save</button>
               <button type="button" className={BTN_DANGER} disabled={off} onClick={() => {
-                if (!window.confirm(`Forget "${f.name}"? Its ${f.agreedCount} agreed values are deleted, so its next merge asks about every difference. Its merge history stays.`)) return;
+                if (!window.confirm(`Forget "${f.name}"? Its ${f.agreedCount} agreed values are deleted, so its next import asks about every difference. Its import history stays.`)) return;
                 void write(
                   () => call(`/api/settings/file-merge/files/${encodeURIComponent(f.id)}`, "DELETE", { updatedAtAtLoad: f.updatedAt }),
                   () => setFiles((all) => all.filter((x) => x.id !== f.id)),
@@ -327,7 +327,7 @@ function FilesBlock({ files, layouts, off, write, setFiles }: {
               }}>Forget</button>
               {f.columnCount !== undefined && f.columnCount > 0 && (
                 <button type="button" className={BTN_PLAIN} disabled={off} data-forget-columns={f.id} onClick={() => {
-                  if (!window.confirm(`Forget the columns remembered for "${f.name}"? Its next merge asks what each column is again. Its agreed values stay.`)) return;
+                  if (!window.confirm(`Forget the columns remembered for "${f.name}"? Its next import asks what each column is again. Its agreed values stay.`)) return;
                   void write(
                     () => call(`/api/settings/file-merge/files/${encodeURIComponent(f.id)}/columns`, "DELETE", {}),
                     () => setFiles((all) => all.map((x) => (x.id === f.id ? { ...x, columnCount: 0 } : x))),
@@ -337,7 +337,7 @@ function FilesBlock({ files, layouts, off, write, setFiles }: {
             </div>
           );
         })}
-        {files.length === 0 && <p className={HELP}>No files yet. A file is added the first time you merge with it, or here.</p>}
+        {files.length === 0 && <p className={HELP}>No files yet. A file is added the first time you import it, or here.</p>}
         <div className="flex flex-wrap items-center gap-2 text-sm pt-1">
           <input type="text" className={`${INPUT} w-64`} disabled={off} value={newName} placeholder="A name for the file" onChange={(e) => setNewName(e.target.value)} />
           {layoutSelect(newLayout, setNewLayout)}
@@ -358,7 +358,7 @@ function LayoutsBlock({ layouts, off, write, setLayouts, setFiles }: {
   return (
     <>
       <h3 className={H3}>Saved column layouts</h3>
-      <p className={HELP}>A layout says what each column of a file is. Layouts are saved while merging, and used again for a file with the same headers.</p>
+      <p className={HELP}>A layout says what each column of a file is. Layouts are saved while importing, and used again for a file with the same headers.</p>
       <div className="space-y-2 mt-2">
         {layouts.map((l) => (
           <div key={l.id} className="flex flex-wrap items-center gap-2 text-sm text-slate-300">

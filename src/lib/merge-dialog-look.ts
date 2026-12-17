@@ -64,13 +64,13 @@ export function exportBox(
   const c = a.choice;
   if (c?.by === "made") return { name: c.name, meta: "Added to YoSched" };
   if (c && c.fileId) return { name: a.files.find((f) => f.id === c.fileId)?.name ?? c.name, meta: "Chosen by you" };
-  if (c) return { name: c.name.trim() || a.autoName, meta: "A file not merged before" };
+  if (c) return { name: c.name.trim() || a.autoName, meta: "A file not imported before" };
   const i = a.auto;
   if (!i) return { name: "", meta: "Reading the file…" };
   if (i.kind === "export") return { name: i.exportFileName, meta: exportMeta(i.exportedAt, i.range ?? null, zone) };
-  if (i.kind === "same") return { name: i.name, meta: "Merged before" };
-  if (i.kind === "name") return { name: i.name, meta: "Same name as a file merged before" };
-  return { name: i.name, meta: "A file not merged before" };
+  if (i.kind === "same") return { name: i.name, meta: "Imported before" };
+  if (i.kind === "name") return { name: i.name, meta: "Same name as a file imported before" };
+  return { name: i.name, meta: "A file not imported before" };
 }
 
 /** Card #1018 L1: the count the More ▾ menu shows after "Pairings…" (mockup: "Pairings… · 14"), from the

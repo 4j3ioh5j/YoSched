@@ -85,9 +85,9 @@ describe("exportBox", () => {
     expect(exportBox({ ...base, auto: old, choice: null }, "UTC").meta).toBe("Exported Dec 15, 2026 12:41");
   });
   it("same bytes, same name, new", () => {
-    expect(exportBox({ ...base, auto: { kind: "same", fileId: "f1", name: "Main schedule" }, choice: null }, "UTC")).toEqual({ name: "Main schedule", meta: "Merged before" });
-    expect(exportBox({ ...base, auto: { kind: "name", fileId: "f1", name: "Main schedule" }, choice: null }, "UTC")).toEqual({ name: "Main schedule", meta: "Same name as a file merged before" });
-    expect(exportBox({ ...base, auto: { kind: "new", name: "jan2027-edited" }, choice: null }, "UTC")).toEqual({ name: "jan2027-edited", meta: "A file not merged before" });
+    expect(exportBox({ ...base, auto: { kind: "same", fileId: "f1", name: "Main schedule" }, choice: null }, "UTC")).toEqual({ name: "Main schedule", meta: "Imported before" });
+    expect(exportBox({ ...base, auto: { kind: "name", fileId: "f1", name: "Main schedule" }, choice: null }, "UTC")).toEqual({ name: "Main schedule", meta: "Same name as a file imported before" });
+    expect(exportBox({ ...base, auto: { kind: "new", name: "jan2027-edited" }, choice: null }, "UTC")).toEqual({ name: "jan2027-edited", meta: "A file not imported before" });
   });
   it("still reading", () => {
     expect(exportBox({ ...base, auto: null, choice: null }, "UTC")).toEqual({ name: "", meta: "Reading the file…" });
@@ -95,8 +95,8 @@ describe("exportBox", () => {
   it("a choice under Change wins over what YoSched recognized", () => {
     const auto = { kind: "same" as const, fileId: "f1", name: "Main schedule" };
     expect(exportBox({ ...base, auto, choice: { fileId: "f1", name: "", by: "user" } }, "UTC")).toEqual({ name: "Main schedule", meta: "Chosen by you" });
-    expect(exportBox({ ...base, auto, choice: { fileId: "", name: "  Feb copy ", by: "user" } }, "UTC")).toEqual({ name: "Feb copy", meta: "A file not merged before" });
-    expect(exportBox({ ...base, auto, choice: { fileId: "", name: "", by: "user" } }, "UTC")).toEqual({ name: "jan2027-edited", meta: "A file not merged before" });
+    expect(exportBox({ ...base, auto, choice: { fileId: "", name: "  Feb copy ", by: "user" } }, "UTC")).toEqual({ name: "Feb copy", meta: "A file not imported before" });
+    expect(exportBox({ ...base, auto, choice: { fileId: "", name: "", by: "user" } }, "UTC")).toEqual({ name: "jan2027-edited", meta: "A file not imported before" });
     expect(exportBox({ ...base, auto, choice: { fileId: "f9", name: "Made now", by: "made" } }, "UTC")).toEqual({ name: "Made now", meta: "Added to YoSched" });
   });
 });

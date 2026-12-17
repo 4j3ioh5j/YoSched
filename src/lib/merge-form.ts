@@ -7,7 +7,7 @@ import { NextResponse } from "next/server";
 import { getSession } from "./auth-guard";
 import { prisma } from "./prisma";
 import { readCapped } from "@/app/api/backup/http";
-import { mayMerge, mergeSettingsFromRow, type MergeSettings } from "./merge-settings";
+import { MERGE_DENIED, mayMerge, mergeSettingsFromRow, type MergeSettings } from "./merge-settings";
 import { parseCodes, parseDateCols, parseNames, parsePicks, type ReviewPick } from "./merge-review";
 import { MAX_RANGE_DAYS } from "./merge-months";
 
@@ -18,7 +18,7 @@ const COLUMNS_JSON_MAX = 64 * 1024;
 const PICKS_JSON_MAX = MB;
 
 export const bad = (error: string, status = 400) => NextResponse.json({ error }, { status });
-const tooBig = (mb: number) => bad(`The file is larger than ${mb} MB, the File merge limit in Settings.`, 413);
+const tooBig = (mb: number) => bad(`The file is larger than ${mb} MB, the File import limit in Settings.`, 413);
 
 function isoDay(v: unknown): string | null {
   if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return null;
@@ -61,7 +61,7 @@ export async function readMergeUpload(req: Request): Promise<{ ok: true; value: 
   if (s.error) return { ok: false, response: s.error };
   const permissions = s.permissions ?? [];
   const settings = mergeSettingsFromRow(await prisma.mergeSettings.findUnique({ where: { id: "default" } }) as Record<string, unknown> | null);
-  if (!mayMerge(permissions, settings)) return { ok: false, response: bad("You don't have permission to merge the schedule with a file.", 403) };
+  if (!mayMerge(permissions, settings)) return { ok: false, response: bad(MERGE_DENIED, 403) };
 
   const cap = settings.maxUploadMb * MB + FORM_FIELDS_MAX;
   const declared = Number(req.headers.get("content-length") ?? NaN);
@@ -72,11 +72,11 @@ export async function readMergeUpload(req: Request): Promise<{ ok: true; value: 
   try {
     form = await new Response(body, { headers: { "content-type": req.headers.get("content-type") ?? "" } }).formData();
   } catch {
-    return { ok: false, response: bad("Send the file as a form upload.") };
+    return { ok: false, response: bad("Send the file as a form.") };
   }
 
   const file = form.get("file");
-  if (!(file instanceof Blob) || file.size === 0) return { ok: false, response: bad("Choose a file to merge with.") };
+  if (!(file instanceof Blob) || file.size === 0) return { ok: false, response: bad("Choose a file to import.") };
   if (file.size > settings.maxUploadMb * MB) return { ok: false, response: tooBig(settings.maxUploadMb) };
   const fileName = typeof (file as File).name === "string" && (file as File).name ? (file as File).name : "upload";
   const user = (s.session as { user?: { name?: string | null; email?: string | null } } | null)?.user;
@@ -97,10 +97,10 @@ export async function readMergeForm(req: Request): Promise<{ ok: true; value: Me
 
   const start = isoDay(form.get("rangeStart"));
   const end = isoDay(form.get("rangeEnd"));
-  if (!start || !end) return { ok: false, response: bad("Choose the dates to merge.") };
+  if (!start || !end) return { ok: false, response: bad("Choose the dates to import.") };
   if (end < start) return { ok: false, response: bad("The last date is before the first.") };
   const days = (Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000 + 1;
-  if (days > MAX_RANGE_DAYS) return { ok: false, response: bad(`Merge at most ${MAX_RANGE_DAYS} days at a time.`) };
+  if (days > MAX_RANGE_DAYS) return { ok: false, response: bad(`Import at most ${MAX_RANGE_DAYS} days at a time.`) };
 
   const fileIdRaw = form.get("fileId");
   const fileId = typeof fileIdRaw === "string" && fileIdRaw ? fileIdRaw.slice(0, 64) : null;

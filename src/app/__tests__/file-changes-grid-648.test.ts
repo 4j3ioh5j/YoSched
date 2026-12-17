@@ -7,12 +7,12 @@ const grid = readFileSync(join(__dirname, "../schedule-grid.tsx"), "utf8");
 const dialog = readFileSync(join(__dirname, "../merge-file-dialog.tsx"), "utf8");
 const body = (src: string, start: string, end: string) => { const i = src.indexOf(start); expect(i).toBeGreaterThan(-1); return src.slice(i, src.indexOf(end, i)); };
 
-describe("the grid's FM toggle (card #841: was FL)", () => {
+describe("the grid's FC toggle (card #841: was FL; card #1030: was FM)", () => {
   it("is a button beside RQ, remembered per browser, restored after hydration (not in useState's initializer)", () => {
-    expect(grid).toMatch(/>\s*FM\s*(<|\{)/);
+    expect(grid).toMatch(/>\s*FC\s*(<|\{)/); // card #1030: FM became FC
     expect(grid).toContain('"yosched:showFileChanges"');
     expect(grid).not.toMatch(/useState\([^)]*\n?[^)]*yosched:showFileChanges/);
-    expect(grid.indexOf(">\n            FM")).toBeGreaterThan(grid.indexOf("RQ{showRequests"));
+    expect(grid.indexOf(">\n            FC")).toBeGreaterThan(grid.indexOf("RQ{showRequests"));
   });
   it("reads the pending changes of the shown days outside Live, for an editor (card #993: FM off too, unless refused); a stale reply is dropped", () => {
     const e = body(grid, "const arrival = arrivalRef.current;", "}, [");

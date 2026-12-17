@@ -50,7 +50,7 @@ class Refused extends Error { constructor(public readonly status: number, msg: s
 
 export async function undoMerge(runId: string, user: { id: string }, settings: MergeSettings = MERGE_SETTINGS_DEFAULTS): Promise<UndoResult> {
   const head = await prisma.mergeRun.findUnique({ where: { id: runId }, select: { id: true, direction: true, fileId: true, cells: { select: { date: true } }, baselines: { select: { date: true } }, rejections: { select: { date: true } } } });
-  if (!head) return { ok: false, status: 404, error: "That merge is no longer in the history." };
+  if (!head) return { ok: false, status: 404, error: "That import is no longer in the history." };
   // Every date the run touched: its schedule cells, its agreed values AND (card #648) its remembered
   // rejections, so a run that only rejected is undoable.
   // Card #648 slice 3: and the file changes it decided on the schedule.
@@ -59,7 +59,7 @@ export async function undoMerge(runId: string, user: { id: string }, settings: M
   // Card #611 slice 6b-2b: undoing a "marked as saved" confirmation always works, even one that
   // agreed nothing: it makes that download confirmable again (review #3656).
   const confirmRun = head.direction === "confirm-export";
-  if (dates.length === 0 && !confirmRun) return { ok: false, status: 409, error: "That merge changed nothing to undo." };
+  if (dates.length === 0 && !confirmRun) return { ok: false, status: 409, error: "That import changed nothing to undo." };
   // getPayPeriods may regenerate rows in a transaction of its own: never inside ours.
   const payPeriods = dates.length ? await getPayPeriods() : [];
   const span = dates.length ? liveSpan({ start: dates[0], end: dates[dates.length - 1] }, payPeriods) : null;
@@ -91,7 +91,7 @@ export async function undoMerge(runId: string, user: { id: string }, settings: M
           rejections: { select: { staffId: true, date: true, existed: true, beforeCleared: true, beforeKey: true, beforeYosched: true, beforeRevision: true, beforeRunId: true, afterRevision: true } },
         },
       });
-      if (!run) throw new Refused(404, "That merge is no longer in the history.");
+      if (!run) throw new Refused(404, "That import is no longer in the history.");
       const current = run.cells.length === 0 ? [] : await tx.assignment.findMany({
         where: { OR: run.cells.map((c) => ({ staffId: c.staffId, date: c.date })) },
         select: { id: true, staffId: true, date: true, shiftTypeId: true, isLocked: true, source: true, autoMonth: true, autoShiftTypeId: true, notes: true, updatedBy: true, updatedAt: true },
@@ -144,11 +144,11 @@ export async function undoMerge(runId: string, user: { id: string }, settings: M
       const state = leftAlone.length === 0 && agreedLeftAlone === 0 && rej.leftAlone === 0 && pendingLeftAlone === 0 ? "full" : "partial";
       // Claim the run (undone once): a second Undo, or one racing this, finds it no longer "none".
       const { count } = await tx.mergeRun.updateMany({ where: { id: runId, undoState: "none" }, data: { undoState: state, undoneAt: new Date() } });
-      if (count === 0) throw new Refused(409, "That merge was already undone.");
+      if (count === 0) throw new Refused(409, "That import was already undone.");
 
       if (restore.length) {
         const ds = restore.map((r) => day(r.date)).sort();
-        await saveBackupVersions(tx, monthDays(ds[0], ds[ds.length - 1]).months, "Auto-backup before undoing a file merge");
+        await saveBackupVersions(tx, monthDays(ds[0], ds[ds.length - 1]).months, "Auto-backup before undoing a file import");
       }
       for (const r of restore) {
         if (r.before === null) {

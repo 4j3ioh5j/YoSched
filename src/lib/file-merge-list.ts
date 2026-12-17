@@ -15,7 +15,7 @@ export type ListFilter = "all" | "conflicts" | "warnings";
 
 /** Card #1028: what needs a choice before Approve, in the words Settings › File merge uses (card #1019:
  *  every kind of change set to Ask each time asks; a file that disagrees with itself always does). */
-export const NEEDS_CHOICE_RULE = "files that disagree, and the kinds of change set to Ask each time in Settings › File merge";
+export const NEEDS_CHOICE_RULE = "files that disagree, and the kinds of change set to Ask each time in Settings › File import";
 
 export type ListRow = {
   /** The grid cell key, `${staffId}:${date}`. */

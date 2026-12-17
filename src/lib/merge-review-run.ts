@@ -248,7 +248,7 @@ export function computeReview(a: ReviewArgs, allSheets: readonly RawSheet[], fil
   // layout (before, any choice in the upload set the whole layout aside).
   let upload: Record<string, ColumnTarget> | null = null;
   if (a.columns) {
-    const p = parseLayout({ name: "this upload", headers: [], columns: a.columns, dateCol: null }, targets);
+    const p = parseLayout({ name: "this import", headers: [], columns: a.columns, dateCol: null }, targets);
     if (!p.ok) return { ok: false, status: 400, error: p.error };
     upload = p.value.columns;
   }

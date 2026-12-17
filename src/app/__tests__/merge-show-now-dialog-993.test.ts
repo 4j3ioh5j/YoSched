@@ -119,7 +119,7 @@ describe("the Discrepancies window", () => {
     expect(body(dialog, "const openMore = () => {", "};")).not.toContain("setDiscOpen");
   });
   it("is drawn beside the Merge box, which is inert while it is open", () => {
-    expect(dialog).toMatch(/role="dialog" aria-label="Merge with file" inert=\{discOpen\}>/);
+    expect(dialog).toMatch(/role="dialog" aria-label="Import a file" inert=\{discOpen\}>/);
     const w = body(dialog, "{discOpen && kept && (", "/>");
     expect(w).toContain("<MergeDiscrepanciesDialog kept={kept} answers={rstate}");
     expect(w).toContain("onSave={saveDisc} onCancel={cancelDisc}");

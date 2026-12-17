@@ -99,8 +99,8 @@ export async function runExport(
   return {
     ...r,
     message: list.length > 1
-      ? `Downloads started: ${names}. If a file did not arrive, use its link below.`
-      : `Download started: ${names}. If the file did not arrive, use its link below.`,
+      ? `Exports started: ${names}. If a file did not arrive, use its link below.`
+      : `Export started: ${names}. If the file did not arrive, use its link below.`,
   };
 }
 
@@ -118,7 +118,7 @@ export function startDownloads(
   let released = false;
   return outcome({
     kind: "downloads",
-    message: files.length > 1 ? "Downloads started. If a file did not arrive, use its link below." : "Download started. If the file did not arrive, use its link below.",
+    message: files.length > 1 ? "Exports started. If a file did not arrive, use its link below." : "Export started. If the file did not arrive, use its link below.",
     retry,
     release: () => {
       if (released) return;

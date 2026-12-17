@@ -38,7 +38,7 @@ describe("unsaved edits: warned before printing, not printed (card #173)", () =>
   });
 
   it("the Print button and Ctrl/Cmd+P both go through printMonth", () => {
-    expect(grid).toContain("onClick={() => void printMonth()}");
+    expect(grid).toContain("onPrint={() => void printMonth()}"); // card #1030: the menu items moved to ImportExportMenuItems
     expect(grid).toMatch(/\(e\.metaKey \|\| e\.ctrlKey\)[^\n]*e\.key\.toLowerCase\(\) === "p"[\s\S]{0,80}e\.preventDefault\(\);\s*void printMonth\(\);/);
   });
 

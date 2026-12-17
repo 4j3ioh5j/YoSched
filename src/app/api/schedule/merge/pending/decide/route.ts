@@ -43,7 +43,7 @@ async function handlePOST(req: NextRequest) {
   let body: Record<string, unknown>;
   try { body = JSON.parse(text) as Record<string, unknown>; } catch { return bad("The request could not be read."); }
   if (!body || typeof body !== "object") return bad("The request could not be read.");
-  if (!ID(body.importId)) return bad("Say which upload these file changes come from.");
+  if (!ID(body.importId)) return bad("Say which import these file changes come from.");
   if (!Array.isArray(body.decisions) || body.decisions.length === 0 || body.decisions.length > DECIDE_MAX) return bad("Choose which file changes to approve or reject.");
   const decisions = body.decisions.map(decisionOf);
   if (decisions.some((d) => d === null)) return bad("A file change could not be read. Reload the schedule.");

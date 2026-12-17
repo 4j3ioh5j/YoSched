@@ -26,9 +26,9 @@ const dbody = (start: string, end: string) => {
 };
 
 describe("the box", () => {
-  it("title Merge with file, no intro sentence, the mockup's width and colors", () => {
-    expect(jsx).toContain('<h2 className="text-[18px] font-semibold text-[#e2e8f0]">Merge with file</h2>');
-    expect(jsx).toContain('role="dialog" aria-label="Merge with file"');
+  it("title Import a file, no intro sentence, the mockup's width and colors", () => {
+    expect(jsx).toContain('<h2 className="text-[18px] font-semibold text-[#e2e8f0]">Import a file</h2>');
+    expect(jsx).toContain('role="dialog" aria-label="Import a file"');
     expect(jsx).toMatch(/w-\[560px\] max-w-\[95vw\] max-h-\[90vh\] overflow-y-auto rounded-xl border border-\[#334155\] bg-\[#111827\]/);
     expect(dialog).not.toContain("Compare the schedule with an Excel or CSV file");
   });

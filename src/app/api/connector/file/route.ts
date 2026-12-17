@@ -31,7 +31,7 @@ async function handlePOST(req: Request) {
   if (type !== XLSX_TYPE && type !== "application/octet-stream") return json({ error: "Send an Excel workbook (.xlsx)." }, 415);
 
   const cap = settings.maxUploadMb * MB;
-  const tooBig = () => json({ error: `The workbook is larger than ${settings.maxUploadMb} MB, the File merge limit in Settings.` }, 413);
+  const tooBig = () => json({ error: `The workbook is larger than ${settings.maxUploadMb} MB, the File import limit in Settings.` }, 413);
   const declared = Number(req.headers.get("content-length") ?? NaN);
   if (Number.isFinite(declared) && declared > cap) return tooBig();
   const bytes = await readCapped(req, cap);

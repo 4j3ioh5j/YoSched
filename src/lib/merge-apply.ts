@@ -91,7 +91,7 @@ export async function applyMerge(a: ApplyArgs): Promise<ApplyOk | ApplyFail> {
       if (c.match.datesSeen.length === 0) throw new MergeRefused({ ok: false, status: 400, error: NOTHING_COMPARED });
       // Card #631 (review #3716): the columns imported must be the ones the review showed, or a
       // newly imported column could move agreed values nobody saw.
-      if (a.importKey !== c.importKey) throw new MergeRefused({ ok: false, status: 409, error: "What the merge reads from the file changed after the review (the columns it imports, a remembered name or code, or a saved layout). Review again." });
+      if (a.importKey !== c.importKey) throw new MergeRefused({ ok: false, status: 409, error: "What the import reads from the file changed after the review (the columns it imports, a remembered name or code, or a saved layout). Review again." });
 
       const rowByKey = new Map<string, (typeof c.rows)[number]>(c.rows.map((r) => [`${r.staffId}|${r.date}`, r]));
       const vanished: string[] = [];
@@ -178,7 +178,7 @@ export function refuseUnseen(writes: readonly MergeWrite[], warnings: ReadonlyMa
   const unseen: string[] = [];
   for (const w of writes) {
     for (const warning of warnings.get(w.key) ?? []) {
-      if (warning.blocking) throw new MergeRefused({ ok: false, status: 409, error: `${warning.message} This must be resolved before merging.` });
+      if (warning.blocking) throw new MergeRefused({ ok: false, status: 409, error: `${warning.message} This must be resolved before importing.` });
       if (!seen.has(warning.id)) unseen.push(warning.id);
     }
   }
@@ -198,7 +198,7 @@ export async function commitMerge(tx: Tx, k: CommitInput): Promise<{ runId: stri
   const { writes } = k;
   if (writes.length) {
     const changedMonths = monthDays(writes.reduce((m, w) => (w.date < m ? w.date : m), writes[0].date), writes.reduce((m, w) => (w.date > m ? w.date : m), writes[0].date)).months;
-    await saveBackupVersions(tx, changedMonths, `Auto-backup before merging ${k.label}`.slice(0, 200));
+    await saveBackupVersions(tx, changedMonths, `Auto-backup before importing ${k.label}`.slice(0, 200));
   }
 
   let fileId = k.file?.id ?? null;

@@ -4,11 +4,13 @@ import { join } from "node:path";
 
 // Card #299: the Export year button exports the SAVED schedule and is off in Live.
 const grid = readFileSync(join(__dirname, "../schedule-grid.tsx"), "utf8");
-const dialog = readFileSync(join(__dirname, "../export-dialog.tsx"), "utf8"); // card #655: the Export dialog
+const dialog = readFileSync(join(__dirname, "../export-dialog.tsx"), "utf8");
+const menu = readFileSync(join(__dirname, "../import-export-menu.tsx"), "utf8"); // card #1030: the menu items live here // card #655: the Export dialog
 
 describe("Export year button (card #299)", () => {
   it("is disabled in Live and the dialog never mounts in Live", () => {
-    expect(grid).toMatch(/onClick=\{\(\) => setExportMonth\(\{ year: viewYear, month: viewMonth \}\)\}\s*disabled=\{liveMode\}/);
+    expect(grid).toContain("onExport={() => setExportMonth({ year: viewYear, month: viewMonth })}");
+    expect(menu).toMatch(/onClick=\{p\.onExport\}\s*disabled=\{p\.liveMode\}/);
     expect(grid).toMatch(/\{exportMonth && !liveMode && \(/);
   });
 

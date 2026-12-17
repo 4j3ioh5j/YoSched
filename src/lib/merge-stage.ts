@@ -97,7 +97,7 @@ export async function stageMerge(a: StageArgs): Promise<StageOk | ApplyFail> {
       const c = computeReview(a, read.sheets, fileHash, snap, { defaults: false });
       if (!c.ok) throw new MergeRefused(c);
       if (c.match.datesSeen.length === 0) throw new MergeRefused({ ok: false, status: 400, error: NOTHING_COMPARED });
-      if (a.importKey !== c.importKey) throw new MergeRefused({ ok: false, status: 409, error: "What the merge reads from the file changed after the review (the columns it imports, a remembered name or code, or a saved layout). Review again." });
+      if (a.importKey !== c.importKey) throw new MergeRefused({ ok: false, status: 409, error: "What the import reads from the file changed after the review (the columns it imports, a remembered name or code, or a saved layout). Review again." });
 
       let fileId = snap.file?.id ?? null;
       if (!fileId) {

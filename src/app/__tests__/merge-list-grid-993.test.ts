@@ -44,7 +44,7 @@ describe("More ▾", () => {
     expect(menu).toContain('if (e.key === "Escape") setOpen(false);');
   });
   it("Download is disabled without a Show's form, and says how to get one", () => {
-    expect(grid).toContain('{ enabled: false, label: "Download the merged file", title: "Open Merge with a file and choose the file to download it", onClick: () => {} }');
+    expect(grid).toContain('{ enabled: false, label: "Download the merged file", title: "Open Import and choose the file to download it", onClick: () => {} }');
   });
 });
 

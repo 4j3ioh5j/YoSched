@@ -140,7 +140,7 @@ export function MergeDiscrepanciesDialog({ kept, answers, staff, shiftTypes, rem
             );
           })}
           {rememberNote && <p className="mt-2 text-[12px] text-[#fbbf24]">{rememberNote}</p>}
-          {!kept.mayRemember && <p className="mt-2 text-[12px] text-[#64748b]">Your pairings apply to this merge only: remembering them needs permission to edit Settings.</p>}
+          {!kept.mayRemember && <p className="mt-2 text-[12px] text-[#64748b]">Your pairings apply to this import only: remembering them needs permission to edit Settings.</p>}
         </div>
         <div data-merge-disc-foot className="flex items-center gap-2.5 border-t border-[#1e293b] px-[22px] pb-[18px] pt-[14px]">
           <button data-merge-disc-save type="button" disabled={foot.saveOff} onClick={() => onSave(draft)}

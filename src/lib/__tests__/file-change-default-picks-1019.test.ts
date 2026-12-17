@@ -10,7 +10,7 @@ import { stagedMergeNote } from "../merge-skip";
 import * as settings from "../merge-settings";
 import { MERGE_SETTINGS_DEFAULTS } from "../merge-settings";
 
-// Card #1019 (the owner chose option A): on the FM path, approving a change follows Settings › File merge's
+// Card #1019 (the owner chose option A): on the FM path, approving a change follows Settings › File import's
 // four default picks, per kind of difference, classed against what the page shows NOW:
 // Take the file's → approved plainly; Ask each time or Keep YoSched's → the cell's choice is needed.
 // One rule (needsChoice) behind Approve, the bar's counts, the List's Conflicts filter and ✓ routing.
@@ -92,7 +92,7 @@ describe("card #1019: what the page says", () => {
     const rows = listRows({ marks: marksOf(v), year: 2027, month: 0, shownStaffIds: ["fo", "fs"], nowOf });
     const reason = (sid: string) => rows.find((r) => r.staffId === sid)!.reason;
     expect(reason("fs")).toBe("Nothing agreed with the file yet");
-    expect(reason("fo")).toBe("Changed in the file (Settings › File merge ask)");
+    expect(reason("fo")).toBe("Changed in the file (Settings › File import ask)");
     const m = marksOf(v);
     expect(panelModel(m.get(`fs:${D}`)!, "e", code, () => "Shared").title).toBe("Nothing agreed with the file yet");
     // Take the file's sends the cell's choice, whatever the kind.
@@ -100,12 +100,12 @@ describe("card #1019: what the page says", () => {
     expect(take.batches[0].conflictAck).toEqual(["c-fo"]);
   });
   it("the Show's note counts every cell kept as YoSched has it, whichever row kept it", () => {
-    expect(stagedMergeNote({ pending: 2, notes: 0, keptYosched: 3 })).toBe("3 cells were kept as YoSched has them (Settings › File merge)");
-    expect(stagedMergeNote({ pending: 0, notes: 0, keptYosched: 1 })).toBe("Nothing to show from the file. 1 cell was kept as YoSched has it (Settings › File merge)");
+    expect(stagedMergeNote({ pending: 2, notes: 0, keptYosched: 3 })).toBe("3 cells were kept as YoSched has them (Settings › File import)");
+    expect(stagedMergeNote({ pending: 0, notes: 0, keptYosched: 1 })).toBe("Nothing to show from the file. 1 cell was kept as YoSched has it (Settings › File import)");
   });
 });
 
-describe("card #1019: Settings › File merge says what the four rows do", () => {
+describe("card #1019: Settings › File import says what the four rows do", () => {
   it("the help under the rows names Show, Approve and the cell-by-cell choice", () => {
     const src = readFileSync(join(__dirname, "../../app/settings/file-merge-section.tsx"), "utf8").replaceAll("&apos;", "'");
     expect(src).not.toContain("these only set what each one starts as");

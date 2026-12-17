@@ -57,7 +57,7 @@ export async function readScheduleFile(name: string, bytes: Uint8Array, limits: 
   if (isZip(bytes)) return readXlsx(bytes, limits);
   if (e === "xlsx" || e === "xlsm") return fail("corrupt", "The file is not a readable Excel workbook.");
   if (e === "csv" || e === "txt") return readCsv(name, bytes, limits, csvOverride);
-  return fail("unsupported-type", "Only .xlsx and .csv files can be merged.");
+  return fail("unsupported-type", "Only .xlsx and .csv files can be imported.");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -220,7 +220,7 @@ export function scanZip(bytes: Uint8Array, limits: Pick<ReadLimits, "maxUnzipped
   } catch {
     broken = true;
   }
-  if (macros) return { ok: false, code: "macros", error: "Workbooks with macros can't be merged. Save it as an .xlsx without macros." };
+  if (macros) return { ok: false, code: "macros", error: "Workbooks with macros can't be imported. Save it as an .xlsx without macros." };
   if (stop) return stop;
   if (broken) return { ok: false, code: "corrupt", error: "The file is not a readable Excel workbook." };
   return { ok: true };

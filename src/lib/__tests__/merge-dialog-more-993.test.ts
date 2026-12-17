@@ -24,7 +24,7 @@ describe("stagedMergeNote says when agreement was not recorded", () => {
   it("adds the older-server note, alone or with the others", () => {
     const n = stagedMergeNote({ pending: 3, notes: 0, agreementUnrecorded: true });
     expect(n).toMatch(/did not record where the file already agrees/);
-    expect(n).toMatch(/first merge/);
+    expect(n).toMatch(/first import/);
     const both = stagedMergeNote({ pending: 0, notes: 0, notImported: 2, notRemembered: "Not remembered: x", agreementUnrecorded: true });
     expect(both).toContain("Not remembered: x");
     expect(both).toContain("2 cells not imported");

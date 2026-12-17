@@ -6524,8 +6524,8 @@ function FileMergeSection({ people, dedicated, shifts }: { people: readonly { id
   return (
     <CollapsibleSection
       id="file-merge"
-      title="File Merge"
-      description="Merging the schedule with an outside Excel or CSV file: the range and choices a merge starts with, how the file is read, the files merged with, and saved column layouts."
+      title="File Import"
+      description="Importing an outside Excel or CSV file into the schedule: the range and choices an import starts with, how the file is read, the files imported, and saved column layouts."
       status={status}
       error={error}
     >

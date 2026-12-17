@@ -9,6 +9,7 @@
  * login, so the row's CURRENT login must be the one that made the key).
  */
 import { createHash, randomBytes, timingSafeEqual } from "crypto";
+import { MERGE_DENIED } from "./merge-denied";
 
 export const KEY_PREFIX = "ysk_";
 const TOKEN_RE = /^ysk_([0-9a-f]{24})_([A-Za-z0-9_-]{43})$/;
@@ -80,11 +81,11 @@ export function keyRefusal(a: {
 /** What the person is told: one uniform answer for a bad credential, a plain reason for policy. */
 export function refusalText(r: Refusal | "malformed" | "unknown"): string {
   switch (r) {
-    case "connector-off": return "The spreadsheet connector is turned off in Settings › File merge.";
-    case "no-permission": return "You don't have permission to merge the schedule with a file.";
+    case "connector-off": return "The spreadsheet connector is turned off in Settings › File import.";
+    case "no-permission": return MERGE_DENIED;
     case "must-change-password": return "Sign in to YoSched and change your password first, then make a new connector key.";
     case "totp-setup": return "Sign in to YoSched and set up two-factor sign-in first.";
-    default: return "YoSched refused the connector key. Make a new key in YoSched (Import/Export › Spreadsheet connector).";
+    default: return "YoSched refused the connector key. Make a new key in YoSched (Import/Export › Connect).";
   }
 }
 

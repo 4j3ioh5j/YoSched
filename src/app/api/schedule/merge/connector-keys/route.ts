@@ -3,7 +3,7 @@ import { compare } from "bcryptjs";
 import { getSession } from "@/lib/auth-guard";
 import { gated } from "@/lib/write-gate";
 import { prisma } from "@/lib/prisma";
-import { mayMerge, mergeSettingsFromRow, type MergeSettings } from "@/lib/merge-settings";
+import { MERGE_DENIED, mayMerge, mergeSettingsFromRow, type MergeSettings } from "@/lib/merge-settings";
 import { getLogin, recordFailedAttempt, clearFailedAttempts } from "@/lib/directory/logins";
 import { getEpoch } from "@/lib/auth-epoch";
 import { epochHash } from "@/lib/device-trust";
@@ -30,8 +30,8 @@ async function context(): Promise<{ ok: true; c: Ctx } | { ok: false; response: 
   if (s.error) return { ok: false, response: s.error };
   const settings = mergeSettingsFromRow(await prisma.mergeSettings.findUnique({ where: { id: "default" } }) as Record<string, unknown> | null);
   const permissions = s.permissions ?? [];
-  if (!mayMerge(permissions, settings)) return { ok: false, response: json({ error: "You don't have permission to merge the schedule with a file." }, 403) };
-  if (!settings.connectorEnabled) return { ok: false, response: json({ error: "The spreadsheet connector is turned off in Settings › File merge." }, 403) };
+  if (!mayMerge(permissions, settings)) return { ok: false, response: json({ error: MERGE_DENIED }, 403) };
+  if (!settings.connectorEnabled) return { ok: false, response: json({ error: "The spreadsheet connector is turned off in Settings › File import." }, 403) };
   return { ok: true, c: { userId: s.userId!, loginId: s.loginId!, sv: s.actor?.sv, ep: s.actor?.ep, permissions, settings } };
 }
 

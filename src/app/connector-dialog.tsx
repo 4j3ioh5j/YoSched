@@ -4,7 +4,7 @@
  * Card #1029 S1: the Spreadsheet connector dialog (Import/Export › Spreadsheet connector…). A person who
  * may merge makes their own connector keys for THIS schedule (the page's address names it), with their
  * password (and two-factor code); a key is shown once, here, and never again. Admins who can edit users
- * see and revoke every key of the schedule. "Download the Excel macro" builds the macro in the browser
+ * see and revoke every key of the schedule. "Get the Excel macro" builds the macro in the browser
  * from this page's address (src/lib/connector-macro.ts).
  */
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -129,16 +129,16 @@ export function ConnectorDialog({ onClose }: { onClose: () => void }) {
   return (
     <div data-print-hide className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50" onClick={onClose}>
       <div data-connector-dialog className="bg-slate-900 border border-slate-700 rounded-lg w-[min(52rem,95vw)] max-h-[85vh] overflow-y-auto p-5 space-y-3 text-sm text-slate-300"
-        onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Spreadsheet connector">
+        onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Connect a spreadsheet">
         <div className="flex items-center justify-between">
-          <h2 className="text-base font-semibold text-slate-100">Spreadsheet connector</h2>
+          <h2 className="text-base font-semibold text-slate-100">Connect a spreadsheet</h2>
           <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} onClick={onClose}>Close</button>
         </div>
         <p className="text-xs text-slate-400">
-          A connector key lets an Excel macro on your Windows computer reach this schedule as you. Make a key, download the
+          A connector key lets an Excel macro on your Windows computer reach this schedule as you. Make a key, get the
           macro, import it into Excel (Developer › Visual Basic › File › Import File), run YoSchedSetup and paste the key, then
           run YoSchedTestConnection. Then, with your workbook open, run YoSchedSendWorkbook: a copy goes to YoSched, and
-          Merge with a file offers it as &ldquo;Sent from your spreadsheet&rdquo; (Use it).
+          Import offers it as &ldquo;Sent from your spreadsheet&rdquo; (Use it).
         </p>
         {error && <p className="text-xs text-red-400" role="alert">{error}</p>}
 
@@ -169,7 +169,7 @@ export function ConnectorDialog({ onClose }: { onClose: () => void }) {
                 <input inputMode="numeric" autoComplete="one-time-code" className={`${INPUT} w-28`} value={totp} onChange={(e) => setTotp(e.target.value)} />
               </label>
               <button type="button" className={`${BTN} bg-indigo-700 text-indigo-50`} disabled={!canMake} onClick={() => void create()}>Make a key</button>
-              <button type="button" className={`${BTN} bg-slate-700 text-slate-200 ml-auto`} onClick={downloadMacro} title="A macro module for Windows desktop Excel, made for this schedule's address. It holds no key.">Download the Excel macro</button>
+              <button type="button" className={`${BTN} bg-slate-700 text-slate-200 ml-auto`} onClick={downloadMacro} title="A macro module for Windows desktop Excel, made for this schedule's address. It holds no key.">Get the Excel macro</button>
             </div>
 
             {list.keys.length === 0 ? <p className="text-xs text-slate-500">No keys yet.</p> : (

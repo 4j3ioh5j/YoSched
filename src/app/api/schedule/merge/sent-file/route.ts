@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getSession } from "@/lib/auth-guard";
 import { gated } from "@/lib/write-gate";
 import { prisma } from "@/lib/prisma";
-import { mayMerge, mergeSettingsFromRow } from "@/lib/merge-settings";
+import { MERGE_DENIED, mayMerge, mergeSettingsFromRow } from "@/lib/merge-settings";
 import { findOwnSentFile, sweepSentFiles, XLSX_TYPE } from "@/lib/connector-file";
 
 // Card #1029 S2: the workbook the signed-in person last sent from their spreadsheet, for their Merge with
@@ -19,7 +19,7 @@ async function handleGET(req: Request) {
   const s = await getSession();
   if (s.error) return s.error;
   const settings = mergeSettingsFromRow(await prisma.mergeSettings.findUnique({ where: { id: "default" } }) as Record<string, unknown> | null);
-  if (!mayMerge(s.permissions ?? [], settings)) return json({ error: "You don't have permission to merge the schedule with a file." }, 403);
+  if (!mayMerge(s.permissions ?? [], settings)) return json({ error: MERGE_DENIED }, 403);
   const meta = new URL(req.url).searchParams.get("meta") === "1";
   const now = new Date();
   await sweepSentFiles(settings.connectorFileHours, now);

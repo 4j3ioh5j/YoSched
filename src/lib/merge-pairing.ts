@@ -101,7 +101,7 @@ export async function setPairing(tx: Tx, a: { kind: PairingKind; text: string; t
   const { staff, existing, headers } = await nameAliasContext(tx);
   const skip = await tx.mergeSkipText.findUnique({ where: { kind_normalized: { kind, normalized: key } }, select: { id: true } });
   const owner = nameOwnerOf(staff, existing, !!skip, key);
-  if (owner === CONFLICT) throw new PairingRefused(`"${text}" is remembered for more than one person. Fix it in Settings › File merge.`);
+  if (owner === CONFLICT) throw new PairingRefused(`"${text}" is remembered for more than one person. Fix it in Settings › File import.`);
   if (owner !== expect) throw new PairingStale();
   if (owner === to) {
     if (owner !== MERGE_SKIP && skip) await tx.mergeSkipText.deleteMany({ where: { kind, normalized: key } });

@@ -61,18 +61,18 @@ function cellXml(ref: string, oldAttrs: string, v: CellValue): string {
 function patchSheet(name: string, xml: string, writes: readonly CellWrite[]): string {
   const where = (ref: string) => `"${name}" ${ref}`;
   const prot = /<sheetProtection\b([^>]*)>/.exec(xml);
-  if (prot && /^(1|true)$/i.test(attrsOf(prot[1]).get("sheet") ?? "")) throw new Refuse(`Sheet "${name}" is protected, so the merged file can't be written into it. Unprotect the sheet in Excel and upload it again.`);
+  if (prot && /^(1|true)$/i.test(attrsOf(prot[1]).get("sheet") ?? "")) throw new Refuse(`Sheet "${name}" is protected, so the export can't be written into it. Unprotect the sheet in Excel and import it again.`);
   const merges = [...xml.matchAll(new RegExp(`<mergeCell\\b${ATTRS}/?>`, "g"))].flatMap((m) => { const r = parseRange(attrsOf(m[1]).get("ref") ?? ""); return r ? [r] : []; });
   const formulas = [...xml.matchAll(new RegExp(`<f\\b${ATTRS}/?>`, "g"))].flatMap((m) => { const r = parseRange(attrsOf(m[1]).get("ref") ?? ""); return r ? [r] : []; });
 
   const open = xml.indexOf("<sheetData");
-  if (open < 0) throw new Refuse(`Sheet "${name}" has no cell data the merge can read.`);
+  if (open < 0) throw new Refuse(`Sheet "${name}" has no cell data the export can read.`);
   const openEnd = xml.indexOf(">", open);
   const selfClosing = xml[openEnd - 1] === "/";
   const close = selfClosing ? openEnd + 1 : xml.indexOf("</sheetData>", openEnd);
   if (close < 0) throw new Refuse(`Sheet "${name}" could not be read.`);
   const body = selfClosing ? "" : xml.slice(openEnd + 1, close);
-  if (/<!\[CDATA\[|<!--|<\?/.test(body)) throw new Refuse(`Sheet "${name}" holds content the merge can't safely edit. Save it again in Excel and upload it.`);
+  if (/<!\[CDATA\[|<!--|<\?/.test(body)) throw new Refuse(`Sheet "${name}" holds content the export can't safely edit. Save it again in Excel and import it again.`);
 
   const rows: Row[] = [];
   const rowRe = new RegExp(`<row\\b${ATTRS}(?:\\/>|>([\\s\\S]*?)<\\/row>)`, "g");
@@ -80,37 +80,37 @@ function patchSheet(name: string, xml: string, writes: readonly CellWrite[]): st
   for (const m of body.matchAll(rowRe)) {
     rest = rest.replace(m[0], "");
     const r = Number(attrsOf(m[1]).get("r"));
-    if (!Number.isInteger(r) || r < 1) throw new Refuse(`Sheet "${name}" has a row the merge can't place. Save it again in Excel and upload it.`);
+    if (!Number.isInteger(r) || r < 1) throw new Refuse(`Sheet "${name}" has a row the export can't place. Save it again in Excel and import it again.`);
     const cells: Cell[] = [];
     let cellRest = m[2] ?? "";
     for (const c of (m[2] ?? "").matchAll(new RegExp(`<c\\b${ATTRS}(?:\\/>|>([\\s\\S]*?)<\\/c>)`, "g"))) {
       cellRest = cellRest.replace(c[0], "");
       const ref = attrsOf(c[1]).get("r") ?? "";
       const p = parseRef(ref);
-      if (!p) throw new Refuse(`Sheet "${name}" has a cell the merge can't place. Save it again in Excel and upload it.`);
+      if (!p) throw new Refuse(`Sheet "${name}" has a cell the export can't place. Save it again in Excel and import it again.`);
       cells.push({ ref, col: p.col, attrs: c[1], raw: c[0] });
     }
-    if (cellRest.trim()) throw new Refuse(`Sheet "${name}" row ${r} holds content the merge can't safely edit.`);
+    if (cellRest.trim()) throw new Refuse(`Sheet "${name}" row ${r} holds content the export can't safely edit.`);
     rows.push({ r, attrs: m[1], cells, raw: m[0], changed: false });
   }
-  if (rest.trim()) throw new Refuse(`Sheet "${name}" holds content the merge can't safely edit. Save it again in Excel and upload it.`);
+  if (rest.trim()) throw new Refuse(`Sheet "${name}" holds content the export can't safely edit. Save it again in Excel and import it again.`);
 
   for (const w of writes) {
     const p = parseRef(w.ref);
     if (!p) throw new Refuse(`The cell ${where(w.ref)} is not a cell address.`);
     const f = formulas.find((r) => inside(r, p));
-    if (f) throw new Refuse(`${where(w.ref)} is part of a formula (${f.ref}), so the merge won't overwrite it. Replace the formula with values, or leave that column out.`);
+    if (f) throw new Refuse(`${where(w.ref)} is part of a formula (${f.ref}), so the export won't overwrite it. Replace the formula with values, or leave that column out.`);
     const mg = merges.find((r) => inside(r, p));
-    if (mg && !(mg.c1 === p.col && mg.r1 === p.row)) throw new Refuse(`${where(w.ref)} is inside merged cells (${mg.ref}), so the merge won't write into it.`);
+    if (mg && !(mg.c1 === p.col && mg.r1 === p.row)) throw new Refuse(`${where(w.ref)} is inside merged cells (${mg.ref}), so the export won't write into it.`);
     let row = rows.find((r) => r.r === p.row);
     if (!row) { row = { r: p.row, attrs: ` r="${p.row}"`, cells: [], raw: "", changed: true }; rows.push(row); rows.sort((a, b) => a.r - b.r); }
     const at = row.cells.findIndex((c) => c.col === p.col);
     const old = at >= 0 ? row.cells[at] : null;
     if (old) {
       const inner = old.raw.slice(old.raw.indexOf(">") + 1);
-      if (/<f\b/.test(inner)) throw new Refuse(`${where(w.ref)} holds a formula, so the merge won't overwrite it.`);
+      if (/<f\b/.test(inner)) throw new Refuse(`${where(w.ref)} holds a formula, so the export won't overwrite it.`);
       const a = attrsOf(old.attrs);
-      if (a.has("vm") || a.has("cm")) throw new Refuse(`${where(w.ref)} holds a rich value the merge can't edit.`);
+      if (a.has("vm") || a.has("cm")) throw new Refuse(`${where(w.ref)} holds a rich value the export can't edit.`);
     }
     const cell: Cell = { ref: w.ref, col: p.col, attrs: old?.attrs ?? "", raw: cellXml(w.ref, old?.attrs ?? "", w.value) };
     if (at >= 0) row.cells[at] = cell; else { row.cells.push(cell); row.cells.sort((a, b) => a.col - b.col); }
@@ -133,7 +133,7 @@ export function patchXlsx(bytes: Uint8Array, writes: readonly CellWrite[]): Resu
     const parts = unzipSync(bytes);
     const workbook = parts["xl/workbook.xml"];
     const rels = parts["xl/_rels/workbook.xml.rels"];
-    if (!workbook || !rels) return { ok: false, error: "The file is not an Excel workbook the merge can write into." };
+    if (!workbook || !rels) return { ok: false, error: "The file is not an Excel workbook the export can write into." };
     const ridByName = new Map<string, string>();
     for (const m of strFromU8(workbook).matchAll(new RegExp(`<sheet\\b${ATTRS}/?>`, "g"))) {
       const a = attrsOf(m[1]);

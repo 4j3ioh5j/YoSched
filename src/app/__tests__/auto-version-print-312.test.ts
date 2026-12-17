@@ -64,7 +64,7 @@ describe("Print saves a version first (card #312)", () => {
 
   it("Ctrl/Cmd+P and the Print button go through it", () => {
     expect(grid).toContain("void printMonth();");
-    expect(grid).toContain("onClick={() => void printMonth()}");
+    expect(grid).toContain("onPrint={() => void printMonth()}"); // card #1030: the menu items moved to ImportExportMenuItems
   });
 });
 

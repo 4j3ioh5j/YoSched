@@ -30,7 +30,7 @@ describe("runYearExport downloads (card #299)", () => {
     const r = await runYearExport("A", async () => bytes, e);
     expect(r.kind).toBe("downloads");
     expect(e.downloads.map((d) => d.name)).toEqual(["A.xlsx", "A.pdf"]);
-    expect(r.message).toMatch(/Downloads started/);
+    expect(r.message).toMatch(/Exports started/);
     expect(r.retry.map((x) => x.name)).toEqual(["A.xlsx", "A.pdf"]);
     expect(r.retry.map((x) => x.url)).toEqual(e.downloads.map((d) => d.url));
     expect(e.revoked).toEqual([]);

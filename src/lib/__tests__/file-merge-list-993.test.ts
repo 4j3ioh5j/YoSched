@@ -88,6 +88,6 @@ describe("the page's own download and the shared history", () => {
     expect(undoNotes({})).toBeNull();
     expect(undoNotes(null)).toBeNull();
     expect(undoNotes({ leftAlone: [1], agreedLeftAlone: 2, warnings: ["w1"] })).toBe(
-      "1 cell was changed after the merge (or the person or shift was deleted) and left as they are.\n\n2 agreed values were left as they are (agreed again since, or the file was forgotten).\n\nThe schedule now breaks these rules:\nw1");
+      "1 cell was changed after the import (or the person or shift was deleted) and left as they are.\n\n2 agreed values were left as they are (agreed again since, or the file was forgotten).\n\nThe schedule now breaks these rules:\nw1");
   });
 });

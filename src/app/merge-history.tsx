@@ -35,7 +35,7 @@ export function runCountsText(counts: RunCounts | null | undefined): string {
 export function undoNotes(b: { leftAlone?: unknown[]; agreedLeftAlone?: number; warnings?: string[] } | null): string | null {
   const notes: string[] = [];
   const left = b?.leftAlone?.length ?? 0;
-  if (left) notes.push(`${left} cell${left === 1 ? " was" : "s were"} changed after the merge (or the person or shift was deleted) and left as they are.`);
+  if (left) notes.push(`${left} cell${left === 1 ? " was" : "s were"} changed after the import (or the person or shift was deleted) and left as they are.`);
   if (b?.agreedLeftAlone) notes.push(`${b.agreedLeftAlone} agreed value${b.agreedLeftAlone === 1 ? " was" : "s were"} left as they are (agreed again since, or the file was forgotten).`);
   if (b?.warnings?.length) notes.push(`The schedule now breaks these rules:\n${b.warnings.join("\n")}`);
   return notes.length ? notes.join("\n\n") : null;
@@ -76,7 +76,7 @@ export async function runUndo(runId: string, d: UndoDeps): Promise<void> {
 export function undoneOnPage(isLive: () => boolean, d: { alert: (t: string) => void; reload: () => void } = {
   alert: (t) => window.alert(t), reload: () => window.location.reload(),
 }): void {
-  if (isLive()) { d.alert("The merge was undone. Leave Live mode and reload the page to see it."); return; }
+  if (isLive()) { d.alert("The import was undone. Leave Live mode and reload the page to see it."); return; }
   d.reload();
 }
 
@@ -114,7 +114,7 @@ export function MergeHistoryList({ disabled, refresh = 0, onBeforeUndo, onBusy, 
 
   async function undo(run: HistoryRun) {
     if (undoing || disabled) return;
-    if (!window.confirm(`Undo the merge of ${run.fileLabel} (${run.rangeStart} to ${run.rangeEnd})? Cells changed since the merge are left as they are.`)) return;
+    if (!window.confirm(`Undo the import of ${run.fileLabel} (${run.rangeStart} to ${run.rangeEnd})? Cells changed since the import are left as they are.`)) return;
     onBeforeUndo?.(); // the schedule it was read from changes (review #5771)
     setUndoing(true);
     setError(null);
@@ -135,7 +135,7 @@ export function MergeHistoryList({ disabled, refresh = 0, onBeforeUndo, onBusy, 
   return (
     <div data-merge-history>
       {error && <p className="text-xs text-red-400 mt-1">{error}</p>}
-      {runs === null ? (!error && <p className="text-xs text-slate-500 mt-1">Loading…</p>) : runs.length === 0 ? <p className="text-xs text-slate-500 mt-1">No merges yet.</p> : (
+      {runs === null ? (!error && <p className="text-xs text-slate-500 mt-1">Loading…</p>) : runs.length === 0 ? <p className="text-xs text-slate-500 mt-1">No imports yet.</p> : (
         <table className="w-full text-xs mt-1">
           <tbody>
             {runs.map((h) => (
@@ -169,12 +169,12 @@ export function MergeHistoryDialog({ onClose, onUndone, disabled, onBeforeUndo, 
   useEscape(onClose);
   return (
     <div data-print-hide className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50" onClick={onClose}>
-      <div className="bg-slate-900 border border-slate-700 rounded-lg w-[min(48rem,95vw)] max-h-[85vh] overflow-y-auto p-5 space-y-3 text-sm text-slate-300" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Merge history and Undo">
+      <div className="bg-slate-900 border border-slate-700 rounded-lg w-[min(48rem,95vw)] max-h-[85vh] overflow-y-auto p-5 space-y-3 text-sm text-slate-300" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Import history and Undo">
         <div className="flex items-center justify-between">
-          <h2 className="text-base font-semibold text-slate-100">Merge history and Undo</h2>
+          <h2 className="text-base font-semibold text-slate-100">Import history and Undo</h2>
           <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} onClick={onClose}>Close</button>
         </div>
-        <p className="text-xs text-slate-400">Undo puts back what a merge changed. Cells changed since the merge are left as they are.</p>
+        <p className="text-xs text-slate-400">Undo puts back what an import changed. Cells changed since the import are left as they are.</p>
         <MergeHistoryList onUndone={onUndone} disabled={disabled} onBeforeUndo={onBeforeUndo} onBusy={onBusy} />
       </div>
     </div>

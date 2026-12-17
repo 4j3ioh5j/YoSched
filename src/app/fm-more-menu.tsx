@@ -2,7 +2,7 @@
 
 /**
  * Card #993 P5-2: the More ▾ menu on the orange FM bar. Pairings… (moved from the bar's note line),
- * Download the merged file (enabled while the page holds a Show's form), Merge history and Undo,
+ * Download the merged file (enabled while the page holds a Show's form), Import history and Undo,
  * and a link to the saved layouts in Settings › File merge. A plain <details> menu: it closes on a
  * click outside it, on Esc and when an item is chosen; it never takes the grid's keys.
  */
@@ -39,13 +39,13 @@ export function FmMoreMenu(p: { onPairings: () => void; download: MoreDownload; 
   const pick = (f: () => void) => () => { setOpen(false); f(); };
   return (
     <details ref={ref} data-fm-more data-grid-keys-off className="relative" open={open} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
-      <summary className={`list-none cursor-pointer ${buttonClass("secondary", "small")}`} title="More for the file merge">More ▾</summary>
+      <summary className={`list-none cursor-pointer ${buttonClass("secondary", "small")}`} title="More for the file import">More ▾</summary>
       <div role="menu" className="absolute right-0 z-[55] mt-1 w-80 rounded border border-slate-700 bg-slate-800 py-1 shadow-lg">
-        <button type="button" role="menuitem" data-fm-pairings className={ITEM} title="The codes and names Merge with a file remembers, and what each is read as" onClick={pick(p.onPairings)}>Pairings…</button>
+        <button type="button" role="menuitem" data-fm-pairings className={ITEM} title="The codes and names Import remembers, and what each is read as" onClick={pick(p.onPairings)}>Pairings…</button>
         <button type="button" role="menuitem" data-fm-download className={ITEM} disabled={!p.download.enabled} title={p.download.title} onClick={pick(p.download.onClick)}>{p.download.label}</button>
-        <button type="button" role="menuitem" data-fm-history className={ITEM} title="The merges made, and Undo" onClick={pick(p.onHistory)}>Merge history and Undo</button>
-        {p.onConnector && <button type="button" role="menuitem" data-fm-connector className={ITEM} title="Keys that let an Excel macro reach this schedule" onClick={pick(p.onConnector)}>Spreadsheet connector…</button>}
-        <Link role="menuitem" data-fm-layouts className={ITEM} href={schedHref("/settings#file-merge")} title="Settings › File Merge: the saved column layouts" onClick={() => setOpen(false)}>Saved layouts</Link>
+        <button type="button" role="menuitem" data-fm-history className={ITEM} title="The imports made, and Undo" onClick={pick(p.onHistory)}>Import history and Undo</button>
+        {p.onConnector && <button type="button" role="menuitem" data-fm-connector className={ITEM} title="Keys that let an Excel macro reach this schedule" onClick={pick(p.onConnector)}>Connect…</button>}
+        <Link role="menuitem" data-fm-layouts className={ITEM} href={schedHref("/settings#file-merge")} title="Settings › File Import: the saved column layouts" onClick={() => setOpen(false)}>Saved layouts</Link>
       </div>
     </details>
   );

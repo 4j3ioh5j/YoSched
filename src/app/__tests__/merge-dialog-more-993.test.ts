@@ -60,8 +60,8 @@ describe("More ▾", () => {
   it("the preview behind the count stays in the dialog: it never marks the schedule", () => {
     expect(body(dialog, "async function previewMerged(", "\n  }\n")).not.toMatch(/onPreview\?\.\(\{/);
   });
-  it("Merge history and Undo opens the shared history window, wired as the section was", () => {
-    expect(more()).toMatch(/data: "data-merge-history-open", label: "Merge history and Undo", onSelect: \(\) => setHistoryOpen\(true\) \}/);
+  it("Import history and Undo opens the shared history window, wired as the section was", () => {
+    expect(more()).toMatch(/data: "data-merge-history-open", label: "Import history and Undo", onSelect: \(\) => setHistoryOpen\(true\) \}/);
     expect(dialog).toMatch(/<MergeHistoryDialog onClose=\{\(\) => setHistoryOpen\(false\)\} disabled=\{saving\} onBeforeUndo=\{invalidate\} onBusy=\{setSaving\}\n\s*onUndone=\{\(\) => \(onUndone \? onUndone\(\) : window\.location\.reload\(\)\)\} \/>/);
     expect(dialog).not.toContain("<MergeHistoryList");
     // The dialog's Escape waits while the history (or the Pairings list) is open over it.

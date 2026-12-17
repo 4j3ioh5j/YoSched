@@ -6,7 +6,7 @@ import { needsChoice } from "../file-change-decide";
 
 // Card #1019 (the owner chose option A) on a REAL Postgres (a private embedded server; never the live
 // database), end to end through stageMerge, loadPending and decidePending with a real file. Each of
-// Settings › File merge's default picks is honored on the Show / FM path, per kind of difference:
+// Settings › File import's default picks is honored on the Show / FM path, per kind of difference:
 //   - Keep YoSched's: Show does not stage the cell, counts it (keptYosched), moves no agreed value;
 //   - Ask each time: staged; approving it needs the cell's explicit choice (conflictAck), else 409
 //     needChoice and nothing written;
@@ -124,7 +124,7 @@ describe("card #1019: every default pick on the Show / FM path (real database)",
         expect(c).toMatchObject({ class: cls });
         const refused = await approve(c, s, "ap1");
         expect(refused).toMatchObject({ ok: false, status: 409, needChoice: [c.id] });
-        expect((refused as { error: string }).error).toMatch(cls === "conflict" ? /both changed/ : /Settings › File merge ask/);
+        expect((refused as { error: string }).error).toMatch(cls === "conflict" ? /both changed/ : /Settings › File import ask/);
         expect(await liveValue(date)).toBe("e");
         expect(await pendingOn("k1", date)).toMatchObject({ id: c.id, revision: c.revision });
         expect(await approve(c, s, "ap2", [c.id])).toMatchObject({ ok: true, approved: 1 });

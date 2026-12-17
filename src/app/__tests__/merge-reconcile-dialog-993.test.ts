@@ -55,7 +55,7 @@ describe("the reconcile list", () => {
     expect(p).toMatch(/const nextKept = \{ unmatched, [^\n]*\n\s*setKept\(nextKept\);/);
   });
   it("without permission to edit Settings: one gray line, nothing remembered", () => {
-    expect(block()).toContain("Your pairings apply to this merge only: remembering them needs permission to edit Settings.");
+    expect(block()).toContain("Your pairings apply to this import only: remembering them needs permission to edit Settings.");
     expect(body(dialog, "async function post(", "\n  }\n")).toMatch(/mayRemember: !!kept\.mayRemember/);
   });
 });

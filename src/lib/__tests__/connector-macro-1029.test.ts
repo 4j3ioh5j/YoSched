@@ -56,7 +56,9 @@ describe("card #1029: the macro", () => {
 describe("card #1029: the dialog on the schedule page", () => {
   const grid = src("src/app/schedule-grid.tsx");
   it("opens from Import/Export and the FM bar's More menu, and keeps the grid's keys off while open", () => {
-    expect(grid).toContain("Spreadsheet connector…");
+    // card #1030 S1: the Import/Export menu's item is Connect… (ImportExportMenuItems); the FC bar's More menu keeps onConnector
+    expect(grid).toContain("onConnect={() => setShowConnector(true)}");
+    expect(src("src/app/import-export-menu.tsx")).toMatch(/>Connect…<\/button>/);
     expect(grid).toContain("onConnector={() => setShowConnector(true)}");
     expect(grid).toContain("{showConnector && <ConnectorDialog onClose={() => setShowConnector(false)} />}");
     expect(grid).toMatch(/const modalOpen = gridModalOpen\(\{[^}]*showConnector \}\)/);

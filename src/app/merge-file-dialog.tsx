@@ -3,7 +3,7 @@
 /**
  * Card #611 slice 4: Schedule › Merge with a file. Choose a file and the months; YoSched reads and
  * matches the file and compares it with the schedule and the last agreed values. Card #993 P5-3:
- * "Show on schedule" is the one way in: the file's changes go onto the schedule (FM), to approve or
+ * "Show on schedule" is the one way in: the file's changes go onto the schedule (FC), to approve or
  * reject there, and Show records where the file already agrees (P5-1). The second screen (the pick
  * table and Apply) is gone; its downloads, history and details are under More ▾. Every reply is bound
  * to the request that asked for it; a change to the file, months, file name or mapping makes a
@@ -253,7 +253,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
           if (whole) { setSpan(whole); setMode("months"); }
         }
       } catch (e) {
-        if (live && mounted.current) setError(e instanceof Error ? e.message : "Could not open the merge.");
+        if (live && mounted.current) setError(e instanceof Error ? e.message : "Could not open Import.");
       }
     })();
     return () => { live = false; };
@@ -410,7 +410,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
    *  once a file is chosen and known). */
   const named = fileId !== "" || newName !== "";
 
-  /** Card #648: store the file's differences as changes shown on the schedule (FM); nothing on
+  /** Card #648: store the file's differences as changes shown on the schedule (FC); nothing on
    *  the schedule changes. The server compares the file again. Card #993 P3a: `rv` is the review it
    *  was asked for; P5-3: success always closes the dialog (the second screen's "stay" form is gone). */
   async function stage(rv: Review) {
@@ -597,7 +597,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
       if (!mounted.current) return;
       if (!r.ok) { setError(b?.error ?? `The server answered ${r.status}.`); return; }
       const skipped = (b.skipped?.length ?? 0) as number;
-      setNotice(`Marked as saved: ${b.agreed} agreed value${b.agreed === 1 ? "" : "s"} recorded${skipped ? `; ${skipped} left as they were (changed or agreed again since the download)` : ""}. This can be undone under More ▾ › Merge history and Undo.`);
+      setNotice(`Marked as saved: ${b.agreed} agreed value${b.agreed === 1 ? "" : "s"} recorded${skipped ? `; ${skipped} left as they were (changed or agreed again since the download)` : ""}. This can be undone under More ▾ › Import history and Undo.`);
       // What was read before is out of date: the panel closes, and More ▾ reads again when opened.
       invalidate();
     } catch (err) {
@@ -663,9 +663,9 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
     { key: "download", data: "data-merge-download", disabled: !file || !idReady || !range.start || !range.end || long || notCompared || downloading || saving,
       title: notCompared ? "Nothing was compared yet: choose the date column, or other months." : undefined,
       label: downloading ? "Making the file…" : preview ? `Download the merged file (${changesWord(preview.total)})` : "Download the merged file", onSelect: () => void downloadMerged() },
-    { key: "history", data: "data-merge-history-open", label: "Merge history and Undo", onSelect: () => setHistoryOpen(true) },
+    { key: "history", data: "data-merge-history-open", label: "Import history and Undo", onSelect: () => setHistoryOpen(true) },
     // The link leaves the schedule: the dialog closes first, so none is left over the Settings page.
-    { key: "layouts", data: "data-merge-layouts", label: "Saved layouts", href: schedHref("/settings#file-merge"), title: "Settings › File Merge: the saved column layouts", onSelect: close },
+    { key: "layouts", data: "data-merge-layouts", label: "Saved layouts", href: schedHref("/settings#file-merge"), title: "Settings › File Import: the saved column layouts", onSelect: close },
     ...(exportsLeft > 0 ? [{ key: "exports", data: "data-merge-exports-open" as const, extra: true, label: `Downloads not marked as saved (${exportsLeft})`, onSelect: () => setPanel("exports") }] : []),
     ...(review ? [{ key: "details", data: "data-merge-details-open" as const, extra: true, label: "File details", onSelect: () => setPanel("details") }] : []),
     // Card #993 P3c-2: moved here from under the reconcile list (P3b plan note).
@@ -676,9 +676,9 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
   return (
     <div data-print-hide className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={close}>
       {/* Card #1018 L1: the approved mockup M1 (template.html .dlg): 560px, exact hexes. */}
-      <div className="w-[560px] max-w-[95vw] max-h-[90vh] overflow-y-auto rounded-xl border border-[#334155] bg-[#111827] px-[22px] py-5 shadow-[0_20px_50px_rgba(0,0,0,.5)] text-[#e2e8f0]" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Merge with file" inert={discOpen}>
+      <div className="w-[560px] max-w-[95vw] max-h-[90vh] overflow-y-auto rounded-xl border border-[#334155] bg-[#111827] px-[22px] py-5 shadow-[0_20px_50px_rgba(0,0,0,.5)] text-[#e2e8f0]" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Import a file" inert={discOpen}>
         <div className="flex items-center justify-between">
-          <h2 className="text-[18px] font-semibold text-[#e2e8f0]">Merge with file</h2>
+          <h2 className="text-[18px] font-semibold text-[#e2e8f0]">Import a file</h2>
           <button type="button" className="rounded-md bg-[#334155] px-2.5 py-1 text-[12px] font-medium text-[#cbd5e1] hover:bg-[#475569]" onClick={close}>Close</button>
         </div>
 
@@ -779,7 +779,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
               <div className="mt-2 flex flex-wrap items-end gap-3 text-[12px] text-[#94a3b8]">
                 <label className="flex flex-col gap-1">Which file is this?
                   <select className={SEL} value={fileId} onChange={(e) => { const v = e.target.value; invalidate(); setChoice({ fileId: v, name: v ? "" : autoName, by: "user" }); }}>
-                    <option value="">A file not merged before</option>
+                    <option value="">A file not imported before</option>
                     {fileChoices.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
                   </select>
                 </label>
@@ -837,7 +837,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
                   </p>
                 )}
                 {review.layout.why === "one" && <p>Using the saved layout &quot;{review.layout.name}&quot;.</p>}
-                {!review.listColumnsCompared && <p className="text-slate-500">List columns are not compared yet; they are never merged.</p>}
+                {!review.listColumnsCompared && <p className="text-slate-500">List columns are not compared yet; they are never imported.</p>}
                 {(review.listDiffs?.length ?? 0) > 0 && (
                   <details>
                     <summary className="cursor-pointer text-amber-300">{review.listDiffs!.length} list-column cell{review.listDiffs!.length === 1 ? "" : "s"} differ from YoSched (shown only; list columns are never merged or written to the merged file)</summary>
@@ -887,7 +887,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
                     : ": whole months in YoSched's Excel layout, or the chosen days for a CSV (in the CSV's own format)."}
                   {" "}Downloading does not record that the file was replaced.
                 </p>
-                <p className="text-slate-500">Show on schedule records where YoSched and the file already agree, so the next merge can tell a change on one side from a conflict.</p>
+                <p className="text-slate-500">Show on schedule records where YoSched and the file already agree, so the next import can tell a change on one side from a conflict.</p>
               </div>
             )}
           </div>

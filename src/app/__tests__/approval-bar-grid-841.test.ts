@@ -112,13 +112,15 @@ describe("the month in the page address", () => {
   });
 });
 
-describe("FL is now FM (File merge)", () => {
+describe("FL became FM (File merge), now FC (File changes, card #1030)", () => {
   it("on the toolbar, the place marks and the merge window", () => {
-    expect(grid).toMatch(/>\s*FM\s*(<|\{)/);
-    expect(grid).not.toMatch(/>\s*FL\s*</);
-    expect(grid).toContain("`FM ${p.keys.length}`");
+    expect(grid).toMatch(/>\s*FC\s*(<|\{)/);
+    expect(grid).not.toMatch(/>\s*(FL|FM)\s*</);
+    expect(grid).toContain("`FC ${p.keys.length}`");
     expect(grid).not.toContain("`FL ");
-    expect(dialog).toContain("(FM)");
+    expect(grid).not.toContain("`FM ");
+    expect(dialog).toContain("(FC)");
     expect(dialog).not.toContain("(FL)");
+    expect(dialog).not.toContain("(FM)");
   });
 });

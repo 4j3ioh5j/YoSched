@@ -4,16 +4,16 @@ import { join } from "node:path";
 import { NEEDS_CHOICE_RULE } from "@/lib/file-merge-list";
 
 // Card #1028 (review #7344 NOTE on card #1019): since 0.747.0 the kinds of change set to Ask each time in
-// Settings › File merge need a choice too, not only files that disagree and changes made on both sides.
+// Settings › File import need a choice too, not only files that disagree and changes made on both sides.
 // The Approve tooltip and the List's Conflicts title say so, from one shared sentence.
 const src = (f: string) => readFileSync(join(__dirname, "..", f), "utf8");
 const panel = src("merge-list-panel.tsx");
 const grid = src("schedule-grid.tsx");
 const settings = src("settings/file-merge-section.tsx");
 
-describe("card #1028: the needs-a-choice wording follows Settings › File merge", () => {
+describe("card #1028: the needs-a-choice wording follows Settings › File import", () => {
   it("names files that disagree and the Settings picks, by the label Settings shows", () => {
-    expect(NEEDS_CHOICE_RULE).toBe("files that disagree, and the kinds of change set to Ask each time in Settings › File merge");
+    expect(NEEDS_CHOICE_RULE).toBe("files that disagree, and the kinds of change set to Ask each time in Settings › File import");
     expect(settings).toContain('ask: "Ask each time"');
   });
   it("the old rule is gone from both places", () => {

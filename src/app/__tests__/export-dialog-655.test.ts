@@ -6,15 +6,18 @@ import { join } from "node:path";
 // range of whole months, as Excel, PDF or both.
 const read = (p: string) => readFileSync(join(__dirname, "../../..", p), "utf8");
 const grid = read("src/app/schedule-grid.tsx");
+const menu = read("src/app/import-export-menu.tsx"); // card #1030: the menu items live here
 const dialog = existsSync(join(__dirname, "../export-dialog.tsx")) ? read("src/app/export-dialog.tsx") : "";
 const ensureRoute = read("src/app/api/versions/ensure/route.ts");
 
 describe("menu item (card #655)", () => {
   it("is 'Export…', freezes the month on screen at the click, and stays off in Live", () => {
-    expect(grid).toMatch(/onClick=\{\(\) => setExportMonth\(\{ year: viewYear, month: viewMonth \}\)\}\s*disabled=\{liveMode\}/);
-    expect(grid).toMatch(/>\s*Export…\s*</);
+    expect(grid).toContain("onExport={() => setExportMonth({ year: viewYear, month: viewMonth })}");
+    expect(menu).toMatch(/onClick=\{p\.onExport\}\s*disabled=\{p\.liveMode\}/);
+    expect(menu).toMatch(/>\s*Export…\s*</);
+    expect(menu).not.toMatch(/>\s*Export year\s*</);
     expect(grid).not.toMatch(/>\s*Export year\s*</);
-    expect(grid).toContain("Exit Live to export the saved schedule");
+    expect(menu).toContain("Exit Live to export the saved schedule");
     expect(grid).toMatch(/\{exportMonth && !liveMode && \(\s*<ExportDialog/);
   });
 
