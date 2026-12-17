@@ -106,6 +106,8 @@ const REQUEST_FILTER_STATUSES: Record<RequestFilter, RequestStatus[]> = {
 
 // EVERY request status — the cell tooltip surfaces all of them regardless of the
 // RQ visibility toggle or the status filter (which only shape the on-grid pills).
+// Card #1018 L4: the FM bar has no scope line (mockup); Approve's and Reject's titles say it instead.
+const FM_SCOPE_HINT = " They act on the columns shown: hidden columns are not included.";
 const ALL_REQUEST_STATUSES: RequestStatus[] = ["pending", "approved", "declined", "withdrawn", "fulfilled"];
 const isRequestStatus = (v: unknown): v is RequestStatus => typeof v === "string" && (ALL_REQUEST_STATUSES as string[]).includes(v);
 import { useEscape } from "@/lib/use-escape";
@@ -5036,15 +5038,15 @@ export function ScheduleGrid({
           <button
             onClick={() => (showFileChanges ? turnFileChangesOff() : setFileChangesShown(true))}
             disabled={liveMode}
-            className={["px-3 py-1 text-sm rounded transition-colors disabled:opacity-40", showFileChanges && !liveMode ? "bg-orange-700 hover:bg-orange-600 text-orange-50 outline outline-1 outline-dashed outline-orange-300 -outline-offset-2" : "bg-slate-700 hover:bg-slate-600 text-slate-400"].join(" ")}
+            className={["relative px-3 py-1 text-sm rounded transition-colors disabled:opacity-40", showFileChanges && !liveMode ? "font-bold bg-orange-700 hover:bg-orange-600 text-orange-50 outline outline-1 outline-dashed outline-orange-300 -outline-offset-2" : "bg-slate-700 hover:bg-slate-600 text-slate-400"].join(" ")}
             title={liveMode ? "Exit Live to see file changes" : pendingView?.truncated
               ? "File merge (FM): show or hide changes from a merged file. Too many to show at once: only the first ones are shown."
               : "File merge (FM): show or hide changes from a merged file (Merge with a file → Show on the schedule)"}
           >
             FM
-            {/* Card #993: how many people-and-days of this month have a waiting file change. */}
+            {/* Card #993: how many people-and-days of this month have a waiting file change; card #1018 L4: the mockup's corner badge. */}
             {badgeText(fileMonthCount) && (
-              <span data-fm-count className="ml-1 rounded-full bg-amber-400 px-1.5 text-[10px] font-bold text-slate-900">{badgeText(fileMonthCount)}</span>
+              <span data-fm-count className="pointer-events-none absolute -top-[7px] -right-[7px] rounded-full bg-[#fbbf24] px-[5px] text-[10px] font-extrabold text-[#111]">{badgeText(fileMonthCount)}</span>
             )}
           </button>
         )}
@@ -5232,7 +5234,7 @@ export function ScheduleGrid({
               : pendingReadState === "failed" ? "Could not read the file changes. Turn FM off and on to try again."
               : pendingView?.truncated ? "Too many to show at once: select cells and approve a part at a time."
               : fileBar.changes === 0 && fileBar.hidden === 0 ? `No file changes waiting in ${fileBar.month}.`
-              : fileBar.scope === "all" && fileBar.changes > 0 ? "The buttons act on the columns shown." : null}
+              : null}
             {pendingReadState === "ok" && fileBar.hidden > 0 && <span className="ml-2">+{fileBar.hidden} in hidden columns (not included)</span>}
             {pendingReadState === "ok" && fileNotImported > 0 && (
               <span data-not-imported className="ml-2 text-slate-400" title="Cells of the files shown whose code or name is set to Don't import: YoSched did not read them.">· {fileNotImported === 1 ? "1 cell" : `${fileNotImported} cells`} not imported</span>
@@ -5254,7 +5256,9 @@ export function ScheduleGrid({
           </>}
           // Card #993 P5-2: List (the panel under the bar) and More ▾ (Pairings moved there).
           extra={<>
-            <button type="button" data-fm-list data-grid-keys-off aria-pressed={fileListOpen} className={buttonClass("secondary", "small")}
+            <button type="button" data-fm-list data-grid-keys-off aria-pressed={fileListOpen}
+              // Card #1018 L4: the mockup's 2px orange outline while open; important beats buttonClass's focus:outline-none (review #7333).
+              className={`${buttonClass("secondary", "small")}${fileListOpen ? " outline-2 outline-solid! outline-[#fb923c]" : ""}`}
               title="List the file changes of the month in the shown columns" onClick={() => setFileListOpen((o) => !o)}>List</button>
             <FmMoreMenu
               onPairings={() => setShowPairings(true)}
@@ -5270,12 +5274,12 @@ export function ScheduleGrid({
           // An empty month (a good, whole read with nothing in the shown columns) offers only Done.
           approve={fileBarEmpty ? undefined : {
             label: fileBar.approve.label, enabled: fileBarActs.approve,
-            title: "Take the file's value in these cells (+). Files that disagree, and changes made on both sides, need a choice.",
+            title: `Take the file's value in these cells (+). Files that disagree, and changes made on both sides, need a choice.${fileBar.scope === "all" ? FM_SCOPE_HINT : ""}`,
             onClick: () => void fileDecideRef.current("approve", fileBar.targets),
           }}
           reject={fileBarEmpty ? undefined : {
             label: fileBar.reject.label, enabled: fileBarActs.reject,
-            title: "Keep YoSched's value in these cells and remember it for this file (!)",
+            title: `Keep YoSched's value in these cells and remember it for this file (!).${fileBar.scope === "all" ? FM_SCOPE_HINT : ""}`,
             onClick: () => void fileDecideRef.current("reject", fileBar.targets),
           }}
           doneTitle="Hide the file changes (FM off). They stay stored until approved or rejected."

@@ -51,6 +51,24 @@ describe("the FM count", () => {
     expect(btn).toContain("badgeText(fileMonthCount) && (");
     expect(btn).toContain("data-fm-count");
   });
+  it("is the mockup's yellow corner badge (card #1018 L4); the button is bold when on", () => {
+    const btn = body(grid, "{/* Card #648: file changes shown on the schedule", "</button>");
+    expect(btn).toContain('"relative px-3 py-1 text-sm rounded');
+    expect(btn).toContain('showFileChanges && !liveMode ? "font-bold bg-orange-700');
+    const badge = body(btn, "<span data-fm-count", ">");
+    for (const c of ["pointer-events-none", "absolute", "-top-[7px]", "-right-[7px]", "rounded-full", "bg-[#fbbf24]", "px-[5px]", "text-[10px]", "font-extrabold", "text-[#111]"]) {
+      expect(badge.split(/[\s"]/), c).toContain(c);
+    }
+  });
+});
+
+describe("the List button (card #1018 L4)", () => {
+  it("has the mockup's 2px orange outline while the List is open, and none when closed", () => {
+    const btn = body(grid, "<button type=\"button\" data-fm-list", "</button>");
+    expect(btn).toContain("aria-pressed={fileListOpen}");
+    expect(btn).toContain('className={`${buttonClass("secondary", "small")}${fileListOpen ? " outline-2 outline-solid! outline-[#fb923c]" : ""}`}');
+    // buttonClass() has focus:outline-none: the open outline's style is important so a click (focus) keeps it (review #7333).
+  });
 });
 
 describe("the bar", () => {
@@ -89,7 +107,13 @@ describe("the bar", () => {
   });
   it("hidden columns are counted, not acted on; the scope is said", () => {
     expect(bar).toContain("in hidden columns (not included)");
-    expect(bar).toContain("The buttons act on the columns shown.");
+    // Card #1018 L4: the mockup's FM bar has no scope line; the hint is in Approve's and Reject's titles.
+    const fm = body(grid, "{/* Card #993: the orange FM bar", "{/* Card #993 P6: the violet RQ bar");
+    expect(fm).not.toContain("The buttons act on the columns shown.");
+    expect(grid).toContain('const FM_SCOPE_HINT = " They act on the columns shown: hidden columns are not included.";');
+    expect(fm.match(/\$\{fileBar\.scope === "all" \? FM_SCOPE_HINT : ""\}/g)).toHaveLength(2);
+    // The violet RQ bar keeps its line (no mockup for it).
+    expect(body(grid, "{/* Card #993 P6: the violet RQ bar", "{/* Live mode banner (#231).")).toContain("The buttons act on the columns shown.");
   });
   it("carries the card #842 download summary (moved from the toolbar)", () => {
     expect(bar).toContain("data-out-summary");
