@@ -134,12 +134,14 @@ describe("opened from the merge dialog's More ▾", () => {
   it("the dialog ignores Escape while the list is open; closing after a change invalidates the review", () => {
     expect(dialog).toContain("useEscape(() => { if (!pairingsOpen && !historyOpen && !moreOpen && !discOpen) close(); });");
     expect(dialog).not.toMatch(/useEscape\(close\)/);
-    expect(dialog).toMatch(/<MergePairingsDialog staff=\{staff\} shiftTypes=\{shiftTypes\} onLoaded=\{pairingsLoaded\}\n\s*onClose=\{\(changed, removed\) => \{ setPairingsOpen\(false\); if \(changed\.length\) forgetPairings\(changed\); if \(removed\.length\) forgetColumns\(removed\); \}\} \/>/);
-    // Review #7143 W1: the upload's own choices for those texts and the stale remembered copies go too.
-    const f = body(dialog, "const forgetPairings = ", "\n  };");
+    expect(dialog).toMatch(/<MergePairingsDialog staff=\{staff\} shiftTypes=\{shiftTypes\} onLoaded=\{pairingsLoaded\}\n\s*onClose=\{\(changed, removed\) => \{ setPairingsOpen\(false\); if \(changed\.length \|\| removed\.length\) forgetAfterPairings\(changed, removed\); \}\} \/>/);
+    // Review #7143 W1: the upload's own choices for those texts and the stale remembered copies go too;
+    // review #7420 W1: in one step with the removed columns (forgetAfterPairingsClose, tested in merge-file-columns-list-l3b).
+    const f = body(dialog, "const forgetAfterPairings = ", "\n  };");
     expect(f).toContain("invalidate();");
-    expect(f).toContain("forgetChangedPairings({ codes, names, columns }, kept, changed)");
-    for (const set of ["setCodes(r.codes)", "setNames(r.names)", "setColumns(r.columns)", "setKept(r.kept)"]) expect(f).toContain(set);
+    expect(f).toContain("const r = forgetAfterPairingsClose({ codes, names, columns, dateCols }, kept, changed, removed);");
+    for (const set of ["setCodes(r.codes)", "setNames(r.names)", "setColumns(r.columns)", "setDateCols(r.dateCols)", "setKept(r.kept)"]) expect(f).toContain(set);
+    expect(dialog.match(/setColumns\(r\.columns\)/g)).toHaveLength(1);
   });
 });
 

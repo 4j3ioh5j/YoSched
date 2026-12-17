@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { COLUMN_GONE, columnAnswer, ordinal, parseColumnRemovals, shapeFileColumns, type ColumnLabels } from "../merge-file-columns-list";
 import {
-  ColumnLedger, columnBatchOf, columnDraftAfter, forgetRemovedColumns, reconcileColumnDrafts, replyOutcome, saveRouteOf,
+  ColumnLedger, columnBatchOf, columnDraftAfter, forgetAfterPairingsClose, forgetRemovedColumns, reconcileColumnDrafts, replyOutcome, saveRouteOf,
   type ColumnRowView,
 } from "../merge-pairings-drafts";
 
@@ -109,6 +109,20 @@ describe("ColumnLedger and the reply's outcome", () => {
     l.settle(c, "saved");
     expect(l.report()).toEqual([{ role: "date", normalized: "DATE" }, { role: "column", normalized: "NOTE" }]);
   });
+  it("review #7420 W2: a 409's rows count even though the Save is refused; a reload's added, changed and gone rows count", () => {
+    const l = new ColumnLedger();
+    const v = (id: string, normalized: string, updatedAt: string) => ({ id, role: "column" as const, header: normalized, normalized, updatedAt });
+    l.seen([{ id: "f", name: "F", columns: [v("r1", "ZED", "t1"), v("r2", "NOTE", "t1"), v("r3", "KEEP", "t1")] }]);
+    expect(l.report()).toEqual([]); // the first load is the baseline
+    const a = l.start([d("r1", "column", "ZED")]);
+    l.changedElsewhere(["r1"]);
+    l.settle(a, "refused");
+    expect(l.report()).toEqual([{ role: "column", normalized: "ZED" }]);
+    l.seen([{ id: "f", name: "F", columns: [v("r1", "ZED", "t2"), v("r3", "KEEP", "t1"), v("r4", "NEW", "t1")] }]);
+    expect(l.report()).toEqual([{ role: "column", normalized: "ZED" }, { role: "column", normalized: "NEW" }, { role: "column", normalized: "NOTE" }]);
+    l.changedElsewhere(["nope"]); // unknown id: nothing to name
+    expect(l.report()).toHaveLength(3);
+  });
   it("replyOutcome: ok saved; a known refusal with a body refused; anything else unknown", () => {
     expect(replyOutcome({ ok: true, status: 200 }, {}, [409])).toBe("saved");
     expect(replyOutcome({ ok: false, status: 409 }, { error: "x" }, [409])).toBe("refused");
@@ -118,6 +132,13 @@ describe("ColumnLedger and the reply's outcome", () => {
 });
 
 describe("the Import dialog forgets its own answers for removed rows (review #7416 W2)", () => {
+  it("review #7420 W1: a name move and an unrelated column removal in one close both stick", () => {
+    const s = { codes: {}, names: {}, columns: { JDOE: { kind: "staff", staffId: "s1" }, NOTE: { kind: "ignore" }, KEEP: { kind: "ignore" } }, dateCols: { Sheet1: 1 } };
+    const r = forgetAfterPairingsClose(s, null, [{ kind: "name", normalized: "JDOE" }], [{ role: "column", normalized: "NOTE" }]);
+    expect(Object.keys(r.columns)).toEqual(["KEEP"]);
+    expect(r.dateCols).toEqual({ Sheet1: 1 });
+    expect(forgetAfterPairingsClose(s, null, [], []).columns).toEqual(s.columns);
+  });
   it("drops the column choice of each removed header (any spacing/case); a removed date answer drops the date choices", () => {
     const cols = { "Zed ": { kind: "staff" }, NOTE: { kind: "ignore" }, "icu  col": { kind: "ded" } };
     const r = forgetRemovedColumns(cols, { Sheet1: 2 }, [{ role: "column", normalized: "ZED" }, { role: "column", normalized: "ICU COL" }]);

@@ -206,6 +206,7 @@ export default function MergePairingsDialog({ staff, shiftTypes, onClose, onLoad
       setNow(new Date());
       setList(b as List);
       ledger.current.seen(b as List); // review #7307: rows changed elsewhere are reported on close
+      colLedger.current.seen((b as List).files); // review #7420 W2: and columns
       const kept = new Map(draftsRef.current);
       for (const k of stale) kept.delete(k);
       const fixed = reconcileDrafts(kept, b as List);
@@ -280,10 +281,12 @@ export default function MergePairingsDialog({ staff, shiftTypes, onClose, onLoad
     // body is read before the batch settles (card #1023), and a 409's rows count as changed elsewhere
     // (review #7307): the Merge dialog's own choices for them are stale too.
     const { body: b, stale } = await settleReply(ledger.current, token, res, PAIRINGS_REFUSED_STATUSES);
-    colLedger.current.settle(colToken, replyOutcome(res, b, PAIRINGS_REFUSED_STATUSES));
     const staleCols = res.status === 409 && b && Array.isArray(b.stale)
       ? (b.stale as unknown[]).flatMap((x) => { const r = x as { kind?: unknown; id?: unknown } | null; return r?.kind === "column" && typeof r.id === "string" ? [r.id] : []; })
       : [];
+    // Review #7420 W2: a 409's columns were changed elsewhere: reported on close even though this Save is refused.
+    colLedger.current.changedElsewhere(staleCols);
+    colLedger.current.settle(colToken, replyOutcome(res, b, PAIRINGS_REFUSED_STATUSES));
     if (my !== seq.current || !mounted.current) return;
     setSaving(false);
     if (res.ok) { close(); return; }

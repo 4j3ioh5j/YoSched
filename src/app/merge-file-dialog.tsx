@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useEscape } from "@/lib/use-escape";
 import MergePairingsDialog from "./merge-pairings-dialog";
-import { forgetRemovedColumns, type RemovedColumn } from "@/lib/merge-pairings-drafts";
+import { forgetAfterPairingsClose, type RemovedColumn } from "@/lib/merge-pairings-drafts";
 import { MergeDiscrepanciesDialog } from "./merge-discrepancies-dialog";
 import { MergeHistoryDialog } from "./merge-history";
 import type { ReviewPick } from "@/lib/merge-review";
@@ -249,23 +249,18 @@ export function MergeFileDialog({ onClose, onStaged, onFormStale, onMergeForm, o
 
   /** Card #993 P3c-2 (review #7143 W1): the Pairings list changed these texts. This upload's own
    *  choices for them would beat the new pairing, and the review's copy of what is remembered is stale:
-   *  forget exactly those (merge-reconcile forgetChangedPairings); Show compares again first. */
-  const forgetPairings = (changed: readonly ChangedPairing[]) => {
+   *  forget exactly those (merge-reconcile forgetChangedPairings); Show compares again first.
+   *  Card #1018 L3b (review #7416 W2): and its own answers for the remembered columns Pairings removed
+   *  (or may have, or someone else changed), which would put them back on Show. Review #7420 W1: both
+   *  in ONE step (forgetAfterPairingsClose), so the second update never restores what the first dropped. */
+  const forgetAfterPairings = (changed: readonly ChangedPairing[], removed: readonly RemovedColumn[]) => {
     invalidate();
-    const r = forgetChangedPairings({ codes, names, columns }, kept, changed);
+    const r = forgetAfterPairingsClose({ codes, names, columns, dateCols }, kept, changed, removed);
     setCodes(r.codes);
     setNames(r.names);
     setColumns(r.columns);
-    setKept(r.kept);
-  };
-
-  /** Card #1018 L3b (review #7416 W2): Pairings removed (or may have removed) these remembered columns.
-   *  This upload's own answers for them would put them back on Show: forget those; review again first. */
-  const forgetColumns = (removed: readonly RemovedColumn[]) => {
-    invalidate();
-    const r = forgetRemovedColumns(columns, dateCols, removed);
-    setColumns(r.columns);
     setDateCols(r.dateCols);
+    setKept(r.kept);
   };
 
   /** Card #993 P1: a month, mode, year or date choice. It drops a pending review first, as the
@@ -816,7 +811,7 @@ export function MergeFileDialog({ onClose, onStaged, onFormStale, onMergeForm, o
 
         {pairingsOpen && (
           <MergePairingsDialog staff={staff} shiftTypes={shiftTypes} onLoaded={pairingsLoaded}
-            onClose={(changed, removed) => { setPairingsOpen(false); if (changed.length) forgetPairings(changed); if (removed.length) forgetColumns(removed); }} />
+            onClose={(changed, removed) => { setPairingsOpen(false); if (changed.length || removed.length) forgetAfterPairings(changed, removed); }} />
         )}
         {/* Card #993 P5-3: the history window the FM bar opens too; an Undo drops what was read here. */}
         {historyOpen && (

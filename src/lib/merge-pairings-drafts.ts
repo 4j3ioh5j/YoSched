@@ -13,7 +13,7 @@
  *   dialog's change for that row and the Merge dialog's own choice for it is just as stale.
  */
 import type { PairingKind, PairingRow } from "./merge-pairing";
-import type { ChangedPairing } from "./merge-reconcile";
+import { forgetChangedPairings, type ChangedPairing } from "./merge-reconcile";
 
 export type Draft = { kind: PairingKind; text: string; normalized: string; to: string | null; expect: string | null };
 export type Drafts = ReadonlyMap<string, Draft>;
@@ -197,11 +197,32 @@ export function replyOutcome(res: { ok: boolean; status: number }, body: unknown
   return res.ok ? "saved" : refusedStatuses.includes(res.status) && body ? "refused" : "unknown";
 }
 
-/** As SaveLedger, for column removals: every row a Save removed or may have removed, for the dialog's life. */
+/** As SaveLedger, for column removals: every row a Save removed or may have removed, for the dialog's life,
+ *  and (review #7420 W2) every row someone else changed meanwhile: a 409's rows and any row a reload shows
+ *  added, changed or gone since the load before (the first load is the baseline). */
 export class ColumnLedger {
   private taken = new Map<string, RemovedColumn>();
   private onTheWay = new Map<number, Map<string, RemovedColumn>>();
   private next = 0;
+  private shown: Map<string, RemovedColumn & { updatedAt: string }> | null = null;
+  /** After each load. */
+  seen(files: readonly FileColumnsView[] | undefined): void {
+    const now = new Map<string, RemovedColumn & { updatedAt: string }>();
+    for (const f of files ?? []) for (const r of f.columns) now.set(r.id, { role: r.role, normalized: r.normalized, updatedAt: r.updatedAt });
+    const before = this.shown;
+    this.shown = now;
+    if (!before) return;
+    for (const [id, r] of now) if (before.get(id)?.updatedAt !== r.updatedAt) this.taken.set(id, { role: r.role, normalized: r.normalized });
+    for (const [id, r] of before) if (!now.has(id)) this.taken.set(id, { role: r.role, normalized: r.normalized });
+  }
+  /** A 409's column rows (ids): changed elsewhere, reported for good (call before settle). */
+  changedElsewhere(ids: readonly string[]): void {
+    for (const id of ids) {
+      let r: RemovedColumn | undefined = this.shown?.get(id);
+      for (const rows of this.onTheWay.values()) r = rows.get(id) ?? r;
+      if (r) this.taken.set(id, { role: r.role, normalized: r.normalized });
+    }
+  }
   start(drafts: readonly ColumnDraft[]): number {
     const token = ++this.next;
     this.onTheWay.set(token, new Map(drafts.map((d) => [d.id, { role: d.role, normalized: d.normalized }])));
@@ -221,6 +242,17 @@ export class ColumnLedger {
 }
 
 const normH = (t: string) => t.normalize("NFC").trim().replace(/\s+/g, " ").toUpperCase();
+
+/** Review #7420 W1: everything the Import dialog forgets when Pairings closes, in ONE step (two separate
+ *  state updates from the same old `columns` would let the second put back what the first dropped). */
+export function forgetAfterPairingsClose<K extends NonNullable<Parameters<typeof forgetChangedPairings>[1]>>(
+  s: { codes: Readonly<Record<string, string>>; names: Readonly<Record<string, string>>; columns: Readonly<Record<string, unknown>>; dateCols: Readonly<Record<string, number>> },
+  kept: K | null, changed: readonly ChangedPairing[], removed: readonly RemovedColumn[],
+) {
+  const a = forgetChangedPairings({ codes: s.codes, names: s.names, columns: s.columns }, kept, changed);
+  const b = forgetRemovedColumns(a.columns, s.dateCols, removed);
+  return { codes: a.codes, names: a.names, kept: a.kept, columns: b.columns, dateCols: b.dateCols };
+}
 
 /** Review #7416 W2: the Import dialog's own answers would put a removed answer back on its next Show:
  *  drop its column choice for every removed header, and its date choices when a date answer went. */

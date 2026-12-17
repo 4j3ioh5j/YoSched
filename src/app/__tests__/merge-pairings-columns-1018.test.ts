@@ -116,11 +116,17 @@ describe("the dialog's wiring", () => {
     expect(l).toContain("...[...staleColumns, ...fixedCols.stale].map(columnNoteKey)");
   });
   it("review #7416 W2: the Import dialog forgets its own answers for removed columns and reviews again", () => {
-    const f = body(dialog, "const forgetColumns = ", "\n  };");
+    const f = body(dialog, "const forgetAfterPairings = ", "\n  };");
     expect(f).toContain("invalidate();");
-    expect(f).toContain("const r = forgetRemovedColumns(columns, dateCols, removed);");
-    expect(f).toContain("setColumns(r.columns);");
-    expect(f).toContain("setDateCols(r.dateCols);");
-    expect(dialog).toContain("if (removed.length) forgetColumns(removed);");
+    expect(f).toContain("forgetAfterPairingsClose({ codes, names, columns, dateCols }, kept, changed, removed)");
+    expect(dialog).toContain("if (changed.length || removed.length) forgetAfterPairings(changed, removed);");
+  });
+  it("review #7420 W2: every load and a 409's columns feed the column ledger, before the Save settles", () => {
+    expect(load()).toContain("colLedger.current.seen((b as List).files);");
+    expect(load().indexOf("colLedger.current.seen(")).toBeLessThan(load().indexOf("reconcileColumnDrafts("));
+    const reply = save().slice(save().indexOf("// Settled whatever"));
+    expect(reply.indexOf("colLedger.current.changedElsewhere(staleCols);")).toBeGreaterThan(-1);
+    expect(reply.indexOf("colLedger.current.changedElsewhere(staleCols);")).toBeLessThan(reply.indexOf("colLedger.current.settle(colToken"));
+    expect(reply.indexOf("colLedger.current.settle(colToken")).toBeLessThan(reply.indexOf("if (my !== seq.current"));
   });
 });
