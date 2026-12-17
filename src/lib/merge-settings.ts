@@ -143,7 +143,7 @@ export const NUMBER_LABELS: Record<BoundKey, string> = {
   maxRows: "The most rows per sheet",
   maxCells: "The most cells",
   historyDays: "The days import history is kept",
-  fileDays: "The days merged files are kept",
+  fileDays: "The days exported files are kept",
   connectorKeyDays: "The days a connector key lasts",
   connectorFileHours: "The hours a sent workbook is kept",
 };
@@ -186,7 +186,7 @@ function sheetPatternError(v: string): string | null {
 
 function fileNamePatternError(v: string): string | null {
   if (v.length > PATTERN_MAX) return `The new file name pattern must be at most ${PATTERN_MAX} characters.`;
-  if (!v.includes("{original}") && !v.includes("{date}")) return "The new file name pattern needs {original} or {date}, so each merged file gets its own name.";
+  if (!v.includes("{original}") && !v.includes("{date}")) return "The new file name pattern needs {original} or {date}, so each exported file gets its own name.";
   const why = exportFileNameError(v.replaceAll("{original}", "x").replaceAll("{date}", "2026-01-01"));
   return why ? `The new file name pattern: ${why}` : null;
 }

@@ -34,11 +34,13 @@ describe("closing the merge dialog", () => {
   });
 });
 
-// Review #3659: a recorded download appears in the "Mark as saved" list at once. Card #993 P5-3: the
-// history is its own window (it loads when opened); a confirmation drops what was read.
-describe("the merge dialog after a download or a confirmation", () => {
-  it("adds the recorded download from the reply's header", () => {
-    expect(body("async function downloadMerged(", "\n  }\n")).toMatch(/r\.headers\.get\("x-merge-export-id"\)[\s\S]*setReview\(/);
+// Review #3659: a recorded download appeared in the "Mark as saved" list at once. Card #1030 S2: the file
+// is exported from Export, so the list is read from the review only. Card #993 P5-3: the history is its
+// own window (it loads when opened); a confirmation drops what was read.
+describe("the import dialog after a confirmation", () => {
+  it("card #1030 S2: makes no export of its own", () => {
+    expect(src).not.toContain("async function downloadMerged(");
+    expect(src).not.toContain("x-merge-export-id");
   });
   it("a confirmation drops the review (and with it the panel)", () => {
     expect(body("async function confirmSaved(", "\n  }\n")).toMatch(/invalidate\(\);/);

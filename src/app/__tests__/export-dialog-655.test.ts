@@ -39,8 +39,9 @@ describe("dialog (card #655)", () => {
   });
 
   it("Export is disabled while the scope or the name is invalid", () => {
-    expect(dialog).toMatch(/const canExport = !busy && !nameError && !rangeError;/);
-    expect(dialog).toMatch(/const rangeError = scopeError\(scope\);/);
+    // Card #1030 S2: the original layout adds its own conditions after these (export-dialog-layout-1030).
+    expect(dialog).toMatch(/const canExport = !busy && !nameError && !rangeError && \(!original \|\| /);
+    expect(dialog).toMatch(/const rangeError = original \? oScope : scopeError\(scope\);/);
   });
 
   it("awaits prepare(scope), builds from its frozen input, and passes the stale check to the downloads", () => {

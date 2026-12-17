@@ -32,7 +32,8 @@ describe("Export year button (card #299)", () => {
 
 describe("Export year: Export downloads; no folder button (cards #308, #311)", () => {
   it("Export and Enter download both files (Chrome's own Save As reaches every folder)", () => {
-    expect(dialog).toMatch(/onClick=\{\(\) => onExport\(\)\}[^>]*>Export</);
+    // Card #1030 S2: the label reads "Export anyway" under a waiting-changes warning (original layout only).
+    expect(dialog).toMatch(/onClick=\{\(\) => onExport\(\)\}[^>]*>\{warning \? "Export anyway" : "Export"\}</);
     expect(dialog).toMatch(/const onExport = \(\) => \{/);
   });
 

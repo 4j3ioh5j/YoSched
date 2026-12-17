@@ -115,9 +115,9 @@ describe("the bar", () => {
     // The violet RQ bar keeps its line (no mockup for it).
     expect(body(grid, "{/* Card #993 P6: the violet RQ bar", "{/* Live mode banner (#231).")).toContain("The buttons act on the columns shown.");
   });
-  it("carries the card #842 download summary (moved from the toolbar)", () => {
-    expect(bar).toContain("data-out-summary");
-    expect(grid.match(/data-out-summary/g)).toHaveLength(1);
+  it("card #1030 S2: the card #842 download summary left with the download", () => {
+    expect(grid).not.toContain("data-out-summary");
+    expect(bar).not.toContain("data-merge-retry");
   });
   it("the model reads the shown columns and the selection", () => {
     const m = body(grid, "const fileBar = useMemo(", "]);");

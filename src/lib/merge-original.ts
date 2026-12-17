@@ -89,6 +89,6 @@ export async function buildOriginal(a: OriginalArgs): Promise<{ ok: true; bytes:
   if (!patched.ok) return patched;
   // The written file must pass exactly the limits a later upload of it will meet (review #3650).
   const back = await readScheduleFile("merged.xlsx", patched.bytes, readLimitsFrom(a.settings));
-  if (!back.ok) return { ok: false, error: `The merged file could not be read back (${back.error})` };
+  if (!back.ok) return { ok: false, error: `The exported file could not be read back (${back.error})` };
   return { ok: true, bytes: patched.bytes, writes };
 }

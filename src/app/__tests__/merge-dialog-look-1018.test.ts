@@ -99,10 +99,11 @@ describe("More ▾", () => {
   it("Saved layouts: the Settings link, and the dialog closes first", () => {
     expect(body("const moreItems: MoreItem[] = [", "\n  ];\n")).toMatch(/\{ key: "layouts", data: "data-merge-layouts", label: "Saved layouts", href: schedHref\("\/settings#file-merge"\), [^\n]*onSelect: close \}/);
   });
-  it("the mockup's four first, in its order; the rest only when they apply, after a divider", () => {
+  it("the mockup's first items (less the download, card #1030 S2), in its order; the rest only when they apply, after a divider", () => {
     const items = body("const moreItems: MoreItem[] = [", "\n  ];\n");
     const keys = [...items.matchAll(/key: "(\w+)"/g)].map((m) => m[1]);
-    expect(keys).toEqual(["pairings", "download", "history", "layouts", "exports", "details", "layout"]);
+    // Card #1030 S2: Download the merged file left (Export › In the original file's layout makes the file).
+    expect(keys).toEqual(["pairings", "history", "layouts", "exports", "details", "layout"]);
     for (const k of ["exports", "details", "layout"]) expect(items).toMatch(new RegExp(`\\.\\.\\.\\([^\\n]*\\? \\[\\{ key: "${k}"[^\\n]*extra: true`));
     expect(menu).toMatch(/\{extra\.length > 0 && <div role="separator"/);
   });

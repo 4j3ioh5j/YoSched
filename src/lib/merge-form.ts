@@ -90,6 +90,15 @@ export async function readMergeUpload(req: Request): Promise<{ ok: true; value: 
   };
 }
 
+/** Card #1030 S2: the layout Export asks for (`layout`). Absent (a page from before S2) → null: the Settings
+ *  choice applies, as before. Any other value is refused, never read as one of the two. */
+export function readExportLayout(form: FormData): { ok: true; value: "original" | "yosched" | null } | { ok: false; response: Response } {
+  const v = form.get("layout");
+  if (v === null) return { ok: true, value: null };
+  if (v === "original" || v === "yosched") return { ok: true, value: v };
+  return { ok: false, response: bad("Choose the file's layout again.") };
+}
+
 export async function readMergeForm(req: Request): Promise<{ ok: true; value: MergeForm } | { ok: false; response: Response }> {
   const u = await readMergeUpload(req);
   if (!u.ok) return u;

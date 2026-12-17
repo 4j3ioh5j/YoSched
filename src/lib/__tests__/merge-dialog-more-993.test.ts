@@ -37,12 +37,12 @@ describe("stagedMergeNote says when agreement was not recorded", () => {
 });
 
 describe("moreMenuReads: what opening More ▾ reads", () => {
-  const ready = { file: true, idReady: true, rangeStart: "2026-01-01", rangeEnd: "2026-01-31", long: false, review: false, busy: false, preview: false, previewing: false };
-  it("with a file and months chosen: the review (details, downloads) and the count", () => {
-    expect(moreMenuReads(ready)).toEqual({ review: true, preview: true });
+  const ready = { file: true, idReady: true, rangeStart: "2026-01-01", rangeEnd: "2026-01-31", long: false, review: false, busy: false };
+  it("with a file and months chosen: the review (details, exports not marked as saved), and nothing else", () => {
+    expect(moreMenuReads(ready)).toEqual({ review: true });
   });
   it("nothing without a file, a known file identity, both dates, or within the day limit", () => {
-    const none = { review: false, preview: false };
+    const none = { review: false };
     expect(moreMenuReads({ ...ready, file: false })).toEqual(none);
     expect(moreMenuReads({ ...ready, idReady: false })).toEqual(none);
     expect(moreMenuReads({ ...ready, rangeStart: "" })).toEqual(none);
@@ -50,9 +50,10 @@ describe("moreMenuReads: what opening More ▾ reads", () => {
     expect(moreMenuReads({ ...ready, long: true })).toEqual(none);
   });
   it("never a second read of what is held or on its way", () => {
-    expect(moreMenuReads({ ...ready, review: true })).toEqual({ review: false, preview: true });
-    expect(moreMenuReads({ ...ready, busy: true })).toEqual({ review: false, preview: true });
-    expect(moreMenuReads({ ...ready, preview: true })).toEqual({ review: true, preview: false });
-    expect(moreMenuReads({ ...ready, previewing: true })).toEqual({ review: true, preview: false });
+    expect(moreMenuReads({ ...ready, review: true })).toEqual({ review: false });
+    expect(moreMenuReads({ ...ready, busy: true })).toEqual({ review: false });
+  });
+  it("card #1030 S2: no merged-file count is read (the download left Import)", () => {
+    expect(Object.keys(moreMenuReads(ready))).toEqual(["review"]);
   });
 });

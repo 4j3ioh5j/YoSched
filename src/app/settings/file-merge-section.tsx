@@ -9,7 +9,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  MERGE_BOUNDS, MERGE_DAY_COLUMN, MERGE_EXTRA_PERMISSIONS, MERGE_HARD_RULE_MODES, MERGE_OUTPUT_FORMATS,
+  MERGE_BOUNDS, MERGE_DAY_COLUMN, MERGE_EXTRA_PERMISSIONS, MERGE_HARD_RULE_MODES,
   MERGE_PICKS, MERGE_RANGE_RULES, MERGE_BLANK_EXPORT, MERGE_STAFF_KEYS, NUMBER_LABELS, type MergeSettings,
 } from "@/lib/merge-settings";
 import { DATE_COLUMN_FORMATS, type DateColumnFormat } from "@/lib/print-layout";
@@ -44,7 +44,6 @@ const PICK_FIELDS = [
 const BLANK_LABELS: Record<(typeof MERGE_BLANK_EXPORT)[number], string> = { fill: "Fill them with YoSched's value", leave: "Leave them blank" };
 const STAFF_KEY_LABELS: Record<(typeof MERGE_STAFF_KEYS)[number], string> = { initials: "Initials", name: "Name" };
 const DAY_COLUMN_LABELS: Record<(typeof MERGE_DAY_COLUMN)[number], string> = { auto: "Find it by its header", none: "The file has no day column" };
-const OUTPUT_LABELS: Record<(typeof MERGE_OUTPUT_FORMATS)[number], string> = { yosched: "YoSched's export format", original: "The original file's layout" };
 const HARD_RULE_LABELS: Record<(typeof MERGE_HARD_RULE_MODES)[number], string> = { warn: "Warn, and let the import go ahead", block: "Block the import" };
 const PERMISSION_LABELS: Record<(typeof MERGE_EXTRA_PERMISSIONS)[number], string> = {
   "schedule:auto": "who can also run Auto-schedule",
@@ -220,8 +219,8 @@ export function FileMergePanel({ canEdit, people, dedicated, shifts = [], onStat
         <p className="text-xs text-slate-500">Off: a list column only shows how it differs from YoSched. Dedicated columns always ask, since they can be imported.</p>
       </div>
 
-      <h3 className={H3}>The merged file</h3>
-      {row("Write it in", select("outputFormat", OUTPUT_LABELS))}
+      {/* Card #1030 S2: the layout is chosen in Export itself (the stored outputFormat stays, for older tabs). */}
+      <h3 className={H3}>Export in the original file&apos;s layout</h3>
       {row("Blank cells in the file", select("exportBlankCells", BLANK_LABELS))}
       {row("New file name", (
         <input type="text" className={`${INPUT} w-64`} disabled={off} value={draft.fileNamePattern} onChange={(e) => set("fileNamePattern", e.target.value)} />

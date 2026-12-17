@@ -37,21 +37,21 @@ export function printedSpan(months: readonly { year: number; month: number }[]):
 }
 
 export async function buildYoSchedXlsx(input: ExportScheduleInput, months: readonly { year: number; month: number }[], now: Date, limits: ExportLimits): Promise<Built> {
-  if (months.length > limits.maxSheets) return { ok: false, error: `The merged file would have ${months.length} months; the File merge limit is ${limits.maxSheets} sheets.` };
+  if (months.length > limits.maxSheets) return { ok: false, error: `The exported file would have ${months.length} months; the File Import limit is ${limits.maxSheets} sheets.` };
   const printed: PrintedMonth[] = months.map((m) => buildPrintedMonth(input, m.year, m.month, now));
   let cells = 0;
   for (const p of printed) {
     const rows = p.rows.length + 1;
-    if (rows > limits.maxRows) return { ok: false, error: `A month of the merged file would have ${rows} rows; the File merge limit is ${limits.maxRows}.` };
+    if (rows > limits.maxRows) return { ok: false, error: `A month of the exported file would have ${rows} rows; the File Import limit is ${limits.maxRows}.` };
     cells += rows * (p.columns.length + 2);
   }
-  if (cells > limits.maxCells) return { ok: false, error: `The merged file would have about ${cells} cells; the File merge limit is ${limits.maxCells}.` };
+  if (cells > limits.maxCells) return { ok: false, error: `The exported file would have about ${cells} cells; the File Import limit is ${limits.maxCells}.` };
   const bytes = await exportYearXlsx(printed);
-  if (bytes.length > limits.maxBytes) return { ok: false, error: "The merged file would be too large to download. Choose fewer months." };
+  if (bytes.length > limits.maxBytes) return { ok: false, error: "The exported file would be too large. Choose fewer months." };
   // The real rows (title, header, footer, strip included): the file must pass the same limits a
   // later upload of it will meet, so check it with the reader itself.
   const back = await readScheduleFile("merged.xlsx", bytes, limits.upload);
-  if (!back.ok) return { ok: false, error: `The merged file would be larger than the File merge limits (${back.error}) Choose fewer months, or raise the limits in Settings.` };
+  if (!back.ok) return { ok: false, error: `The exported file would be larger than the File Import limits (${back.error}) Choose fewer months, or raise the limits in Settings.` };
   return { ok: true, bytes };
 }
 

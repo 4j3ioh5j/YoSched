@@ -50,9 +50,9 @@ describe("POST /api/schedule/merge/export/preview", () => {
     expect(h.calls).toBe(0);
   });
   it("a download that would be refused is refused here with the same words", async () => {
-    h.result = { ok: false, status: 400, error: "The merged file would be too large to download." };
+    h.result = { ok: false, status: 400, error: "The exported file would be too large." };
     const r = await POST(upload());
     expect(r.status).toBe(400);
-    expect((await r.json()).error).toBe("The merged file would be too large to download.");
+    expect((await r.json()).error).toBe("The exported file would be too large.");
   });
 });

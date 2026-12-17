@@ -1,7 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { MERGE_SETTINGS_DEFAULTS, type MergeSettings } from "../merge-settings";
 import { diffExport, type ExportPreview } from "../merge-export-diff";
-import { previewSummary } from "../merge-preview-text";
 import type { RawSheet } from "../merge-file-read";
 import type { MatchResult } from "../merge-file-match";
 
@@ -118,16 +117,8 @@ describe("diffExport: the rows the upload's match left outside the range (card #
   });
 });
 
-describe("previewSummary names the days outside the printed months (card #852)", () => {
-  const P = (over: Partial<ExportPreview>): ExportPreview => ({ layout: "yosched", total: 0, cells: [], cellCount: 0, other: [], otherCount: 0, removed: [], removedCount: 0, outsideCount: 0, truncated: false, ...over });
-  it("with a count", () => {
-    expect(previewSummary(P({ total: 4, cellCount: 1, cells: [{ staffId: "a", date: "2026-01-03", value: "CALL" }], ...({ outsideCount: 3 } as object) })))
-      .toBe('The download is a new file in YoSched\'s layout. 4 cells of your file will change: 1 person\'s day (marked "code →" on the schedule), 3 on days outside the printed months.');
-  });
-  it("one cell", () => {
-    expect(previewSummary(P({ total: 1, ...({ outsideCount: 1 } as object) }))).toContain(": 1 on a day outside the printed months.");
-  });
-});
+// Card #1030 S2: previewSummary left with the page's teal marks (merge-preview-text.ts is gone); the
+// preview route above stays for older tabs.
 
 describe("a large sheet outside the range (review #5821)", () => {
   it("every row of a left-out sheet is kept, past JavaScript's limit on the arguments of one call", async () => {

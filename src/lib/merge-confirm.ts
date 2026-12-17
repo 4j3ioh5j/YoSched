@@ -20,8 +20,8 @@ class Refused extends Error { constructor(public readonly status: number, msg: s
 
 export async function confirmExport(exportId: string, user: { id: string; name: string }): Promise<ConfirmResult> {
   const head = await prisma.mergeExport.findUnique({ where: { id: exportId }, select: { id: true, confirmedAt: true, cells: { select: { date: true } } } });
-  if (!head) return { ok: false, status: 404, error: "That download is no longer recorded (its file may have been forgotten)." };
-  if (head.confirmedAt) return { ok: false, status: 409, error: "That download was already marked as saved." };
+  if (!head) return { ok: false, status: 404, error: "That export is no longer recorded (its file may have been forgotten)." };
+  if (head.confirmedAt) return { ok: false, status: 409, error: "That export was already marked as saved." };
   const dates = head.cells.map((c) => day(c.date)).sort();
   const periods = dates.length ? await prisma.payPeriod.findMany({ orderBy: { startDate: "asc" } }) : [];
   const span = dates.length ? liveSpan({ start: dates[0], end: dates[dates.length - 1] }, periods) : null;
@@ -32,12 +32,12 @@ export async function confirmExport(exportId: string, user: { id: string; name: 
       if (lock.dates.length) await lockDayCaps(tx, lock.dates); // before any read
       // Claim the download once; a second confirm (or one racing this) finds it already claimed.
       const { count } = await tx.mergeExport.updateMany({ where: { id: exportId, confirmedAt: null }, data: { confirmedAt: new Date() } });
-      if (count === 0) throw new Refused(409, "That download was already marked as saved.");
+      if (count === 0) throw new Refused(409, "That export was already marked as saved.");
       const e = await tx.mergeExport.findUnique({
         where: { id: exportId },
         select: { id: true, fileId: true, fileName: true, rangeStart: true, rangeEnd: true, file: { select: { name: true } }, cells: { select: { staffId: true, date: true, value: true, baselineRevision: true } } },
       });
-      if (!e) throw new Refused(404, "That download is no longer recorded.");
+      if (!e) throw new Refused(404, "That export is no longer recorded.");
       const where = e.cells.map((c) => ({ staffId: c.staffId, date: c.date }));
       const [baselines, live] = where.length
         ? await Promise.all([

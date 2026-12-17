@@ -80,7 +80,8 @@ const FEATURE = [
   "src/app/schedule-approval-bar.tsx", "src/app/connector-dialog.tsx", "src/app/export-dialog.tsx", "src/app/import-export-menu.tsx",
   "src/app/settings/file-merge-section.tsx", "src/lib/xlsx-patch.ts", "src/lib/save-export.ts", "src/lib/connector-macro.ts",
   "src/lib/connector-key.ts", "src/lib/file-change-decide.ts", "src/lib/file-change-marks.ts", "src/lib/file-merge-list.ts",
-  "src/lib/approval-bar.ts", "src/lib/sent-file-client.ts",
+  "src/lib/approval-bar.ts", "src/lib/sent-file-client.ts", "src/lib/export-original.ts", "src/app/fc-export-menu.tsx",
+  "src/app/schedule-grid.tsx",
 ];
 const tree = (dir: string, keep: (f: string) => boolean): string[] => readdirSync(join(ROOT, dir)).flatMap((n) => {
   const p = join(dir, n);
@@ -106,28 +107,21 @@ function sentences(src: string): string[] {
   return out;
 }
 
-// Slice 2 deletes Import's own export (the merged download, Mark as saved, its preview and size errors):
-// these stay until then. Each entry must still exist, so the list can't outlive its strings.
-const S2: Record<string, string[]> = {
-  "src/app/merge-file-dialog.tsx": ["merged schedule", "The merged file could not be made.", "Mark the merged file downloaded", "Marked as saved:", "Download the merged file", "Downloads not marked as saved", "If the download did not start:", "Merged files downloaded for this file", "The merged file holds YoSched", "Downloading does not record"],
-  "src/app/schedule-grid.tsx": ["merged schedule", "The merged file could not be made", "Making the merged file…", "Download the merged file", "Open Import and choose the file to download it", "The merged file will get", "what the file will change. Show it again from Import"],
-  "src/app/settings/file-merge-section.tsx": ["The merged file"],
-  "src/lib/merge-confirm.ts": ["That download"],
-  "src/lib/merge-preview-text.ts": ["The merged file will be the same as your file.", "The download is a new file"],
-  "src/lib/merge-export-run.ts": ["The merged file"],
-  "src/lib/merge-export.ts": ["The merged file", "A month of the merged file"],
-  "src/lib/merge-original.ts": ["The merged file could not be read back"],
-  "src/lib/merge-settings.ts": ["{original} merged {date}", "The days merged files are kept", "so each merged file gets its own name"],
-  "src/lib/merge-file-name.ts": ["{original} merged {date}", "your download", "merged before"],
+// Card #1030 S2: Import's own export left, so its allow-list went with it. Only the stored default
+// file-name pattern stays: a value saved in Settings rows, not a sentence (renaming it would change
+// the names people already get). Each entry must still exist, so the list can't outlive its strings.
+const KEPT: Record<string, string[]> = {
+  "src/lib/merge-settings.ts": ["{original} merged {date}"],
+  "src/lib/merge-file-name.ts": ["{original} merged {date}"],
 };
 const BAD = /\b(merg(e|ed|es|ing)|upload(s|ed|ing)?|download(s|ed|ing)?)\b|\bFM\b/i;
 
 describe("card #1030 S1: no merge / upload / download / FM in the feature's visible text", () => {
-  it("every sentence of the feature says import/export (or is a slice-2 string)", () => {
+  it("every sentence of the feature says import/export (S2: no allow-list but the stored default file name)", () => {
     const left: string[] = [];
     for (const f of FILES) for (const s of sentences(read(f))) {
       if (!BAD.test(s.replace(/merged cells|Downloads folder/g, ""))) continue; // Excel's "merged cells" and the computer's "Downloads folder" are names
-      if ((S2[f] ?? []).some((a) => s.includes(a))) continue;
+      if ((KEPT[f] ?? []).some((a) => s.includes(a))) continue;
       left.push(`${f}: ${s.slice(0, 140)}`);
     }
     expect(left).toEqual([]);
@@ -138,9 +132,8 @@ describe("card #1030 S1: no merge / upload / download / FM in the feature's visi
     for (const old of ["Merge with a file", "Merge history and Undo", "File merge (FM)", "Print, export or merge with a file", "Exit Live to merge with a file", "Turn FM off", "(FM off)"]) expect(grid, old).not.toContain(old);
   });
 
-  it("the slice-2 allow-list names only strings that still exist", () => {
-    const grid = read("src/app/schedule-grid.tsx");
-    for (const [f, list] of Object.entries(S2)) for (const a of list) expect(f === "src/app/schedule-grid.tsx" ? grid : read(f), `${f}: ${a}`).toContain(a);
+  it("the kept list names only strings that still exist", () => {
+    for (const [f, list] of Object.entries(KEPT)) for (const a of list) expect(read(f), `${f}: ${a}`).toContain(a);
   });
 });
 

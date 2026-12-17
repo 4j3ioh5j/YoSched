@@ -122,9 +122,9 @@ export function identityLine(
   if (c) return c.name.trim() && c.name.trim() !== a.autoName ? { name: c.name.trim(), note: "new, named by you" } : { name: a.autoName, note: "new, named after the file" };
   const i = a.auto;
   if (!i) return { name: "", note: "Reading the file…" };
-  if (i.kind === "export") return { name: i.name, note: `your download ${when(i.exportedAt)} (${i.exportFileName})` };
-  if (i.kind === "same") return { name: i.name, note: "merged before (the same file)" };
-  if (i.kind === "name") return { name: i.name, note: "merged before" };
+  if (i.kind === "export") return { name: i.name, note: `your export ${when(i.exportedAt)} (${i.exportFileName})` };
+  if (i.kind === "same") return { name: i.name, note: "imported before (the same file)" };
+  if (i.kind === "name") return { name: i.name, note: "imported before" };
   return { name: i.name, note: "new, named after the file" };
 }
 

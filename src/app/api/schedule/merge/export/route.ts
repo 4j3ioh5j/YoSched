@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { gated } from "@/lib/write-gate";
-import { readMergeForm, bad } from "@/lib/merge-form";
+import { readMergeForm, readExportLayout, bad } from "@/lib/merge-form";
 import { contentDisposition, runExport, type ExportSent } from "@/lib/merge-export-run";
 import { prisma } from "@/lib/prisma";
 
@@ -35,13 +35,17 @@ async function handlePOST(req: NextRequest) {
   const f = await readMergeForm(req);
   if (!f.ok) return f.response;
   const v = f.value;
-  const r = await runExport({ fileName: v.fileName, bytes: v.bytes, range: v.range, settings: v.settings, fileId: v.fileId, columns: v.columns, dateCols: v.dateCols, codes: v.codes, names: v.names });
+  const layout = readExportLayout(v.form);
+  if (!layout.ok) return layout.response;
+  const r = await runExport({ fileName: v.fileName, bytes: v.bytes, range: v.range, settings: v.settings, fileId: v.fileId, columns: v.columns, dateCols: v.dateCols, codes: v.codes, names: v.names, layout: layout.value });
   if (!r.ok) return bad(r.error, r.status);
   const recorded = r.sent ? await recordExport(r.sent, v.range, r.name, v.settings.fileDays) : null;
   return new Response(r.bytes as unknown as BodyInit, {
     status: 200,
     headers: {
       "Content-Type": r.mime, "Content-Disposition": contentDisposition(r.name), "Cache-Control": "no-store",
+      // Card #1030 S2: the layout actually written, on every reply (Export starts no download without "original").
+      "X-Export-Layout": r.layout,
       // The dialog adds this download to its "not yet confirmed" list without another Compare.
       ...(recorded ? { "X-Merge-Export-Id": recorded.id, "X-Merge-Export-Cells": String(recorded.cells), "X-Merge-Export-Layout": r.sent!.layout } : {}),
     },

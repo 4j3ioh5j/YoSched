@@ -36,34 +36,33 @@ describe("More ▾", () => {
     const bar = body(grid, "{/* Card #993: the orange FM bar", "onDone={turnFileChangesOff}");
     expect(bar).not.toContain("data-fm-pairings");
     expect(menu.match(/data-fm-pairings/g)).toHaveLength(1);
-    expect(grid).toContain("showPairings, showMergeHistory, showFmMore: fmMoreOpen, showConnector });");
+    // Card #1030 S2: the Export ▾ menu shares the same key guard.
+    expect(grid).toContain("showPairings, showMergeHistory, showFmMore: fmMoreOpen || fcExportOpen, showConnector });");
     expect(grid).toContain("onHistory={() => setShowMergeHistory(true)}");
   });
   it("closes on a click outside and on Esc", () => {
     expect(menu).toContain('document.addEventListener("mousedown", down);');
     expect(menu).toContain('if (e.key === "Escape") setOpen(false);');
   });
-  it("Download is disabled without a Show's form, and says how to get one", () => {
-    expect(grid).toContain('{ enabled: false, label: "Download the merged file", title: "Open Import and choose the file to download it", onClick: () => {} }');
+  it("card #1030 S2: no Download the merged file (the bar's Export ▾ makes the file)", () => {
+    expect(menu).not.toMatch(/data-fm-download|MoreDownload|Download the merged file|onOpen\b/);
+    expect(grid).not.toMatch(/Download the merged file|download=\{mergeForm/);
   });
 });
 
-describe("the page's own download (review #7168 W3)", () => {
+describe("the page's held workbook (review #7168 W3; card #1030 S2: Export's original layout uses it)", () => {
   it("the dialog hands over the export form after a Show, naming the file the Show made", () => {
     const st = body(dialog, "async function stage(", "async function showNow(");
     expect(st).toMatch(/const form = exportForm\(\);\s*if \(b\?\.fileId && !fileId\) form\.set\("fileId", String\(b\.fileId\)\);/);
     expect(st.indexOf("onMergeForm({")).toBeLessThan(st.indexOf("if (o.close) close();"));
-    expect(grid).toContain("onMergeForm={(f) => { dropMergeForm(); setMergeForm(f); }}");
+    expect(grid).toContain("onMergeForm={(f) => setMergeForm(f)}");
   });
-  it("is dropped with FM off and Live; a late reply never starts a download", () => {
-    const drop = body(grid, "if (showFileChanges && !liveMode) return;\n    outboundSeq.current++;", "}, [");
-    expect(drop).toContain("dropMergeForm();");
-    const dl = body(grid, "const downloadMergedHere = useCallback(", "}, [mergeForm, mergeDownloading]);");
-    expect(dl).toContain("const stale = () => my !== mergeSeq.current || !printMountedRef.current;");
-    expect(dl).toContain("browserExportEnv(), stale);");
-    expect(dl).toContain("mergeOutcome.current?.release();");
-    const ask = body(grid, "const askMergeCount = useCallback(", "}, [mergeForm, mergeTotal, assignmentMap]);");
-    expect(ask).toContain("if (my !== mergeCountSeq.current || !printMountedRef.current) return;");
+  it("is dropped with FC off and Live, and when the dialog's input changes", () => {
+    expect(grid).toMatch(/useEffect\(\(\) => \{\s*if \(showFileChanges && !liveMode\) return;\s*setMergeForm\(null\);\s*\}, \[showFileChanges, liveMode\]\);/);
+    expect(grid).toContain("onFormStale={() => setMergeForm(null)}");
+  });
+  it("the page no longer downloads it itself", () => {
+    for (const gone of ["downloadMergedHere", "askMergeCount", "mergeSeq", "mergeCountSeq", "mergeOutcome", "mergeDownloading", "mergeRetry"]) expect(grid, gone).not.toContain(gone);
   });
   it("a history Undo reloads, never over a Live sandbox", () => {
     // Review #7182: one Live-aware handler (undoneOnPage, tested in grid-keys-off-993) for both histories.

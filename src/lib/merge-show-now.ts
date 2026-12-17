@@ -97,13 +97,13 @@ export function agreedRecorded(body: unknown): boolean {
   return typeof a === "number" && Number.isFinite(a);
 }
 
-/** Card #993 P5-3: what opening the dialog's More ▾ reads. The review (File details, Downloads not
- *  marked as saved, and whether anything was compared) and the merged file's count, each only with a
- *  file and its months chosen, and never again while held or on its way. */
+/** Card #993 P5-3: what opening the dialog's More ▾ reads: the review (File details, Exports not
+ *  marked as saved), only with a file and its months chosen, and never again while held or on its way.
+ *  Card #1030 S2: the merged file's count left with the dialog's download. */
 export function moreMenuReads(s: {
   file: boolean; idReady: boolean; rangeStart: string; rangeEnd: string; long: boolean;
-  review: boolean; busy: boolean; preview: boolean; previewing: boolean;
-}): { review: boolean; preview: boolean } {
+  review: boolean; busy: boolean;
+}): { review: boolean } {
   const ready = s.file && s.idReady && s.rangeStart !== "" && s.rangeEnd !== "" && !s.long;
-  return { review: ready && !s.review && !s.busy, preview: ready && !s.preview && !s.previewing };
+  return { review: ready && !s.review && !s.busy };
 }

@@ -17,7 +17,7 @@ describe("grid modal guard (card #299)", () => {
 
   it("the keydown, copy and paste handlers return early while a modal is open", () => {
     const grid = readFileSync(join(__dirname, "../schedule-grid.tsx"), "utf8");
-    expect(grid).toMatch(/const modalOpen = gridModalOpen\(\{ showVersions, showAlerts, showHelp, showExport, showMerge, showIoMenu: ioMenuOpen, showFilePanel: filePanelOpen \|\| fileGroupOpen, showConfirm: !!confirmAsk, showPairings, showMergeHistory, showFmMore: fmMoreOpen, showConnector \}\)/); // card #1029: the connector dialog; card #648 S5: the group list too; card #841: the confirm dialog; card #993 P3c-2: the Pairings list; P5-2: the merge history and the open More menu
+    expect(grid).toMatch(/const modalOpen = gridModalOpen\(\{ showVersions, showAlerts, showHelp, showExport, showMerge, showIoMenu: ioMenuOpen, showFilePanel: filePanelOpen \|\| fileGroupOpen, showConfirm: !!confirmAsk, showPairings, showMergeHistory, showFmMore: fmMoreOpen \|\| fcExportOpen, showConnector \}\)/); // card #1030 S2: the FC bar's Export ▾ menu; card #1029: the connector dialog; card #648 S5: the group list too; card #841: the confirm dialog; card #993 P3c-2: the Pairings list; P5-2: the merge history and the open More menu
     for (const [start, end] of [["function onKeyDown(", 'document.addEventListener("keydown", onKeyDown)'], ["function onCopy(", 'document.addEventListener("copy", onCopy)'], ["async function onPaste(", 'document.addEventListener("paste", onPaste)']]) {
       const i = grid.indexOf(start);
       expect(i, start).toBeGreaterThan(-1);

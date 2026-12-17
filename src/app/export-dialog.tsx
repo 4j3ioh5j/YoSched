@@ -8,7 +8,12 @@ import { useEffect, useRef, useState } from "react";
 import { useEscape } from "@/lib/use-escape";
 import { BASE_PATH } from "@/lib/base-path";
 import { exportFileNameError, nameForScope, type ExportNameTemplates } from "@/lib/export-filename";
-import { browserExportEnv, runExport, type ExportOutcome } from "@/lib/save-export";
+import { browserExportEnv, downloadNameOf, runExport, startDownloads, type ExportOutcome } from "@/lib/save-export";
+import {
+  effectiveLayout, identifyWorkbook, LAYOUT_KEY, NOT_KNOWN, originalForm, originalScopeError, parseExportLayout, readWaiting, requestOriginal,
+  scopeDates, waitingWarning, type ExportLayout, type Waiting, type WorkbookId,
+} from "@/lib/export-original";
+import { sentController, type SentMeta } from "@/lib/sent-file-client";
 import { buildExportFiles, fetchPdfFonts } from "@/lib/export-year-files";
 import { formatFiles, MONTH_NAMES, parseExportFormat, scopeError, scopeLabel, scopeMonths, EXPORT_RANGE_MAX, type ExportFormat, type ExportScope } from "@/lib/export-scope";
 import type { ExportScheduleInput } from "@/lib/print-month-model";
@@ -30,6 +35,13 @@ type Props = {
    *  changed months (per the Settings choice) and returns that frozen input. */
   prepare: (scope: ExportScope) => Promise<ExportPrep<ExportScheduleInput>>;
   onClose: () => void;
+  /** Card #1030 S2: may this person import (the Import menu item's gate)? Only then is the original layout offered. */
+  canEdit?: boolean;
+  /** The workbook this visit's import holds (Import → Show on the schedule): its form carries the file, its id in
+   *  YoSched and the column choices. Null when the page holds none. */
+  heldWorkbook?: { form: () => FormData; label: string } | null;
+  /** Opened from the File changes bar's ▾ "In the original file's layout…": that layout, whatever was remembered. */
+  startLayout?: ExportLayout;
 };
 
 const SELECT = "bg-slate-900 border border-slate-600 rounded px-2 py-1 text-sm text-slate-100 disabled:opacity-50";
@@ -47,7 +59,7 @@ function MonthYearPicker({ label, value, years, disabled, onChange }: { label: s
   );
 }
 
-export function ExportDialog({ yearChoices, currentMonth, templates, prepare, onClose }: Props) {
+export function ExportDialog({ yearChoices, currentMonth, templates, prepare, onClose, canEdit = false, heldWorkbook = null, startLayout }: Props) {
   const [kind, setKind] = useState<Kind>("month");
   const [year, setYear] = useState(currentMonth.year);
   const [from, setFrom] = useState<YearMonth>(currentMonth);
@@ -74,6 +86,92 @@ export function ExportDialog({ yearChoices, currentMonth, templates, prepare, on
       // storage unavailable: keep the default
     }
   }, []);
+
+  // Card #1030 S2: the layout. Remembered like the format (read after mount); the bar's ▾ opens with the original
+  // layout whatever was remembered. Review #7396 W2: a person who may not import always gets YoSched's.
+  const [layoutChoice, setLayoutChoice] = useState<ExportLayout>(startLayout ?? "yosched");
+  useEffect(() => {
+    if (startLayout) return;
+    try {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- storage is read after mount, never during render (card #343)
+      setLayoutChoice(parseExportLayout(schedGet(localStorage, LAYOUT_KEY)));
+    } catch {
+      // storage unavailable: YoSched's layout
+    }
+  }, [startLayout]);
+  const chooseLayout = (l: ExportLayout) => {
+    setLayoutChoice(l);
+    try {
+      schedSet(localStorage, LAYOUT_KEY, l);
+    } catch {
+      // storage unavailable: the choice holds for this dialog only
+    }
+  };
+  const layout = effectiveLayout(layoutChoice, canEdit);
+  const original = layout === "original";
+
+  // The workbook: the page's held one, or one picked here (a file or the workbook the spreadsheet sent). A picked
+  // workbook is identified by the import's own file-months read; its answer applies only to that very file.
+  const [picked, setPicked] = useState<{ file: File; id: WorkbookId | null } | null>(null);
+  const pickSeq = useRef(0);
+  const pickAbort = useRef<AbortController | null>(null);
+  const pick = (f: File | null) => {
+    const my = ++pickSeq.current;
+    pickAbort.current?.abort();
+    sentCtl.cancel();
+    if (!f) { setPicked(null); return; }
+    const ac = new AbortController();
+    pickAbort.current = ac;
+    setPicked({ file: f, id: null });
+    identifyWorkbook((u, i) => fetch(u, i), f, ac.signal).then(
+      (id) => { if (my === pickSeq.current && mounted.current) setPicked({ file: f, id }); },
+      () => { /* aborted: a newer pick or close */ },
+    );
+  };
+  const heldFileId = (() => {
+    if (!heldWorkbook) return "";
+    const v = heldWorkbook.form().get("fileId");
+    return typeof v === "string" ? v : "";
+  })();
+  const useHeld = !!heldWorkbook && !picked;
+  const workbook: { name: string; fileId: string | null; note: string | null; reading: boolean } | null = useHeld
+    ? { name: heldWorkbook!.label, fileId: heldFileId || null, note: heldFileId ? "the workbook of this visit's import" : NOT_KNOWN, reading: false }
+    : picked
+      ? { name: picked.file.name, reading: picked.id === null,
+          fileId: picked.id?.kind === "known" ? picked.id.fileId : null,
+          note: picked.id === null ? "Reading the workbook…" : picked.id.kind === "known" ? `File in YoSched: ${picked.id.name}` : picked.id.kind === "new" ? NOT_KNOWN : picked.id.message }
+      : null;
+  const [sent, setSent] = useState<SentMeta | null>(null);
+  const [sentBusy, setSentBusy] = useState(false);
+  const [sentError, setSentError] = useState<string | null>(null);
+  /** Made once; it keeps only React's state setters (card #1029 S2's reads of the sent workbook). */
+  const [sentCtl] = useState(() => sentController((url, init) => fetch(url, init), { setSent, setBusy: setSentBusy, notice: setSentError, error: setSentError }));
+  useEffect(() => {
+    if (!original) return;
+    void sentCtl.open();
+    return () => sentCtl.dispose();
+  }, [original, sentCtl]);
+
+  // Review #7396 W1: the changes of this file still waiting anywhere in the chosen months (never only the dates
+  // the grid shows); unknown when any month could not be read.
+  const oScope = original ? originalScopeError(scope) : null;
+  const scopeKey = JSON.stringify(scope);
+  const waitFileId = original && !oScope ? workbook?.fileId ?? null : null;
+  const [waiting, setWaiting] = useState<{ key: string; value: Waiting } | null>(null);
+  const waitKey = waitFileId ? `${waitFileId}|${scopeKey}` : null;
+  useEffect(() => {
+    if (!waitKey || !waitFileId) return;
+    const ac = new AbortController();
+    const s = JSON.parse(scopeKey) as ExportScope;
+    readWaiting((u, i) => fetch(u, i), s, waitFileId, ac.signal).then(
+      (value) => { if (!ac.signal.aborted) setWaiting({ key: waitKey, value }); },
+      () => { /* aborted: the file or the months changed, or the dialog closed */ },
+    );
+    return () => ac.abort();
+  }, [waitKey, waitFileId, scopeKey]);
+  const waitingNow = waitKey && waiting?.key === waitKey ? waiting.value : null;
+  const warning = original ? waitingWarning(waitingNow) : null;
+  useEffect(() => () => { pickAbort.current?.abort(); }, []);
   const chooseFormat = (f: ExportFormat) => {
     setFormat(f);
     try {
@@ -100,12 +198,13 @@ export function ExportDialog({ yearChoices, currentMonth, templates, prepare, on
   const close = () => { if (!busy) onClose(); };
   useEscape(close);
 
-  const nameError = exportFileNameError(nameState.name);
-  const rangeError = scopeError(scope);
-  const canExport = !busy && !nameError && !rangeError;
+  const nameError = original ? null : exportFileNameError(nameState.name);
+  const rangeError = original ? oScope : scopeError(scope);
+  const canExport = !busy && !nameError && !rangeError && (!original || (!!workbook?.fileId && !!waitKey && waitingNow !== null));
 
   const onExport = () => {
     if (!canExport) return;
+    if (original) { onExportOriginal(); return; }
     const token = ++runToken.current;
     const runScope = scope;
     const runFormat = format;
@@ -138,6 +237,41 @@ export function ExportDialog({ yearChoices, currentMonth, templates, prepare, on
     })();
   };
 
+  // Card #1030 S2: the workbook written again with YoSched's values, by the import's route. Everything it sends is
+  // read at the click: the held form (or the picked file), its file id and the months.
+  const onExportOriginal = () => {
+    const fileId = workbook?.fileId;
+    const dates = scopeDates(scope);
+    if (!fileId || !dates) return;
+    const form = originalForm({ held: useHeld ? heldWorkbook!.form() : null, file: useHeld ? null : picked?.file ?? null, fileId, dates });
+    const token = ++runToken.current;
+    const runScope = scope;
+    const stale = () => !mounted.current || token !== runToken.current;
+    const fail = (message: string) => showResult({ kind: "failed", message, saved: [], failed: [], retry: [], release: () => {} });
+    setBusy(true);
+    showResult(null);
+    void (async () => {
+      try {
+        const ensured = await prepare(runScope);
+        if (stale()) return;
+        if (!ensured.ok) {
+          if (ensured.message) fail(ensured.message);
+          return;
+        }
+        const r = await requestOriginal((u, i) => fetch(u, i), form, (cd) => downloadNameOf(cd, "schedule"));
+        if (stale()) return;
+        if (!r.ok) { fail(r.message); return; }
+        const out = startDownloads([{ name: r.name, mime: r.mime, bytes: r.bytes }], browserExportEnv(), stale);
+        if (stale()) { out.release(); return; }
+        showResult(out);
+      } catch (e) {
+        if (!stale()) fail(`Export failed: ${e instanceof Error ? e.message : String(e)}`);
+      } finally {
+        if (!stale()) setBusy(false);
+      }
+    })();
+  };
+
   const tone = result?.kind === "saved" || result?.kind === "downloads" ? "text-emerald-400" : result?.kind === "cancelled" ? "text-slate-400" : "text-red-400";
   const radio = (group: string, value: string, checked: boolean, label: string, onPick: () => void) => (
     <label key={value} className="flex items-center gap-2 text-sm text-slate-300">
@@ -157,7 +291,9 @@ export function ExportDialog({ yearChoices, currentMonth, templates, prepare, on
         className="bg-slate-800 border border-slate-600 rounded-lg shadow-2xl w-[480px] max-w-[calc(100vw-2rem)] p-5 space-y-4"
       >
         <h2 id="export-title" className="text-sm font-semibold text-slate-200">Export</h2>
-        <p className="text-xs text-slate-400">Saves the saved schedule as an Excel workbook, a PDF or both, one month per sheet and page.</p>
+        <p className="text-xs text-slate-400">{original
+          ? "Writes the saved schedule into a copy of a workbook YoSched imported before, in that workbook's own layout."
+          : "Saves the saved schedule as an Excel workbook, a PDF or both, one month per sheet and page."}</p>
         <fieldset className="space-y-2">
           <legend className="text-xs text-slate-400 mb-1">What</legend>
           {radio("export-what", "month", kind === "month", `This month (${scopeLabel({ kind: "month", ...currentMonth })})`, () => setKind("month"))}
@@ -176,12 +312,48 @@ export function ExportDialog({ yearChoices, currentMonth, templates, prepare, on
           )}
           {rangeError && <p className="text-xs text-red-400">{rangeError}</p>}
         </fieldset>
+        {/* Card #1030 S2: only for a person who may import (review #7396 W2: the effective layout follows the same gate). */}
+        {canEdit && (
+          <fieldset data-export-layout className="space-y-2">
+            <legend className="text-xs text-slate-400 mb-1">Layout</legend>
+            {radio("export-layout", "yosched", !original, "YoSched's layout", () => chooseLayout("yosched"))}
+            {radio("export-layout", "original", original, "In the original file's layout", () => chooseLayout("original"))}
+          </fieldset>
+        )}
+        {original ? (
+          <div data-export-workbook className="space-y-1 text-sm text-slate-300">
+            <div className="flex items-center gap-2">
+              <span className="w-20 shrink-0">Workbook</span>
+              <span className="min-w-0 flex-1 truncate" title={workbook?.name}>{workbook ? workbook.name : "None chosen"}</span>
+              <label className={`shrink-0 cursor-pointer ${buttonClass("secondary", "small")}`}>
+                Choose…
+                <input type="file" aria-label="Choose the workbook" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="sr-only"
+                  disabled={busy} onChange={(e) => pick(e.target.files?.[0] ?? null)} />
+              </label>
+            </div>
+            {workbook?.note && <p data-export-workbook-note className={`text-xs ${workbook.fileId || workbook.reading ? "text-slate-500" : "text-red-400"}`}>{workbook.note}</p>}
+            {sent && (
+              <p data-export-sent className="flex items-center gap-2 text-xs text-slate-400">
+                <span className="min-w-0 truncate" title={sent.name}>Sent from your spreadsheet: <span className="text-slate-300">{sent.name}</span></span>
+                <button type="button" data-export-sent-use className={`ml-auto shrink-0 ${buttonClass("secondary", "small")}`} disabled={busy || sentBusy}
+                  onClick={() => void sentCtl.take(sent, pick)}>{sentBusy ? "Loading…" : "Use it"}</button>
+              </p>
+            )}
+            {sentError && <p className="text-xs text-amber-300">{sentError}</p>}
+            {waitKey && waitingNow === null && <p className="text-xs text-slate-500" role="status">Checking for file changes still waiting…</p>}
+            {warning && <p data-export-waiting role="alert" className="text-xs text-amber-300">{warning}</p>}
+          </div>
+        ) : (
         <fieldset className="flex items-center gap-4">
           <legend className="text-xs text-slate-400 mb-1">Format</legend>
           {radio("export-format", "xlsx", format === "xlsx", "Excel", () => chooseFormat("xlsx"))}
           {radio("export-format", "pdf", format === "pdf", "PDF", () => chooseFormat("pdf"))}
           {radio("export-format", "both", format === "both", "Both", () => chooseFormat("both"))}
         </fieldset>
+        )}
+        {original ? (
+          <p className="text-xs text-slate-500">The copy is named by the file name pattern in Settings › File Import.</p>
+        ) : (<>
         <label className="flex items-center gap-3 text-sm text-slate-300">
           <span className="w-20">File name</span>
           <input
@@ -196,6 +368,7 @@ export function ExportDialog({ yearChoices, currentMonth, templates, prepare, on
           />
         </label>
         <p className="text-xs text-slate-500">{nameError ? <span className="text-red-400">{nameError}</span> : <>Saves {files.join(" and ")}</>}</p>
+        </>)}
         <p className="text-xs text-slate-500">{"Export saves to the browser's Downloads folder. To choose the folder each time, turn on \"Ask where to save each file\" in the browser's settings."}</p>
         {busy && <p className="text-xs text-slate-300" role="status">Exporting…</p>}
         {result && (
@@ -212,7 +385,7 @@ export function ExportDialog({ yearChoices, currentMonth, templates, prepare, on
         )}
         <div className="flex justify-end gap-2">
           <button type="button" onClick={close} disabled={busy} className="px-3 py-1.5 text-xs bg-slate-700 hover:bg-slate-600 disabled:opacity-40 rounded text-slate-300">Close</button>
-          <button type="button" onClick={() => onExport()} disabled={!canExport} className="px-3 py-1.5 text-xs bg-blue-600 hover:bg-blue-500 disabled:opacity-40 rounded text-white">Export</button>
+          <button type="button" onClick={() => onExport()} disabled={!canExport} className="px-3 py-1.5 text-xs bg-blue-600 hover:bg-blue-500 disabled:opacity-40 rounded text-white">{warning ? "Export anyway" : "Export"}</button>
         </div>
       </div>
     </div>

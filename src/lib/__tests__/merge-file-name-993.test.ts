@@ -154,9 +154,9 @@ describe("identityLine", () => {
   });
   it("names each recognized kind", () => {
     expect(identityLine({ auto: { kind: "export", fileId: "f1", name: "Shared MD", exportedAt: "T", exportFileName: "S.xlsx" }, choice: null, files, autoName: "X" }, when))
-      .toEqual({ name: "Shared MD", note: "your download at T (S.xlsx)" });
-    expect(identityLine({ auto: { kind: "same", fileId: "f1", name: "Shared MD" }, choice: null, files, autoName: "X" }, when)).toEqual({ name: "Shared MD", note: "merged before (the same file)" });
-    expect(identityLine({ auto: { kind: "name", fileId: "f1", name: "Shared MD" }, choice: null, files, autoName: "X" }, when)).toEqual({ name: "Shared MD", note: "merged before" });
+      .toEqual({ name: "Shared MD", note: "your export at T (S.xlsx)" });
+    expect(identityLine({ auto: { kind: "same", fileId: "f1", name: "Shared MD" }, choice: null, files, autoName: "X" }, when)).toEqual({ name: "Shared MD", note: "imported before (the same file)" });
+    expect(identityLine({ auto: { kind: "name", fileId: "f1", name: "Shared MD" }, choice: null, files, autoName: "X" }, when)).toEqual({ name: "Shared MD", note: "imported before" });
     expect(identityLine({ auto: { kind: "new", name: "Roster" }, choice: null, files, autoName: "Roster" }, when)).toEqual({ name: "Roster", note: "new, named after the file" });
   });
   it("a choice under Change wins over what was recognized, even while reading", () => {

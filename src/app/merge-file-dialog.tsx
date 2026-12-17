@@ -5,7 +5,8 @@
  * matches the file and compares it with the schedule and the last agreed values. Card #993 P5-3:
  * "Show on schedule" is the one way in: the file's changes go onto the schedule (FC), to approve or
  * reject there, and Show records where the file already agrees (P5-1). The second screen (the pick
- * table and Apply) is gone; its downloads, history and details are under More ▾. Every reply is bound
+ * table and Apply) is gone; its history and details are under More ▾ (card #1030 S2: the file is
+ * exported from Export › In the original file's layout, no longer from here). Every reply is bound
  * to the request that asked for it; a change to the file, months, file name or mapping makes a
  * pending reply stale.
  */
@@ -13,13 +14,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useEscape } from "@/lib/use-escape";
 import MergePairingsDialog from "./merge-pairings-dialog";
 import { MergeDiscrepanciesDialog } from "./merge-discrepancies-dialog";
-import { browserExportEnv, startDownloads, type ExportOutcome } from "@/lib/save-export";
 import { MergeHistoryDialog } from "./merge-history";
 import type { ReviewPick } from "@/lib/merge-review";
 import type { DiffRow } from "@/lib/merge-file-diff";
-import { buttonClass } from "@/components/ui/button";
-import type { ExportPreview } from "@/lib/merge-export-diff";
-import { changesWord } from "@/lib/merge-preview-text";
 import { MAX_RANGE_DAYS, chipMonths, clickChip, inSpan, monthLabel, parseYmList, sameYm, spanOf, spanRange, tooLong, wholeMonthsSpan, yearChoices, yearRange, ymKey, type Span, type Ym } from "@/lib/merge-months";
 import { afterStage, agreedRecorded, makeStageKeys, mayStage, moreMenuReads, mustAnswer, needText, needsAnswer } from "@/lib/merge-show-now";
 import { parseIdentity, resolveIdentity, type FileChoice, type IdentReply } from "@/lib/merge-file-name";
@@ -93,15 +90,13 @@ function FileIcon({ text, empty }: { text: string; empty?: boolean }) {
 }
 const BTN = "px-3 py-1.5 text-xs rounded disabled:opacity-40";
 
-export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onUndone, staff, shiftTypes }: {
+export function MergeFileDialog({ onClose, onStaged, onFormStale, onMergeForm, onUndone, staff, shiftTypes }: {
   onClose: () => void;
-  /** Card #842: what the merged file will change, and how to ask again (the same file and choices);
-   *  null when it no longer holds (a new file or choice, an Undo), so the schedule drops it too, and the
-   *  page's download (P5-2). Card #993 P5-3: the dialog's count is its own; only the drop is sent. */
-  onPreview?: (p: { preview: ExportPreview; rebuild: () => FormData } | null) => void;
-  /** Card #993 P5-2 (review #7168 W3): after a Show, the download's own form for the shown file
-   *  (exportForm, naming the file the Show made, if it made one), so the page can download the
-   *  merged file after the dialog closes. The page owns that download. */
+  /** The form handed to onMergeForm no longer holds (a new file or choice, an Undo): the page drops it. */
+  onFormStale?: () => void;
+  /** Card #993 P5-2 (review #7168 W3): after a Show, the export form of the shown file (exportForm,
+   *  naming the file the Show made, if it made one). Card #1030 S2: the page holds it as the workbook
+   *  Export › In the original file's layout prefills. */
   onMergeForm?: (p: { rebuild: () => FormData; fileLabel: string }) => void;
   /** An Undo from the history is done (it may finish after this dialog closed): the page's own handler,
    *  which knows about Live (review #7182). Without one, the page reloads. */
@@ -170,7 +165,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
   // stored changes, never a second upload. Card #993 P3a (review #7064): one key per input, not per
   // compare (Show compares first): reset by a change of input or a received reply only.
   const stageKeys = useRef(makeStageKeys(() => crypto.randomUUID()));
-  // Card #993 P5-3: a panel under More ▾, read from the review: File details, or Downloads not marked as saved.
+  // Card #993 P5-3: a panel under More ▾, read from the review: File details, or Exports not marked as saved.
   const [panel, setPanel] = useState<"details" | "exports" | null>(null);
   /** Card #1018 L1: the More ▾ menu is open (the dialog's Escape then closes only the menu). */
   const [moreOpen, setMoreOpen] = useState(false);
@@ -203,30 +198,8 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
   const [sentCtl] = useState(() => sentController((url, init) => fetch(url, init), { setSent, setBusy: setSentBusy, notice: setNotice, error: setError }));
   // Card #993 P5-3: the history window shared with the FM bar (merge-history.tsx), from More ▾.
   const [historyOpen, setHistoryOpen] = useState(false);
-  // Card #611 slice 6b-1: the merged file. Its own sequence and abort, so a late reply from an
-  // older request never starts a download; its links are freed on replacement and on close.
-  const [downloading, setDownloading] = useState(false);
-  const [download, setDownload] = useState<ExportOutcome | null>(null);
-  const dlSeq = useRef(0);
-  const dlAbort = useRef<AbortController | null>(null);
-  // Card #842: what "Download the merged file" will change, for the file and choices as they were asked.
-  const [preview, setPreview] = useState<ExportPreview | null>(null);
-  const [previewing, setPreviewing] = useState(false);
-  const pvSeq = useRef(0);
-  const pvAbort = useRef<AbortController | null>(null);
-  const onPreviewRef = useRef(onPreview);
-  useEffect(() => { onPreviewRef.current = onPreview; }, [onPreview]);
-  /** Review #5771: the preview no longer holds. Drop it here, its pending request, and the copy the
-   *  schedule marks from, never one of them only. */
-  const dropPreview = useCallback(() => {
-    pvSeq.current++;
-    pvAbort.current?.abort();
-    setPreviewing(false);
-    setPreview(null);
-    onPreviewRef.current?.(null);
-  }, []);
-  const dlOutcome = useRef<ExportOutcome | null>(null);
-  useEffect(() => () => { dlAbort.current?.abort(); dlOutcome.current?.release(); }, []);
+  const onFormStaleRef = useRef(onFormStale);
+  useEffect(() => { onFormStaleRef.current = onFormStale; }, [onFormStale]);
   const seq = useRef(0);
   const abort = useRef<AbortController | null>(null);
   const mounted = useRef(true);
@@ -267,14 +240,11 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
     stageSeq.current++;
     stageKeys.current.reset();
     abort.current?.abort();
-    dlSeq.current++;
-    dlAbort.current?.abort();
-    setDownloading(false);
-    dropPreview();
+    onFormStaleRef.current?.();
     setBusy(false);
     setReview(null);
     setPanel(null);
-  }, [dropPreview]);
+  }, []);
 
   /** Card #993 P3c-2 (review #7143 W1): the Pairings list changed these texts. This upload's own
    *  choices for them would beat the new pairing, and the review's copy of what is remembered is stale:
@@ -458,7 +428,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
         setChoice({ fileId: id, name, by: "made" });
         setMade((m) => (m.some((f) => f.id === id) ? m : [...m, { id, name }]));
       }
-      // Card #993 P5-2: the page's download of the shown file (the id of a file made just now).
+      // Card #993 P5-2 / #1030 S2: the page's held workbook (the id of a file made just now).
       if (onMergeForm) {
         const form = exportForm();
         if (b?.fileId && !fileId) form.set("fileId", String(b.fileId));
@@ -511,7 +481,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
   const cancelDisc = () => { setDiscOpen(false); requestAnimationFrame(() => showRef.current?.focus()); };
 
 
-  /** The download's own form (card #842: the preview sends the very same one). */
+  /** The export form of the chosen file (the page's held workbook, card #1030 S2). */
   function exportForm(): FormData {
     const form = new FormData();
     if (!file) return form;
@@ -527,68 +497,8 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
     return form;
   }
 
-  /** Card #993 P5-3: the merged file's count for More ▾. It stays in the dialog: opening a menu never
-   *  marks the schedule (the page reads its own count after a Show, P5-2). */
-  async function previewMerged() {
-    if (!file || !range.start || !range.end) return;
-    const my = ++pvSeq.current;
-    pvAbort.current?.abort();
-    const ac = new AbortController();
-    pvAbort.current = ac;
-    const form = exportForm();
-    setPreviewing(true);
-    setError(null);
-    try {
-      const r = await fetch("/api/schedule/merge/export/preview", { method: "POST", body: form, signal: ac.signal });
-      const b = await r.json().catch(() => null);
-      if (my !== pvSeq.current || !mounted.current) return;
-      if (!r.ok || !b?.preview) { setPreview(null); setError(b?.error ?? `The server answered ${r.status}.`); return; }
-      setPreview(b.preview as ExportPreview);
-    } catch (e) {
-      if (my === pvSeq.current && mounted.current && !(e instanceof DOMException && e.name === "AbortError")) setError(e instanceof Error ? e.message : "YoSched could not tell what the file will change.");
-    } finally {
-      if (my === pvSeq.current && mounted.current) setPreviewing(false);
-    }
-  }
-
-  async function downloadMerged() {
-    // Review #7192: not while the file identity loads (a known file would download untracked).
-    if (!file || !idReady || !range.start || !range.end) return;
-    const my = ++dlSeq.current;
-    dlAbort.current?.abort();
-    const ac = new AbortController();
-    dlAbort.current = ac;
-    const form = exportForm();
-    setDownloading(true);
-    setError(null);
-    try {
-      const r = await fetch("/api/schedule/merge/export", { method: "POST", body: form, signal: ac.signal });
-      if (my !== dlSeq.current || !mounted.current) return;
-      if (!r.ok) { const b = await r.json().catch(() => null); setError(b?.error ?? `The server answered ${r.status}.`); return; }
-      const cd = r.headers.get("content-disposition") ?? "";
-      const star = /filename\*=UTF-8''([^;]+)/i.exec(cd)?.[1];
-      const name = star ? decodeURIComponent(star) : /filename="([^"]+)"/i.exec(cd)?.[1] ?? "merged schedule";
-      const bytes = new Uint8Array(await r.arrayBuffer());
-      const next = startDownloads([{ name, mime: r.headers.get("content-type") ?? "application/octet-stream", bytes }], browserExportEnv(), () => my !== dlSeq.current || !mounted.current);
-      if (next.kind !== "downloads") return;
-      dlOutcome.current?.release();
-      dlOutcome.current = next;
-      setDownload(next);
-      // A download of a named file is recorded: list it for "Mark as saved" now (review #3659).
-      const exportId = r.headers.get("x-merge-export-id");
-      if (exportId) {
-        const entry = { id: exportId, exportedAt: new Date().toISOString(), rangeStart: range.start, rangeEnd: range.end, layout: r.headers.get("x-merge-export-layout") ?? "yosched", fileName: name, cells: Number(r.headers.get("x-merge-export-cells") ?? 0) };
-        setReview((rv) => (rv ? { ...rv, exports: [entry, ...(rv.exports ?? []).filter((x) => x.id !== exportId)] } : rv));
-      }
-    } catch (e) {
-      if (my === dlSeq.current && mounted.current && !(e instanceof DOMException && e.name === "AbortError")) setError(e instanceof Error ? e.message : "The merged file could not be made.");
-    } finally {
-      if (my === dlSeq.current && mounted.current) setDownloading(false);
-    }
-  }
-
   async function confirmSaved(e: NonNullable<Review["exports"]>[number]) {
-    if (!window.confirm(`Mark the merged file downloaded ${new Date(e.exportedAt).toLocaleString(undefined, { hour12: false })} (${e.rangeStart} to ${e.rangeEnd}) as saved in place of the file you merge with? Its ${e.cells} changed cells become the agreed values. Only do this if THIS file is now the one everyone uses.`)) return;
+    if (!window.confirm(`Mark the copy exported ${new Date(e.exportedAt).toLocaleString(undefined, { hour12: false })} (${e.rangeStart} to ${e.rangeEnd}) as saved in place of the file you import? Its ${e.cells} changed cells become the agreed values. Only do this if THIS file is now the one everyone uses.`)) return;
     setSaving(true);
     setError(null);
     try {
@@ -597,7 +507,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
       if (!mounted.current) return;
       if (!r.ok) { setError(b?.error ?? `The server answered ${r.status}.`); return; }
       const skipped = (b.skipped?.length ?? 0) as number;
-      setNotice(`Marked as saved: ${b.agreed} agreed value${b.agreed === 1 ? "" : "s"} recorded${skipped ? `; ${skipped} left as they were (changed or agreed again since the download)` : ""}. This can be undone under More ▾ › Import history and Undo.`);
+      setNotice(`Marked as saved: ${b.agreed} agreed value${b.agreed === 1 ? "" : "s"} recorded${skipped ? `; ${skipped} left as they were (changed or agreed again since the export)` : ""}. This can be undone under More ▾ › Import history and Undo.`);
       // What was read before is out of date: the panel closes, and More ▾ reads again when opened.
       invalidate();
     } catch (err) {
@@ -633,14 +543,11 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
   const askRows = kept ? reconcileRows(reconcileQ(kept), rstate) : [];
   const left = rowsLeft(askRows);
   const showOff = !file || !idReady || !named || !range.start || !range.end || busy || staging || saving || long;
-  // Card #624: nothing compared yet (a date column to choose): no Download.
-  const notCompared = review?.compared === false;
-  /** Card #993 P5-3: opening More ▾ reads what its items need: the review (details, downloads not
-   *  marked as saved, whether anything was compared) and the merged file's count. */
+  /** Card #993 P5-3: opening More ▾ reads what its items need: the review (details, exports not
+   *  marked as saved). */
   const openMore = () => {
-    const need = moreMenuReads({ file: !!file, idReady, rangeStart: range.start, rangeEnd: range.end, long, review: review !== null, busy, preview: preview !== null, previewing });
+    const need = moreMenuReads({ file: !!file, idReady, rangeStart: range.start, rangeEnd: range.end, long, review: review !== null, busy });
     if (need.review) void post();
-    if (need.preview) void previewMerged();
     void readPairingsCount();
   };
   /** Card #1018 L1: "Pairings… · N" from the first open (the mockup's count), not only after Pairings was opened. */
@@ -660,13 +567,10 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
   const exportsLeft = review?.exports?.length ?? 0;
   const moreItems: MoreItem[] = [
     { key: "pairings", data: "data-merge-pairings", label: <>Pairings…{pairingsCount !== null && <small className="text-[#64748b]"> · {pairingsCount}</small>}</>, onSelect: () => setPairingsOpen(true) },
-    { key: "download", data: "data-merge-download", disabled: !file || !idReady || !range.start || !range.end || long || notCompared || downloading || saving,
-      title: notCompared ? "Nothing was compared yet: choose the date column, or other months." : undefined,
-      label: downloading ? "Making the file…" : preview ? `Download the merged file (${changesWord(preview.total)})` : "Download the merged file", onSelect: () => void downloadMerged() },
     { key: "history", data: "data-merge-history-open", label: "Import history and Undo", onSelect: () => setHistoryOpen(true) },
     // The link leaves the schedule: the dialog closes first, so none is left over the Settings page.
     { key: "layouts", data: "data-merge-layouts", label: "Saved layouts", href: schedHref("/settings#file-merge"), title: "Settings › File Import: the saved column layouts", onSelect: close },
-    ...(exportsLeft > 0 ? [{ key: "exports", data: "data-merge-exports-open" as const, extra: true, label: `Downloads not marked as saved (${exportsLeft})`, onSelect: () => setPanel("exports") }] : []),
+    ...(exportsLeft > 0 ? [{ key: "exports", data: "data-merge-exports-open" as const, extra: true, label: `Exports not marked as saved (${exportsLeft})`, onSelect: () => setPanel("exports") }] : []),
     ...(review ? [{ key: "details", data: "data-merge-details-open" as const, extra: true, label: "File details", onSelect: () => setPanel("details") }] : []),
     // Card #993 P3c-2: moved here from under the reconcile list (P3b plan note).
     ...(askRows.some((r) => r.kind === "column") ? [{ key: "layout", data: "data-merge-save-layout" as const, extra: true, disabled: busy || Object.keys(columns).length === 0, label: "Save these columns as a layout", onSelect: () => void saveLayout() }] : []),
@@ -798,22 +702,16 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
         {error && <p className="text-sm text-red-400">{error}</p>}
         {notice && <p className="text-sm text-amber-300">{notice}</p>}
         {stageNote && <p className="text-sm text-amber-300">{stageNote}</p>}
-        {download && download.retry.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-            If the download did not start:
-            {download.retry.map((f) => <a key={f.url} href={f.url} download={f.name} className={buttonClass("secondary", "small")}>{f.name}</a>)}
-          </div>
-        )}
 
         {panel !== null && review && (
           <div data-merge-panel className="space-y-2 border-t border-slate-800 pt-2">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-200">{panel === "details" ? "File details" : "Downloads not marked as saved"}</h3>
+              <h3 className="text-sm font-semibold text-slate-200">{panel === "details" ? "File details" : "Exports not marked as saved"}</h3>
               <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} onClick={() => setPanel(null)}>Hide</button>
             </div>
             {panel === "exports" && (
               <div data-merge-exports className="text-xs text-slate-300 space-y-1">
-                <p className="text-slate-400">Merged files downloaded for this file and not yet marked as saved in its place (sent, not confirmed):</p>
+                <p className="text-slate-400">Copies of this file exported and not yet marked as saved in its place (sent, not confirmed):</p>
                 {(review.exports ?? []).length === 0 && <p className="text-slate-500">None left.</p>}
                 {(review.exports ?? []).map((e) => (
                   <div key={e.id} className="flex flex-wrap items-center gap-2">
@@ -840,7 +738,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
                 {!review.listColumnsCompared && <p className="text-slate-500">List columns are not compared yet; they are never imported.</p>}
                 {(review.listDiffs?.length ?? 0) > 0 && (
                   <details>
-                    <summary className="cursor-pointer text-amber-300">{review.listDiffs!.length} list-column cell{review.listDiffs!.length === 1 ? "" : "s"} differ from YoSched (shown only; list columns are never merged or written to the merged file)</summary>
+                    <summary className="cursor-pointer text-amber-300">{review.listDiffs!.length} list-column cell{review.listDiffs!.length === 1 ? "" : "s"} differ from YoSched (shown only; list columns are never imported or written to an exported file)</summary>
                     <ul className="list-disc pl-5 mt-1 space-y-0.5">
                       {review.listDiffs!.map((d, i) => (
                         <li key={i}>{d.date}: the file has &quot;{d.text}&quot;
@@ -854,7 +752,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
                 )}
                 {((review.staffShown?.length ?? 0) + (review.dedShown?.length ?? 0)) > 0 && (
                   <details>
-                    <summary className="cursor-pointer text-amber-300">{(review.staffShown?.length ?? 0) + (review.dedShown?.length ?? 0)} cell{(review.staffShown?.length ?? 0) + (review.dedShown?.length ?? 0) === 1 ? "" : "s"} differ in columns Settings do not import (shown only; never merged, and left as they are in a merged file in your own layout)</summary>
+                    <summary className="cursor-pointer text-amber-300">{(review.staffShown?.length ?? 0) + (review.dedShown?.length ?? 0)} cell{(review.staffShown?.length ?? 0) + (review.dedShown?.length ?? 0) === 1 ? "" : "s"} differ in columns Settings do not import (shown only; never imported, and left as they are in a file exported in its own layout)</summary>
                     <ul className="list-disc pl-5 mt-1 space-y-0.5">
                       {(review.dedShown ?? []).map((d, i) => (
                         <li key={`d${i}`}>{d.date}, {code(d.shiftTypeId)} column: the file has &quot;{d.text}&quot;
@@ -878,14 +776,12 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
                 {review.staffWithoutColumn.length > 0 && <p>No column of their own in the file: {noColumnText(review.staffWithoutColumn, review.sheets?.length ?? 0, initials)}.</p>}
                 {(review.staffOnlyInLists?.length ?? 0) > 0 && <p>{listsOnlyText(review.staffOnlyInLists!, review.sheets?.length ?? 0, initials)}.</p>}
                 {review.countDiffs.length > 0 && (
-                  <p>{review.countDiffs.length} count{review.countDiffs.length === 1 ? "" : "s"} in the file differ from YoSched&apos;s; counts are worked out again from the schedule, never imported or written to the merged file.</p>
+                  <p>{review.countDiffs.length} count{review.countDiffs.length === 1 ? "" : "s"} in the file differ from YoSched&apos;s; counts are worked out again from the schedule, never imported or written to an exported file.</p>
                 )}
                 <p className="text-slate-500">
-                  The merged file holds YoSched&apos;s values as they are when you download it
-                  {start?.outputFormat === "original"
-                    ? ", written into your own file: only the matched cells change; everything else stays as it was (in a CSV, only quote marks may differ)."
-                    : ": whole months in YoSched's Excel layout, or the chosen days for a CSV (in the CSV's own format)."}
-                  {" "}Downloading does not record that the file was replaced.
+                  To send YoSched&apos;s values back into this file, use Export › In the original file&apos;s layout: only
+                  the matched cells change; everything else stays as it was (in a CSV, only quote marks may differ).
+                  {" "}Exporting does not record that the file was replaced: Mark as saved does.
                 </p>
                 <p className="text-slate-500">Show on schedule records where YoSched and the file already agree, so the next import can tell a change on one side from a conflict.</p>
               </div>

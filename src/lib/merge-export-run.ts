@@ -25,11 +25,13 @@ export type ExportArgs = {
   fileName: string; bytes: Uint8Array; range: { start: string; end: string }; settings: MergeSettings;
   /** The review's own choices, so the original layout is written into the cells the user reviewed. */
   fileId?: string | null; columns?: Record<string, unknown>; dateCols?: Record<string, number>; codes?: Record<string, string>; names?: Record<string, string>;
+  /** Card #1030 S2: Export's own choice; absent (an older page), Settings' outputFormat decides. */
+  layout?: "original" | "yosched" | null;
 };
 /** Card #611 slice 6b-2b: for a named file, the cells the downloaded file holds differently from the
  *  upload (recorded by the route as one export, "sent, not confirmed"). */
 export type ExportSent = { fileId: string; layout: "yosched" | "original"; cells: SentCell[] };
-export type ExportOut = { ok: true; bytes: Uint8Array; name: string; mime: string; sent: ExportSent | null } | { ok: false; status: number; error: string };
+export type ExportOut = { ok: true; bytes: Uint8Array; name: string; mime: string; sent: ExportSent | null; layout: "yosched" | "original" } | { ok: false; status: number; error: string };
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
@@ -42,7 +44,7 @@ export async function runExport(a: ExportArgs, now: Date = new Date(), seen?: (b
   const months = monthsTouched(a.range);
   const printed = printedSpan(months);
   const span = { start: printed.start < a.range.start ? printed.start : a.range.start, end: printed.end > a.range.end ? printed.end : a.range.end };
-  const original = a.settings.outputFormat === "original";
+  const original = (a.layout ?? a.settings.outputFormat) === "original";
   const named = !!a.fileId;
   const { input, data } = await inReviewSnapshot(async (tx) => ({
     input: await loadExportInput(tx, span),
@@ -66,24 +68,24 @@ export async function runExport(a: ExportArgs, now: Date = new Date(), seen?: (b
   if (original) {
     const built = await buildOriginal({ bytes: a.bytes, read, match: c.match, input, range: a.range, settings: a.settings, now, allInitials: c.initials });
     if (!built.ok) return { ok: false, status: 400, error: built.error };
-    if (built.bytes.length > limits.maxBytes) return { ok: false, status: 400, error: "The merged file would be too large to download." };
+    if (built.bytes.length > limits.maxBytes) return { ok: false, status: 400, error: "The exported file would be too large." };
     const ext = read.kind === "csv" ? "csv" : "xlsx";
-    return { ok: true, bytes: built.bytes, name: `${base}.${ext}`, mime: ext === "csv" ? CSV_MIME : XLSX_MIME, sent: sentFor(sentCellsOriginal(built.writes, revisions)) };
+    return { ok: true, bytes: built.bytes, name: `${base}.${ext}`, mime: ext === "csv" ? CSV_MIME : XLSX_MIME, sent: sentFor(sentCellsOriginal(built.writes, revisions)), layout: "original" };
   }
   const yoSent = () => (named ? sentFor(sentCellsYoSched(input, a.range, now, c.match, revisions)) : null);
   if (read.kind === "csv") {
     const rows = buildYoSchedCsvRows(input, a.range, now);
     if (rows.length > limits.maxRows || rows.length * (rows[0]?.length ?? 0) > limits.maxCells) {
-      return { ok: false, status: 400, error: "The merged file would be larger than the File merge limits. Choose fewer days." };
+      return { ok: false, status: 400, error: "The exported file would be larger than the File Import limits. Choose fewer days." };
     }
     const enc = encodeCsv(rows, read.csv);
     if (!enc.ok) return { ok: false, status: 400, error: enc.error };
-    if (enc.bytes.length > limits.maxBytes) return { ok: false, status: 400, error: "The merged file would be too large to download. Choose fewer days." };
-    return { ok: true, bytes: enc.bytes, name: `${base}.csv`, mime: CSV_MIME, sent: yoSent() };
+    if (enc.bytes.length > limits.maxBytes) return { ok: false, status: 400, error: "The exported file would be too large. Choose fewer days." };
+    return { ok: true, bytes: enc.bytes, name: `${base}.csv`, mime: CSV_MIME, sent: yoSent(), layout: "yosched" };
   }
   const built = await buildYoSchedXlsx(input, months, now, limits);
   if (!built.ok) return { ok: false, status: 400, error: built.error };
-  return { ok: true, bytes: built.bytes, name: `${base}.xlsx`, mime: XLSX_MIME, sent: yoSent() };
+  return { ok: true, bytes: built.bytes, name: `${base}.xlsx`, mime: XLSX_MIME, sent: yoSent(), layout: "yosched" };
 }
 
 /** RFC 6266 / 5987: a plain fallback name and the exact UTF-8 one. */
@@ -100,12 +102,12 @@ export async function previewExport(a: ExportArgs, now: Date = new Date()): Prom
   const r = await runExport(a, now, (b) => { built = b; });
   if (!r.ok) return r;
   const b = built as Built | null;
-  if (!b) return { ok: false, status: 500, error: "The merged file could not be compared." };
-  const original = a.settings.outputFormat === "original";
+  if (!b) return { ok: false, status: 500, error: "The exported file could not be compared." };
+  const original = r.layout === "original";
   // The download is always the upload's own kind (a CSV for a CSV, Excel for Excel); read under the
   // upload's name, a CSV's one sheet keeps the upload's sheet name, so the files compare place by place.
   const out = await readScheduleFile(a.fileName, r.bytes, { ...readLimitsFrom(a.settings), maxBytes: a.settings.maxUploadMb * 4 * MB });
-  if (!out.ok) return { ok: false, status: 500, error: "The merged file could not be read back to compare it." };
+  if (!out.ok) return { ok: false, status: 500, error: "The exported file could not be read back to compare it." };
   // Both files are matched over the whole span the download prints (whole months, spill days).
   const args = { fileName: a.fileName, bytes: a.bytes, range: b.span, fileId: a.fileId ?? null, columns: a.columns, dateCols: a.dateCols, codes: a.codes, names: a.names, settings: a.settings };
   const up = computeReview(args, b.sheets, "", b.data, { defaults: true, outside: true });
@@ -113,6 +115,6 @@ export async function previewExport(a: ExportArgs, now: Date = new Date()): Prom
   // choices and settings that read the department's file (review #5771).
   const own = original ? args : { ...args, columns: undefined, dateCols: undefined, codes: undefined, names: undefined, settings: ownLayoutReadSettings(a.settings) };
   const down = computeReview({ ...own, bytes: r.bytes }, out.sheets, "", b.data, { defaults: true });
-  if (!up.ok || !down.ok) return { ok: false, status: 500, error: "The merged file could not be compared." };
+  if (!up.ok || !down.ok) return { ok: false, status: 500, error: "The exported file could not be compared." };
   return { ok: true, preview: diffExport({ layout: original ? "original" : "yosched", upload: b.sheets, output: out.sheets, uploadMatch: up.match, outputMatch: down.match, limit: a.settings.maxCells }) };
 }

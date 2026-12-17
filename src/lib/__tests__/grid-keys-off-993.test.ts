@@ -88,7 +88,7 @@ describe("W2: grid keys stay out of the FM List panel and the More menu", () => 
       expect(i, fn).toBeGreaterThan(-1);
       expect(g.slice(i, i + 900), fn).toContain("if (keysStayOut(t)) return;");
     }
-    expect(g).toContain("showMergeHistory, showFmMore: fmMoreOpen, showConnector });");
+    expect(g).toContain("showMergeHistory, showFmMore: fmMoreOpen || fcExportOpen, showConnector });"); // card #1030 S2: Export ▾ too
     expect(g).toContain("onOpenChange={setFmMoreOpen}");
   });
 
