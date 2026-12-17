@@ -16,6 +16,7 @@ import MergePairingsDialog from "./merge-pairings-dialog";
 import { forgetAfterPairingsClose, type RemovedColumn } from "@/lib/merge-pairings-drafts";
 import { MergeDiscrepanciesDialog } from "./merge-discrepancies-dialog";
 import { MergeHistoryDialog } from "./merge-history";
+import { MergeTimelineDialog } from "./merge-timeline";
 import type { ReviewPick } from "@/lib/merge-review";
 import type { DiffRow } from "@/lib/merge-file-diff";
 import { MAX_RANGE_DAYS, chipMonths, clickChip, inSpan, monthLabel, parseYmList, sameYm, spanOf, spanRange, tooLong, wholeMonthsSpan, yearChoices, yearRange, ymKey, type Span, type Ym } from "@/lib/merge-months";
@@ -206,6 +207,8 @@ export function MergeFileDialog({ onClose, onStaged, onFormStale, onMergeForm, o
   const [sentCtl] = useState(() => sentController((url, init) => fetch(url, init), { setSent, setBusy: setSentBusy, notice: setNotice, error: setError }));
   // Card #993 P5-3: the history window shared with the FM bar (merge-history.tsx), from More ▾.
   const [historyOpen, setHistoryOpen] = useState(false);
+  // Card #1030 S4: the File timeline, on this upload's file and first month (else the first file, this month).
+  const [timelineAt, setTimelineAt] = useState<{ fileId: string | null; month: string } | null>(null);
   const onFormStaleRef = useRef(onFormStale);
   useEffect(() => { onFormStaleRef.current = onFormStale; }, [onFormStale]);
   const seq = useRef(0);
@@ -215,7 +218,7 @@ export function MergeFileDialog({ onClose, onStaged, onFormStale, onMergeForm, o
 
   // Card #993 P5-3: nothing here changes the schedule (an Undo is the page's own onUndone).
   const close = () => { sentCtl.cancel(); abort.current?.abort(); fmAbort.current?.abort(); onClose(); };
-  useEscape(() => { if (!pairingsOpen && !historyOpen && !moreOpen && !discOpen) close(); });
+  useEscape(() => { if (!pairingsOpen && !historyOpen && !timelineAt && !moreOpen && !discOpen) close(); });
 
   useEffect(() => {
     let live = true;
@@ -583,6 +586,11 @@ export function MergeFileDialog({ onClose, onStaged, onFormStale, onMergeForm, o
   const moreItems: MoreItem[] = [
     { key: "pairings", data: "data-merge-pairings", label: <>Pairings…{pairingsCount !== null && <small className="text-[#64748b]"> · {pairingsCount}</small>}</>, onSelect: () => setPairingsOpen(true) },
     { key: "history", data: "data-merge-history-open", label: "Import history and Undo", onSelect: () => setHistoryOpen(true) },
+    { key: "timeline", data: "data-merge-timeline-open", label: "Timeline…", title: "One file's imports, decisions and exports in a month", onSelect: () => {
+      const now = new Date();
+      const month = /^\d{4}-\d{2}-\d{2}$/.test(range.start) ? range.start.slice(0, 7) : `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+      setTimelineAt({ fileId: fileId || null, month });
+    } },
     // The link leaves the schedule: the dialog closes first, so none is left over the Settings page.
     { key: "layouts", data: "data-merge-layouts", label: "Saved layouts", href: schedHref("/settings#file-merge"), title: "Settings › File Import: the saved column layouts", onSelect: close },
     ...(exportsLeft > 0 ? [{ key: "exports", data: "data-merge-exports-open" as const, extra: true, label: `Exports not marked as saved (${exportsLeft})`, onSelect: () => setPanel("exports") }] : []),
@@ -829,6 +837,11 @@ export function MergeFileDialog({ onClose, onStaged, onFormStale, onMergeForm, o
         {historyOpen && (
           <MergeHistoryDialog onClose={() => setHistoryOpen(false)} disabled={saving} onBeforeUndo={invalidate} onBusy={setSaving}
             onUndone={() => (onUndone ? onUndone() : window.location.reload())} />
+        )}
+        {timelineAt && (
+          <MergeTimelineDialog fileId={timelineAt.fileId} month={timelineAt.month} onClose={() => setTimelineAt(null)}
+            codeOf={(id) => shiftTypes.find((t) => t.id === id)?.code ?? "?"} initialsOf={(sid) => staff.find((x) => x.id === sid)?.initials ?? "?"}
+            nameOf={(sid) => staff.find((x) => x.id === sid)?.initials ?? "?"} />
         )}
       </div>
       {/* Card #1018 L2b: beside the box, not in it: the box is inert while the window is open. */}

@@ -132,7 +132,7 @@ describe("opened from the merge dialog's More ▾", () => {
     expect(readFileSync(join(__dirname, "../merge-discrepancies-dialog.tsx"), "utf8")).not.toContain("Save these columns");
   });
   it("the dialog ignores Escape while the list is open; closing after a change invalidates the review", () => {
-    expect(dialog).toContain("useEscape(() => { if (!pairingsOpen && !historyOpen && !moreOpen && !discOpen) close(); });");
+    expect(dialog).toContain("useEscape(() => { if (!pairingsOpen && !historyOpen && !timelineAt && !moreOpen && !discOpen) close(); });");
     expect(dialog).not.toMatch(/useEscape\(close\)/);
     expect(dialog).toMatch(/<MergePairingsDialog staff=\{staff\} shiftTypes=\{shiftTypes\} onLoaded=\{pairingsLoaded\}\n\s*onClose=\{\(changed, removed\) => \{ setPairingsOpen\(false\); if \(changed\.length \|\| removed\.length\) forgetAfterPairings\(changed, removed\); \}\} \/>/);
     // Review #7143 W1: the upload's own choices for those texts and the stale remembered copies go too;
@@ -151,7 +151,7 @@ describe("opened from the FM bar", () => {
     expect(bar).toContain("onPairings={() => setShowPairings(true)}");
     expect(src("fm-more-menu.tsx")).toMatch(/data-fm-pairings[^\n]*onClick=\{pick\(p\.onPairings\)\}>Pairings…<\/button>/);
     expect(grid).toMatch(/\{showPairings && \(\n\s*<MergePairingsDialog staff=\{staff\} shiftTypes=\{shiftTypes\} onClose=\{\(\) => setShowPairings\(false\)\} \/>/);
-    expect(grid).toMatch(/const modalOpen = gridModalOpen\(\{[^}]*showPairings, showMergeHistory, showFmMore: fmMoreOpen \|\| fcExportOpen, showConnector \}\)/);
+    expect(grid).toMatch(/const modalOpen = gridModalOpen\(\{[^}]*showPairings, showMergeHistory, showFmMore: fmMoreOpen \|\| fcExportOpen, showConnector, showTimeline: timelineAt !== null \}\)/);
     const none = { showVersions: false, showAlerts: false, showHelp: false, showExport: false, showMerge: false, showIoMenu: false, showFilePanel: false, showConfirm: false, showPairings: false, showMergeHistory: false, showFmMore: false, showConnector: false };
     expect(gridModalOpen({ ...none, showPairings: true })).toBe(true);
   });

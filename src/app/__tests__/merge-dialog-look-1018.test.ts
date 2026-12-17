@@ -92,7 +92,7 @@ describe("More ▾", () => {
     expect(menu).toMatch(/position: "fixed"/);
   });
   it("Escape while the menu is open closes only the menu", () => {
-    expect(dialog).toContain("useEscape(() => { if (!pairingsOpen && !historyOpen && !moreOpen && !discOpen) close(); });");
+    expect(dialog).toContain("useEscape(() => { if (!pairingsOpen && !historyOpen && !timelineAt && !moreOpen && !discOpen) close(); });");
     expect(dialog).toContain("onOpenChange={setMoreOpen}");
     expect(menu).toMatch(/e\.nativeEvent\.stopImmediatePropagation\(\)/);
   });
@@ -103,7 +103,7 @@ describe("More ▾", () => {
     const items = body("const moreItems: MoreItem[] = [", "\n  ];\n");
     const keys = [...items.matchAll(/key: "(\w+)"/g)].map((m) => m[1]);
     // Card #1030 S2: Download the merged file left (Export › In the original file's layout makes the file).
-    expect(keys).toEqual(["pairings", "history", "layouts", "exports", "details", "layout"]);
+    expect(keys).toEqual(["pairings", "history", "timeline", "layouts", "exports", "details", "layout"]);
     for (const k of ["exports", "details", "layout"]) expect(items).toMatch(new RegExp(`\\.\\.\\.\\([^\\n]*\\? \\[\\{ key: "${k}"[^\\n]*extra: true`));
     expect(menu).toMatch(/\{extra\.length > 0 && <div role="separator"/);
   });

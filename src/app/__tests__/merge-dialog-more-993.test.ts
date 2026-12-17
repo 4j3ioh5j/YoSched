@@ -59,7 +59,7 @@ describe("More ▾", () => {
     expect(dialog).not.toContain("<MergeHistoryList");
     // The dialog's Escape waits while the history (or the Pairings list) is open over it.
     // Card #1018 L1: and while the More ▾ menu is open (Escape closes only the menu).
-    expect(dialog).toContain("useEscape(() => { if (!pairingsOpen && !historyOpen && !moreOpen && !discOpen) close(); });");
+    expect(dialog).toContain("useEscape(() => { if (!pairingsOpen && !historyOpen && !timelineAt && !moreOpen && !discOpen) close(); });");
   });
   it("the history window passes the host's busy, before-Undo and busy-callback to its list", () => {
     const d = body(history, "export function MergeHistoryDialog(", "\n}\n");

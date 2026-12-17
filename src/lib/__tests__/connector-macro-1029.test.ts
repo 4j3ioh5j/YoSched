@@ -61,7 +61,7 @@ describe("card #1029: the dialog on the schedule page", () => {
     expect(src("src/app/import-export-menu.tsx")).toMatch(/>Connect…<\/button>/);
     expect(grid).toContain("onConnector={() => setShowConnector(true)}");
     expect(grid).toContain("{showConnector && <ConnectorDialog onClose={() => setShowConnector(false)} />}");
-    expect(grid).toMatch(/const modalOpen = gridModalOpen\(\{[^}]*showConnector \}\)/);
+    expect(grid).toMatch(/const modalOpen = gridModalOpen\(\{[^}]*showConnector, showTimeline: timelineAt !== null \}\)/);
     const none = { showVersions: false, showAlerts: false, showHelp: false, showExport: false, showMerge: false, showIoMenu: false, showFilePanel: false, showConfirm: false, showPairings: false, showMergeHistory: false, showFmMore: false, showConnector: false };
     expect(gridModalOpen({ ...none, showConnector: true })).toBe(true);
   });

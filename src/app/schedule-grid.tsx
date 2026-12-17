@@ -118,6 +118,7 @@ import { scopeLabel, scopeMonths, type ExportScope } from "@/lib/export-scope";
 import { MergeFileDialog } from "./merge-file-dialog";
 import MergePairingsDialog from "./merge-pairings-dialog";
 import { MergeHistoryDialog, undoneOnPage } from "./merge-history";
+import { MergeTimelineDialog } from "./merge-timeline";
 import { ConnectorDialog } from "./connector-dialog";
 import { MergeListPanel } from "./merge-list-panel";
 import { ImportExportMenuItems } from "./import-export-menu";
@@ -1113,6 +1114,8 @@ export function ScheduleGrid({
   const [showPairings, setShowPairings] = useState(false);
   // Card #993 P5-2: the merge history, from the FM bar's More menu.
   const [showMergeHistory, setShowMergeHistory] = useState(false);
+  // Card #1030 S4: the File timeline, from the FC bar's More ▾: the file and month it opens on.
+  const [timelineAt, setTimelineAt] = useState<{ fileId: string | null; month: string } | null>(null);
   // Card #1029: the Spreadsheet connector dialog (connector keys + the Excel macro).
   const [showConnector, setShowConnector] = useState(false);
   // The FM bar's More ▾ menu is open: like the Import/Export menu, a key typed then must not edit a cell.
@@ -1850,7 +1853,7 @@ export function ScheduleGrid({
   const confirmGate = useMemo(() => new ConfirmGate(setConfirmAsk), []);
   useEffect(() => () => confirmGate.cancel(), [confirmGate]);
   const answerConfirm = useCallback((id: number, yes: boolean) => confirmGate.answer(id, yes), [confirmGate]);
-  const modalOpen = gridModalOpen({ showVersions, showAlerts, showHelp, showExport, showMerge, showIoMenu: ioMenuOpen, showFilePanel: filePanelOpen || fileGroupOpen, showConfirm: !!confirmAsk, showPairings, showMergeHistory, showFmMore: fmMoreOpen || fcExportOpen, showConnector });
+  const modalOpen = gridModalOpen({ showVersions, showAlerts, showHelp, showExport, showMerge, showIoMenu: ioMenuOpen, showFilePanel: filePanelOpen || fileGroupOpen, showConfirm: !!confirmAsk, showPairings, showMergeHistory, showFmMore: fmMoreOpen || fcExportOpen, showConnector, showTimeline: timelineAt !== null });
   // Card #345: the last shown staff column draws the divider before the extra columns.
   const lastStaffId = gridStaff.length > 0 ? gridStaff[gridStaff.length - 1].id : null;
   // Card #343: whenever the shown staff change (an edit hides a column in this view, or the
@@ -5165,6 +5168,12 @@ export function ScheduleGrid({
             <FmMoreMenu
               onPairings={() => setShowPairings(true)}
               onHistory={() => setShowMergeHistory(true)}
+              onTimeline={() => {
+                // The month on screen; the file of the first import with a change in view, else the first one shown.
+                const imps = pendingView?.imports ?? [];
+                const withCell = imps.find((i) => pendingView?.cells.some((c) => c.importId === i.id));
+                setTimelineAt({ fileId: (withCell ?? imps[0])?.fileId ?? null, month: viewKey });
+              }}
               onConnector={() => setShowConnector(true)}
               onOpenChange={setFmMoreOpen}
             />
@@ -6314,6 +6323,11 @@ export function ScheduleGrid({
       )}
 
       {showConnector && <ConnectorDialog onClose={() => setShowConnector(false)} />}
+
+      {timelineAt && (
+        <MergeTimelineDialog fileId={timelineAt.fileId} month={timelineAt.month} onClose={() => setTimelineAt(null)}
+          codeOf={(id) => shiftTypeMap.get(id)?.code ?? "?"} initialsOf={(sid) => staffMap.get(sid)?.initials ?? "?"} nameOf={(sid) => staffMap.get(sid)?.name ?? "?"} />
+      )}
 
       {/* Card #611: Import (read only in this release). */}
       {showMerge && !liveMode && (

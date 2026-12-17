@@ -128,7 +128,7 @@ describe("the Discrepancies window", () => {
     expect(tail.indexOf("      </div>\n")).toBeLessThan(tail.indexOf("{discOpen && kept && ("));
   });
   it("Escape closes only the window; a click on its dim area reaches neither it nor the Merge overlay", () => {
-    expect(dialog).toContain("useEscape(() => { if (!pairingsOpen && !historyOpen && !moreOpen && !discOpen) close(); });");
+    expect(dialog).toContain("useEscape(() => { if (!pairingsOpen && !historyOpen && !timelineAt && !moreOpen && !discOpen) close(); });");
     expect(disc).toContain("useEscape(onCancel);");
     const ov = body(disc, "<div data-merge-disc-overlay", "\n");
     expect(ov).toContain("onClick={(e) => e.stopPropagation()}");

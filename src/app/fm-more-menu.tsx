@@ -14,6 +14,8 @@ import { useSchedHref } from "./schedule-providers";
 const ITEM = "block w-full text-left px-3 py-1.5 text-sm text-slate-200 hover:bg-slate-700 disabled:opacity-40 disabled:hover:bg-transparent";
 
 export function FmMoreMenu(p: { onPairings: () => void; onHistory: () => void;
+  /** Card #1030 S4: the File timeline. */
+  onTimeline?: () => void;
   /** Card #1029: the Spreadsheet connector dialog. */
   onConnector?: () => void;
   /** The host keeps grid keys off while the menu is open; told false again when it closes or unmounts. */
@@ -39,6 +41,7 @@ export function FmMoreMenu(p: { onPairings: () => void; onHistory: () => void;
       <div role="menu" className="absolute right-0 z-[55] mt-1 w-80 rounded border border-slate-700 bg-slate-800 py-1 shadow-lg">
         <button type="button" role="menuitem" data-fm-pairings className={ITEM} title="The codes and names Import remembers, and what each is read as" onClick={pick(p.onPairings)}>Pairings…</button>
         <button type="button" role="menuitem" data-fm-history className={ITEM} title="The imports made, and Undo" onClick={pick(p.onHistory)}>Import history and Undo</button>
+        {p.onTimeline && <button type="button" role="menuitem" data-fm-timeline className={ITEM} title="One file's imports, decisions and exports in a month" onClick={pick(p.onTimeline)}>Timeline…</button>}
         {p.onConnector && <button type="button" role="menuitem" data-fm-connector className={ITEM} title="Keys that let an Excel macro reach this schedule" onClick={pick(p.onConnector)}>Connect…</button>}
         <Link role="menuitem" data-fm-layouts className={ITEM} href={schedHref("/settings#file-merge")} title="Settings › File Import: the saved column layouts" onClick={() => setOpen(false)}>Saved layouts</Link>
       </div>
