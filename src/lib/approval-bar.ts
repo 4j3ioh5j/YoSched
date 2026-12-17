@@ -13,6 +13,18 @@ export function barModeOf(s: { canEdit: boolean; liveMode: boolean; showFileChan
   return null;
 }
 
+/** Card #1026: the FC List comes back after a reload (the one a written ✓ does) only when this tab
+ * remembered it open, FC is on and the user can edit. */
+export function listOpenOnLoad(s: { listFlag: string | null; fileChangesOn: boolean; canEdit: boolean }): boolean {
+  return s.listFlag === "true" && s.fileChangesOn && s.canEdit;
+}
+
+/** Card #1026: the FC List closes when the orange bar goes away (Done, FC off, Live), never on a month
+ * change; the first render's null → "file" keeps a restored List. */
+export function listClosesOn(prev: BarMode, next: BarMode): boolean {
+  return prev === "file" && next !== "file";
+}
+
 type Req = { staffId: string; startDate: string; endDate: string; status: string };
 
 const pad = (n: number) => String(n).padStart(2, "0");

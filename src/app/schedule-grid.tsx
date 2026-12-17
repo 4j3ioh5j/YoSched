@@ -128,7 +128,7 @@ import { fileChangeMarks, type FileMark, type PendingView } from "@/lib/file-cha
 import { pendingMonthCount, autoOnDecision, fileBarModel, barActions, barOnlyDone, badgeText, filesText, monthLabel, type BarRead } from "@/lib/file-merge-bar";
 import { ScheduleApprovalBar } from "./schedule-approval-bar";
 import { decidedText, planFileDecisions, targetCells } from "@/lib/file-change-decide";
-import { barModeOf, monthParam, monthToRestore, plusBangTarget, requestsBeyondCells, type BarMode } from "@/lib/approval-bar";
+import { barModeOf, listClosesOn, listOpenOnLoad, monthParam, monthToRestore, plusBangTarget, requestsBeyondCells, type BarMode } from "@/lib/approval-bar";
 import { jumpStep, planJump, type PendingJump } from "@/lib/file-change-jump";
 import type { FirstChange } from "@/lib/merge-show-now";
 import { pendingNotImported, stagedMergeNote } from "@/lib/merge-skip";
@@ -140,7 +140,7 @@ import { placeFileChanges } from "@/lib/file-change-places";
 import { FileChangePanelDialog, FileChangeGroupDialog } from "./file-change-panel-dialog";
 import { exportYearChoices } from "@/lib/export-filename";
 import { BASE_PATH } from "@/lib/base-path";
-import { schedGet, schedSet } from "@/lib/sched-storage";
+import { schedGet, schedRemove, schedSet } from "@/lib/sched-storage";
 import { readShowRequests, readRequestFilter, readShowPPRows, SHOW_REQUESTS_FIRST, REQUEST_FILTER_FIRST, SHOW_PP_ROWS_FIRST, type RequestFilter } from "./grid-stored-toggles";
 
 type AvailabilityRuleData = {
@@ -642,10 +642,25 @@ export function ScheduleGrid({
   const [showFileChanges, setShowFileChanges] = useState(false);
   const showFileChangesRef = useRef(false);
   useEffect(() => { showFileChangesRef.current = showFileChanges; }, [showFileChanges]);
+  // Card #993 P5-2: the List of the orange bar (card #1018 L5: a floating box over the grid). Card #1026: it stays open
+  // until closed: remembered per tab (a written ✓ reloads the page), it follows a month change, and it closes with the
+  // bar (Done, FC off, Live) and on Esc. Every open and close goes through setFileListShown.
+  const [fileListOpen, setFileListOpen] = useState(false);
+  const setFileListShown = useCallback((on: boolean) => {
+    setFileListOpen(on);
+    try { if (on) schedSet(sessionStorage, "yosched:fileListOpen", "true"); else schedRemove(sessionStorage, "yosched:fileListOpen"); } catch { /* private mode / quota: it closes on reload, as before */ }
+  }, []);
   useLayoutEffect(() => {
     // A one-time restore from storage after hydration (the documented exception to this rule).
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    try { if (schedGet(localStorage, "yosched:showFileChanges") === "true") setShowFileChanges(true); } catch { /* private mode */ }
+    try {
+      const fileChangesOn = schedGet(localStorage, "yosched:showFileChanges") === "true";
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      if (fileChangesOn) setShowFileChanges(true);
+      // Card #1026: a List flag it does not use is dropped, so it can never open the List later.
+      if (listOpenOnLoad({ listFlag: schedGet(sessionStorage, "yosched:fileListOpen"), fileChangesOn, canEdit })) setFileListShown(true);
+      else schedRemove(sessionStorage, "yosched:fileListOpen");
+    } catch { /* private mode */ }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   // Card #993 P3b (review #7102): "Not remembered: …" from the merge window that Show closed, kept until dismissed.
   const [mergeNote, setMergeNote] = useState<string | null>(null);
@@ -4039,11 +4054,13 @@ export function ScheduleGrid({
   const fileBarEmpty = !!fileBar && barOnlyDone(fileBar, pendingReadState, !!pendingView?.truncated);
   // Card #993 P3c: the cells Don't import left unread, over the files shown (an older server: none).
   const fileNotImported = pendingNotImported(pendingView?.imports ?? []);
-  // Card #993 P5-2: the List of the bar (card #1018 L5: a floating box over the grid). Its rows are the bar's own (listRows), so the
-  // counts can't disagree. It closes with the bar (Done, FM off, Live), on another month, and on Esc.
-  const [fileListOpen, setFileListOpen] = useState(false);
-  // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(() => { setFileListOpen(false); }, [barMode, viewKey]);
+  // Card #993 P5-2: the List's rows are the bar's own (listRows), so the counts can't disagree. Card #1026: it closes when
+  // the bar leaves file mode (Done, FC off, Live), not on another month (its rows follow viewYear/viewMonth).
+  const fileListBarRef = useRef<BarMode>(barMode);
+  useEffect(() => {
+    if (listClosesOn(fileListBarRef.current, barMode)) setFileListShown(false);
+    fileListBarRef.current = barMode;
+  }, [barMode, setFileListShown]);
   const fileListRows = useMemo(() => (barMode === "file" && fileListOpen ? listRows({
     marks: fileMarks, year: viewYear, month: viewMonth,
     shownStaffIds: gridStaff.map((p) => p.id),
@@ -5144,7 +5161,7 @@ export function ScheduleGrid({
             <button type="button" data-fm-list data-grid-keys-off aria-pressed={fileListOpen}
               // Card #1018 L4: the mockup's 2px orange outline while open; important beats buttonClass's focus:outline-none (review #7333).
               className={`${buttonClass("secondary", "small")}${fileListOpen ? " outline-2 outline-solid! outline-[#fb923c]" : ""}`}
-              title="List the file changes of the month in the shown columns" onClick={() => setFileListOpen((o) => !o)}>List</button>
+              title="List the file changes of the month in the shown columns" onClick={() => setFileListShown(!fileListOpen)}>List</button>
             <FmMoreMenu
               onPairings={() => setShowPairings(true)}
               onHistory={() => setShowMergeHistory(true)}
@@ -5178,7 +5195,7 @@ export function ScheduleGrid({
           // The bar's own decision for one cell; a cell that needs a choice opens it (review #7168 W2).
           onAct={(row, action) => { if (rowAction(row, action) === "choose") openFilePanel(row.key); else void fileDecideRef.current(action, [{ staffId: row.staffId, date: row.date }]); }}
           onGo={(row) => focusFileChange({ staffId: row.staffId, date: row.date })}
-          onClose={() => setFileListOpen(false)}
+          onClose={() => setFileListShown(false)}
         />
       )}
 

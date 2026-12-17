@@ -12,8 +12,8 @@ const panel = src("merge-list-panel.tsx");
 const body = (s: string, start: string, end: string) => { const i = s.indexOf(start); expect(i, start).toBeGreaterThan(-1); return s.slice(i, s.indexOf(end, i)); };
 
 describe("the List panel", () => {
-  it("closes with the bar's mode and on another month; its rows are listRows of the shown columns", () => {
-    expect(grid).toContain("useEffect(() => { setFileListOpen(false); }, [barMode, viewKey]);");
+  it("closes when the bar leaves file mode (card #1026: not on another month); its rows are listRows of the shown columns", () => {
+    expect(grid).toContain("if (listClosesOn(fileListBarRef.current, barMode)) setFileListShown(false);");
     const rows = body(grid, "const fileListRows = useMemo(", "]);");
     expect(rows).toContain('barMode === "file" && fileListOpen ? listRows({');
     expect(rows).toContain("shownStaffIds: gridStaff.map((p) => p.id)");
