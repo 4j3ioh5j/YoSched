@@ -121,6 +121,11 @@ describe("card #1029 S2: the macro's Send to YoSched", () => {
     expect(send).not.toMatch(/\/api\/connector\/file\?|key=/);
     expect(send).toContain("http.Option(6) = False");
   });
+  it("sets its timeouts before Open, as WinHttp documents (review #7370)", () => {
+    const t = send.indexOf("http.SetTimeouts");
+    expect(t).toBeGreaterThan(-1);
+    expect(t).toBeLessThan(send.indexOf('http.Open "POST"'));
+  });
   it("refuses a password to open and Excel 4.0 macro sheets BEFORE any copy (review #7364)", () => {
     const at = (s: string) => { const i = send.indexOf(s); expect(i, s).toBeGreaterThan(-1); return i; };
     const copy = at("wb.SaveCopyAs tmpCopy");

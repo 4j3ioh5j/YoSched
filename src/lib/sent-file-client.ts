@@ -60,3 +60,78 @@ export function sentWhen(sentAt: string, zone: string): string {
   if (Number.isNaN(t.getTime())) return "";
   return `${MON[wallClock(t, zone).month - 1]} ${wallClock(t, zone).day}, ${formatClock(t, zone)}`;
 }
+
+export const SENT_META_URL = "/api/schedule/merge/sent-file?meta=1";
+export const SENT_BYTES_URL = "/api/schedule/merge/sent-file";
+
+/** What the controller drives in the dialog (React's state setters: stable, safe to keep). */
+export type SentUi = {
+  setSent: (m: SentMeta | null) => void;
+  setBusy: (b: boolean) => void;
+  notice: (text: string) => void;
+  error: (text: string | null) => void;
+};
+
+/** Card #1029 S2 (review #7370: testable without rendering): the dialog's reads of the sent workbook. One
+ *  sequence for meta and bytes: `read`, `take`, `cancel` (a hand-picked file, close) and `dispose` (the
+ *  dialog unmounted) each end the read on its way; an answer is used only while its own read is the newest.
+ *  So a late answer never draws an old line, and `take` resolves to a File only while it is still the
+ *  newest: the caller hands it to the hand picker's own pickFile, so every merge step runs unchanged code. */
+export function sentController(fetchFn: (url: string, init?: RequestInit) => Promise<Response>, ui: SentUi) {
+  let seq = 0;
+  let disposed = false;
+  const current = (my: number) => my === seq && !disposed;
+  async function read(): Promise<void> {
+    const my = ++seq;
+    ui.setBusy(false);
+    try {
+      const r = await fetchFn(SENT_META_URL, { cache: "no-store" });
+      const b = await r.json().catch(() => null);
+      if (!current(my)) return;
+      ui.setSent(parseSentMeta(r.ok, b));
+    } catch {
+      if (current(my)) ui.setSent(null); // the line is only an offer: the hand picker still works
+    }
+  }
+  async function take(shown: SentMeta): Promise<File | null> {
+    const my = ++seq;
+    ui.setBusy(true);
+    ui.error(null);
+    try {
+      const r = await fetchFn(SENT_BYTES_URL, { cache: "no-store" });
+      const got = await loadSentFile(r, shown);
+      if (!current(my)) return null;
+      ui.setBusy(false);
+      if (got.kind === "file") return got.file;
+      if (got.kind === "changed") {
+        ui.notice("A newer workbook arrived from your spreadsheet. Check the name and choose Use it again.");
+        void read();
+        return null;
+      }
+      if (got.gone) ui.setSent(null);
+      ui.error(got.message);
+      return null;
+    } catch (e) {
+      if (!current(my)) return null;
+      ui.setBusy(false);
+      ui.error(e instanceof Error ? e.message : "Could not load the workbook sent from your spreadsheet.");
+      return null;
+    }
+  }
+  /** A hand-picked file or close: whatever read is on its way is dropped. */
+  function cancel(): void {
+    seq++;
+    if (!disposed) ui.setBusy(false);
+  }
+  /** The dialog mounted (again, under React's development double mount): reads count, and the line is read. */
+  function open(): Promise<void> {
+    disposed = false;
+    return read();
+  }
+  /** The dialog unmounted: nothing is set any more. */
+  function dispose(): void {
+    disposed = true;
+    seq++;
+  }
+  return { open, read, take, cancel, dispose };
+}

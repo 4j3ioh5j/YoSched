@@ -24,7 +24,7 @@ import { MAX_RANGE_DAYS, chipMonths, clickChip, inSpan, monthLabel, parseYmList,
 import { afterStage, agreedRecorded, makeStageKeys, mayStage, moreMenuReads, mustAnswer, needText, needsAnswer } from "@/lib/merge-show-now";
 import { parseIdentity, resolveIdentity, type FileChoice, type IdentReply } from "@/lib/merge-file-name";
 import { chipDim, exportBox, fileBadge, importMeta, pairingsCountOf } from "@/lib/merge-dialog-look";
-import { loadSentFile, parseSentMeta, sentWhen, type SentMeta } from "@/lib/sent-file-client";
+import { sentController, sentWhen, type SentMeta } from "@/lib/sent-file-client";
 import { MergeMoreMenu, type MoreItem } from "./merge-more-menu";
 import { useSchedHref } from "./schedule-providers";
 import { useTimeZone } from "./time-zone-provider";
@@ -194,11 +194,13 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   // Card #1029 S2: the workbook the person's spreadsheet sent ("Send to YoSched"), offered beside the hand
-  // picker. One sequence for its meta and bytes reads: a new read, a picked file and close all bump it, so a
-  // late answer never shows an old line or picks a file over a newer choice.
+  // picker. Its reads are sentController's (src/lib/sent-file-client.ts): one sequence for meta and bytes; a
+  // new read, a picked file and close each end the one on its way, so a late answer never shows an old line
+  // or picks a file over a newer choice.
   const [sent, setSent] = useState<SentMeta | null>(null);
   const [sentBusy, setSentBusy] = useState(false);
-  const sentSeq = useRef(0);
+  /** Made once; it keeps only React's state setters. */
+  const [sentCtl] = useState(() => sentController((url, init) => fetch(url, init), { setSent, setBusy: setSentBusy, notice: setNotice, error: setError }));
   // Card #993 P5-3: the history window shared with the FM bar (merge-history.tsx), from More ▾.
   const [historyOpen, setHistoryOpen] = useState(false);
   // Card #611 slice 6b-1: the merged file. Its own sequence and abort, so a late reply from an
@@ -231,7 +233,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
   useEffect(() => () => { mounted.current = false; abort.current?.abort(); fmAbort.current?.abort(); }, []);
 
   // Card #993 P5-3: nothing here changes the schedule (an Undo is the page's own onUndone).
-  const close = () => { sentSeq.current++; abort.current?.abort(); fmAbort.current?.abort(); onClose(); };
+  const close = () => { sentCtl.cancel(); abort.current?.abort(); fmAbort.current?.abort(); onClose(); };
   useEscape(() => { if (!pairingsOpen && !historyOpen && !moreOpen && !discOpen) close(); });
 
   useEffect(() => {
@@ -257,46 +259,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
     return () => { live = false; };
   }, []);
 
-  /** Card #1029 S2: what the person's spreadsheet sent (nothing, an error or an older server: no line). */
-  const readSent = useCallback(async () => {
-    const my = ++sentSeq.current;
-    setSentBusy(false);
-    try {
-      const r = await fetch("/api/schedule/merge/sent-file?meta=1", { cache: "no-store" });
-      const b = await r.json().catch(() => null);
-      if (my !== sentSeq.current || !mounted.current) return;
-      setSent(parseSentMeta(r.ok, b));
-    } catch {
-      if (my === sentSeq.current && mounted.current) setSent(null); // the line is only an offer: the hand picker still works
-    }
-  }, []);
-  useEffect(() => { void readSent(); }, [readSent]);
-
-  /** Card #1029 S2: "Use it": the sent bytes become the same File a hand-picked file is (pickFile), only when
-   *  they are the file the line showed (sent-file-client checks the sha256 against the header and the line). */
-  async function takeSent(shown: SentMeta) {
-    const my = ++sentSeq.current;
-    setSentBusy(true);
-    setError(null);
-    try {
-      const r = await fetch("/api/schedule/merge/sent-file", { cache: "no-store" });
-      const got = await loadSentFile(r, shown);
-      if (my !== sentSeq.current || !mounted.current) return;
-      setSentBusy(false);
-      if (got.kind === "file") { pickFile(got.file); return; }
-      if (got.kind === "changed") {
-        setNotice("A newer workbook arrived from your spreadsheet. Check the name and choose Use it again.");
-        void readSent();
-        return;
-      }
-      if (got.gone) setSent(null);
-      setError(got.message);
-    } catch (e) {
-      if (my !== sentSeq.current || !mounted.current) return;
-      setSentBusy(false);
-      setError(e instanceof Error ? e.message : "Could not load the workbook sent from your spreadsheet.");
-    }
-  }
+  useEffect(() => { void sentCtl.open(); return () => sentCtl.dispose(); }, [sentCtl]);
 
   /** Any change to what the review was made from: drop a pending reply and the shown review. */
   const invalidate = useCallback(() => {
@@ -661,7 +624,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
   /** A new upload, from the file input or a drop on the Import file box (card #1018 L1): everything
    *  read for the last one is dropped, then the new one is read. */
   function pickFile(f: File | null) {
-    sentSeq.current++; setSentBusy(false); // card #1029 S2: a "Use it" still loading never replaces this choice
+    sentCtl.cancel(); // card #1029 S2: a "Use it" still loading never replaces this choice
     setDiscOpen(false); invalidate(); setColumns({}); setDateCols({}); setKept(null); setCodes({}); setNames({}); setRememberNote(null); notRememberedRef.current = null; setIdent(null); setChoice(null); setChanging(false); setFile(f); void readFileMonths(f);
   }
   const need = review ? needsAnswer(review, { codes, names, dateCols }) : null;
@@ -745,7 +708,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
             <div data-merge-sent className="mt-1.5 flex items-center gap-2 text-[12px] text-[#94a3b8]">
               <span className="min-w-0 truncate" title={sent.name}>Sent from your spreadsheet: <span className="text-[#cbd5e1]">{sent.name}</span> · {sentWhen(sent.sentAt, zone)}</span>
               <button type="button" data-merge-sent-use className="ml-auto shrink-0 rounded-md bg-[#334155] px-2 py-0.5 text-[12px] font-medium text-[#cbd5e1] hover:bg-[#475569] disabled:opacity-50"
-                disabled={sentBusy} onClick={() => void takeSent(sent)}>{sentBusy ? "Loading…" : "Use it"}</button>
+                disabled={sentBusy} onClick={() => void sentCtl.take(sent).then((f) => { if (f) pickFile(f); })}>{sentBusy ? "Loading…" : "Use it"}</button>
             </div>
           )}
         </div>
