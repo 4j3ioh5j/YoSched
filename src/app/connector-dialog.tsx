@@ -20,7 +20,7 @@ const BTN = "px-3 py-1.5 text-xs rounded disabled:opacity-40";
 const INPUT = "bg-slate-800 border border-slate-600 rounded px-2 py-1 text-sm text-slate-100 disabled:opacity-50";
 const STATE_TEXT: Record<KeyRowView["state"], string> = {
   active: "Works", revoked: "Revoked", expired: "Expired",
-  ended: "Stopped (password changed, signed out everywhere, or access changed)",
+  ended: "Stopped (password changed, signed out everywhere, or access changed or turned off)",
 };
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString(undefined, { hour12: false, dateStyle: "medium", timeStyle: "short" }) : "Never");
 const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { dateStyle: "medium" });

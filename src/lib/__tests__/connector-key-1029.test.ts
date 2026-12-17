@@ -75,6 +75,9 @@ describe("card #1029: keyState and names", () => {
     expect(keyState(KEY, OK.user, { ...OK.login, sessionVersion: 9 }, OK.epochHash, NOW)).toBe("ended");
     expect(keyState(KEY, { ...OK.user, loginId: "L2" }, OK.login, OK.epochHash, NOW)).toBe("ended");
     expect(keyState(KEY, OK.user, OK.login, "x".repeat(16), NOW)).toBe("ended");
+    // Review #7358: a key whose users row is turned off is refused at use, so it is not listed as working.
+    expect(keyState(KEY, { ...OK.user, isActive: false }, OK.login, OK.epochHash, NOW)).toBe("ended");
+    expect(keyState(KEY, null, OK.login, OK.epochHash, NOW)).toBe("ended");
   });
   it("cleanKeyName trims, keeps 1..60 characters, refuses control characters", () => {
     expect(cleanKeyName("  Office   PC ")).toBe("Office PC");

@@ -263,6 +263,10 @@ describe("card #1029: Test connection refuses every invalid key", () => {
     await fresh();
     await q(`UPDATE public.users SET "isActive" = false WHERE id = 'u1'`);
     expect((await ping(bearer(k.token))).status).toBe(401);
+    // Review #7358: an admin's list says it no longer works.
+    as("LADM");
+    expect((await (await keys("GET")).json()).keys.find((x: { id: string }) => x.id === k.id).state).toBe("ended");
+    as("L1");
     await q(`UPDATE public.users SET "isActive" = true WHERE id = 'u1'`);
     expect((await ping(bearer(k.token))).status).toBe(200);
   });

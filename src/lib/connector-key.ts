@@ -90,11 +90,12 @@ export function refusalText(r: Refusal | "malformed" | "unknown"): string {
 
 export type KeyState = "active" | "revoked" | "expired" | "ended";
 /** How a key is listed. "ended": no longer valid for a reason other than revoke or expiry (password
- *  changed, signed out everywhere, row relinked, a restore). */
+ *  changed, signed out everywhere, row relinked or turned off, a restore): every credential check of
+ *  keyRefusal, so a key the connector refuses is never listed as working (review #7358). */
 export function keyState(key: KeyRow, user: KeyUser, login: KeyLogin, epochHash: string, now: Date): KeyState {
   if (key.revokedAt) return "revoked";
   if (key.expiresAt.getTime() <= now.getTime()) return "expired";
-  if (!user || user.loginId !== key.loginId || !login || login.id !== key.loginId || login.sessionVersion !== key.sv || epochHash !== key.epochHash) return "ended";
+  if (!user || user.loginId !== key.loginId || !user.isActive || !login || login.id !== key.loginId || login.sessionVersion !== key.sv || epochHash !== key.epochHash) return "ended";
   return "active";
 }
 
