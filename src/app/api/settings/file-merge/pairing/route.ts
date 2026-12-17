@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { bad, readBody, stale } from "@/lib/merge-store";
 import { PairingRefused, PairingStale, actorName, listPairings, pairingText, setPairing } from "@/lib/merge-pairing";
 import { mayMerge, mergeSettingsFromRow } from "@/lib/merge-settings";
+import { listFileColumns } from "@/lib/merge-file-columns-list";
 
 // Card #993 P3b: remember ONE pairing from "Merge with a file" ("PREOP" is PRE, "Dr Baker" is AB),
 // or move it, or forget it (to: null), in one step. P3c: or remember it as "Don't import" (to:
@@ -47,7 +48,8 @@ async function handleGET() {
     const settings = mergeSettingsFromRow(await prisma.mergeSettings.findUnique({ where: { id: "default" } }) as Record<string, unknown> | null);
     if (!mayMerge(permissions, settings)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
-  const list = await prisma.$transaction((tx) => listPairings(tx), { isolationLevel: "RepeatableRead", timeout: 15_000, maxWait: 15_000 });
+  // Card #1018 L3b: and every file's remembered columns, read at the same moment (an older page ignores them).
+  const list = await prisma.$transaction(async (tx) => ({ ...(await listPairings(tx)), files: await listFileColumns(tx) }), { isolationLevel: "RepeatableRead", timeout: 15_000, maxWait: 15_000 });
   return NextResponse.json({ mayEdit: permissions.includes("settings:edit"), ...list });
 }
 

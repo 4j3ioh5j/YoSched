@@ -159,10 +159,10 @@ describe("card #1020: mockup M1c rev 2 (Save and Cancel)", () => {
   it("Save and Cancel are the Discrepancies buttons, with the count on the right (.pfoot); only for editors", () => {
     const foot = body(pairings, "{editor ? (\n          <>", "\n        ) : null}");
     expect(foot).toContain('<div className="mt-4 flex items-center gap-[10px] border-t border-[#1e293b] pt-[14px]">');
-    expect(foot).toContain('<button data-pairings-save type="button" disabled={saving || drafts.size === 0} onClick={() => void save()}');
+    expect(foot).toContain('<button data-pairings-save type="button" disabled={saving || pending === 0} onClick={() => void save()}');
     expect(foot).toContain('className="rounded-lg bg-[#2563eb] px-4 py-[9px] text-[14px] font-semibold text-white hover:bg-[#1d4ed8] disabled:opacity-45 disabled:hover:bg-[#2563eb]">Save</button>');
     expect(foot).toContain('<button data-pairings-cancel type="button" onClick={close}');
     expect(foot).toContain('className="rounded-lg bg-[#334155] px-4 py-[9px] text-[14px] font-medium text-[#e2e8f0] hover:bg-[#475569]">Cancel</button>');
-    expect(foot).toContain('<span data-pairings-left className="ml-auto text-[12px] text-[#64748b]">{saving ? "Saving…" : footText(drafts.size)}</span>');
+    expect(foot).toContain('<span data-pairings-left className="ml-auto text-[12px] text-[#64748b]">{saving ? "Saving…" : footText(pending)}</span>');
   });
 });

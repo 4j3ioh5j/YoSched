@@ -175,8 +175,10 @@ const EXCEPTIONS: { file: string; contains: string; why: string }[] = [
   { file: "src/app/schedule-grid.tsx", contains: "setCollapsedAlertSections(", why: "an Alerts section header: it opens and closes the section" },
   { file: "src/app/merge-file-dialog.tsx", contains: "setChanging(", why: "card #1018: the approved mockup draws the Export file box's Change as a link" },
   { file: "src/app/merge-more-menu.tsx", contains: "data-merge-more", why: "card #1018: the approved mockup draws the Merge dialog's More ▾ as a link" },
-  { file: "src/app/merge-pairings-dialog.tsx", contains: "text-[#fca5a5]", why: "card #1018 L3a: the approved mockup M1c draws a pairing's Remove as red text" },
+  { file: "src/app/merge-pairings-dialog.tsx", contains: '<button type="button" className="rounded text-[12px] text-[#fca5a5]', why: "card #1018 L3a: the approved mockup M1c draws a pairing's Remove as red text" },
   { file: "src/app/merge-pairings-dialog.tsx", contains: "data-pairing-undo", why: "card #1020: the approved mockup M1c rev 2 draws a removed pairing's Undo as blue text" },
+  { file: "src/app/merge-pairings-dialog.tsx", contains: "data-pairing-col-remove", why: "card #1018 L3b: a remembered column's Remove is the same red text as a pairing's (mockup M1c rows)" },
+  { file: "src/app/merge-pairings-dialog.tsx", contains: "data-pairing-col-undo", why: "card #1018 L3b: a removed column's Undo is the same blue text as a pairing's (mockup M1c rev 2)" },
 ];
 
 function appSources() {

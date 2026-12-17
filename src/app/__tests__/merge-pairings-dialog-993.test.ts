@@ -59,8 +59,9 @@ describe("the Pairings dialog", () => {
     expect(pairings).toMatch(/onClick=\{\(\) => pick\(kind, r, null\)\}>Remove<\/button>/);
     expect(pairings).toMatch(/onClick=\{\(\) => pick\(kind, r, r\.to\)\}>Undo<\/button>/);
     expect(pairings).toMatch(/onChange=\{\(v\) => pick\(kind, r, v\)\}/);
-    expect(save()).toMatch(/fetch\("\/api\/settings\/file-merge\/pairings", \{\n\s*method: "POST"/);
-    expect(save()).toContain("body: JSON.stringify({ changes }),");
+    // Card #1018 L3b: with no column Remove, the same route and body as before (saveRouteOf(0) is /pairings).
+    expect(save()).toMatch(/fetch\(saveRouteOf\(cols\.length\), \{\n\s*method: "POST"/);
+    expect(save()).toContain("body: JSON.stringify(cols.length ? { changes, columns: columnBatchOf(colDraftsRef.current) } : { changes }),");
     expect(save()).toContain("const changes = batchOf(draftsRef.current);");
     // The dialog no longer writes one pairing at a time.
     expect(pairings).not.toMatch(/method: "PUT"/);
@@ -68,7 +69,7 @@ describe("the Pairings dialog", () => {
   it("card #1020: 409 reloads the list, drops the stale rows' changes and marks them; 400 marks the refused row and keeps every change", () => {
     const s = save();
     const c409 = s.slice(s.indexOf("if (res.status === 409)"), s.indexOf("if (res.status === 400"));
-    expect(c409).toContain("await load(stale.map((x) => draftKey(x.kind, x.normalized)));");
+    expect(c409).toContain("await load(stale.map((x) => draftKey(x.kind, x.normalized)), staleCols);");
     expect(load()).toContain("for (const k of stale) kept.delete(k);");
     expect(load()).toContain("const fixed = reconcileDrafts(kept, b as List);");
     expect(load()).toContain("marked.map((k) => [k, PAIRINGS_STALE])");
@@ -84,7 +85,7 @@ describe("the Pairings dialog", () => {
     expect(pairings).toMatch(/return \(\) => \{ mounted\.current = false; seq\.current\+\+; \};/);
   });
   it("review #7304: every close reports the ledger, once; the ledger is settled before a late reply is dropped", () => {
-    expect(pairings).toContain("const close = () => { if (closed.current) return; closed.current = true; seq.current++; onClose(ledger.current.report()); };");
+    expect(pairings).toContain("const close = () => { if (closed.current) return; closed.current = true; seq.current++; onClose(ledger.current.report(), colLedger.current.report()); };");
     // The only onClose call is close's.
     expect(pairings.match(/onClose\(/g)).toHaveLength(1);
     const s = save();
@@ -111,7 +112,7 @@ describe("the Pairings dialog", () => {
     expect(pairings).toMatch(/\{!list\.mayEdit \? <p data-pairings-read-only/);
     expect(pairings).toMatch(/const editable = !!list\?\.mayEdit && !r\.conflict;/);
     expect(pick()).toMatch(/if \(!list\?\.mayEdit \|\| saving \|\| r\.conflict\) return;/);
-    expect(save()).toMatch(/if \(!list\?\.mayEdit \|\| saving \|\| draftsRef\.current\.size === 0\) return;/);
+    expect(save()).toMatch(/if \(!list\?\.mayEdit \|\| saving \|\| draftsRef\.current\.size \+ colDraftsRef\.current\.size === 0\) return;/);
     expect(load()).toMatch(/if \(r\.status === 405\) \{ setError\(PAIRINGS_OLD_SERVER\); return; \}/);
     expect(pairings).toContain('export const PAIRINGS_OLD_SERVER = "This YoSched cannot list pairings yet.";');
   });
@@ -133,7 +134,7 @@ describe("opened from the merge dialog's More ▾", () => {
   it("the dialog ignores Escape while the list is open; closing after a change invalidates the review", () => {
     expect(dialog).toContain("useEscape(() => { if (!pairingsOpen && !historyOpen && !moreOpen && !discOpen) close(); });");
     expect(dialog).not.toMatch(/useEscape\(close\)/);
-    expect(dialog).toMatch(/<MergePairingsDialog staff=\{staff\} shiftTypes=\{shiftTypes\} onLoaded=\{pairingsLoaded\}\n\s*onClose=\{\(changed\) => \{ setPairingsOpen\(false\); if \(changed\.length\) forgetPairings\(changed\); \}\} \/>/);
+    expect(dialog).toMatch(/<MergePairingsDialog staff=\{staff\} shiftTypes=\{shiftTypes\} onLoaded=\{pairingsLoaded\}\n\s*onClose=\{\(changed, removed\) => \{ setPairingsOpen\(false\); if \(changed\.length\) forgetPairings\(changed\); if \(removed\.length\) forgetColumns\(removed\); \}\} \/>/);
     // Review #7143 W1: the upload's own choices for those texts and the stale remembered copies go too.
     const f = body(dialog, "const forgetPairings = ", "\n  };");
     expect(f).toContain("invalidate();");

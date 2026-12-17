@@ -145,3 +145,92 @@ export async function settleReply(
   ledger.settle(token, res.ok ? "saved" : refusedStatuses.includes(res.status) && body ? "refused" : "unknown");
   return { body, stale };
 }
+
+/* ---- Card #1018 L3b: the Columns section (each file's remembered column and date answers). ---- */
+
+/** A remembered column row as the list shows it (GET /pairing `files[].columns[]`). */
+export type ColumnRowView = { id: string; role: "column" | "date"; header: string; normalized: string; updatedAt: string };
+export type FileColumnsView = { id: string; name: string; columns: readonly ColumnRowView[] };
+/** A Remove not saved yet: the row's id and the updatedAt it showed when Remove was pressed (never newer). */
+export type ColumnDraft = { id: string; fileId: string; role: "column" | "date"; normalized: string; updatedAt: string };
+export type ColumnDrafts = ReadonlyMap<string, ColumnDraft>;
+/** What a Save removed (or may have): the Import dialog forgets its own answer for each (review #7416 W2). */
+export type RemovedColumn = { role: "column" | "date"; normalized: string };
+
+/** Remove (on) or Undo (off) for one row. Returns a new map. */
+export function columnDraftAfter(drafts: ColumnDrafts, fileId: string, row: ColumnRowView, on: boolean): Map<string, ColumnDraft> {
+  const out = new Map(drafts);
+  if (on) out.set(row.id, { id: row.id, fileId, role: row.role, normalized: row.normalized, updatedAt: row.updatedAt });
+  else out.delete(row.id);
+  return out;
+}
+
+/** The `columns` one Save sends. */
+export function columnBatchOf(drafts: ColumnDrafts): { id: string; updatedAt: string }[] {
+  return [...drafts.values()].map((d) => ({ id: d.id, updatedAt: d.updatedAt }));
+}
+
+/** Where a Save goes: the Shifts/Staff-only Save keeps POST /pairings; any Remove of a column goes to the
+ *  new route (an older server answers 404 there and saves nothing). */
+export function saveRouteOf(columnDrafts: number): string {
+  return columnDrafts > 0 ? "/api/settings/file-merge/pairings-columns" : "/api/settings/file-merge/pairings";
+}
+
+/** After a reload: a draft whose row is gone was saved (or removed elsewhere: either way it is gone); one
+ *  whose row still shows the updatedAt it was made on stays; any other is dropped and its row marked. */
+export function reconcileColumnDrafts(drafts: ColumnDrafts, files: readonly FileColumnsView[] | undefined): { drafts: Map<string, ColumnDraft>; stale: string[] } {
+  const rows = new Map<string, ColumnRowView>();
+  for (const f of files ?? []) for (const r of f.columns) rows.set(r.id, r);
+  const out = new Map<string, ColumnDraft>();
+  const stale: string[] = [];
+  for (const [id, d] of drafts) {
+    const r = rows.get(id);
+    if (!r) continue;
+    if (r.updatedAt === d.updatedAt) out.set(id, d);
+    else stale.push(id);
+  }
+  return { drafts: out, stale };
+}
+
+/** How a Save's reply settles a ledger: saved, refused (a known refusal: nothing saved), or unknown. */
+export function replyOutcome(res: { ok: boolean; status: number }, body: unknown, refusedStatuses: readonly number[]): "saved" | "refused" | "unknown" {
+  return res.ok ? "saved" : refusedStatuses.includes(res.status) && body ? "refused" : "unknown";
+}
+
+/** As SaveLedger, for column removals: every row a Save removed or may have removed, for the dialog's life. */
+export class ColumnLedger {
+  private taken = new Map<string, RemovedColumn>();
+  private onTheWay = new Map<number, Map<string, RemovedColumn>>();
+  private next = 0;
+  start(drafts: readonly ColumnDraft[]): number {
+    const token = ++this.next;
+    this.onTheWay.set(token, new Map(drafts.map((d) => [d.id, { role: d.role, normalized: d.normalized }])));
+    return token;
+  }
+  settle(token: number, outcome: "saved" | "refused" | "unknown"): void {
+    const rows = this.onTheWay.get(token);
+    if (!rows) return;
+    this.onTheWay.delete(token);
+    if (outcome !== "refused") for (const [id, r] of rows) this.taken.set(id, r);
+  }
+  report(): RemovedColumn[] {
+    const all = new Map(this.taken);
+    for (const rows of this.onTheWay.values()) for (const [id, r] of rows) all.set(id, r);
+    return [...all.values()];
+  }
+}
+
+const normH = (t: string) => t.normalize("NFC").trim().replace(/\s+/g, " ").toUpperCase();
+
+/** Review #7416 W2: the Import dialog's own answers would put a removed answer back on its next Show:
+ *  drop its column choice for every removed header, and its date choices when a date answer went. */
+export function forgetRemovedColumns<C>(
+  columns: Readonly<Record<string, C>>, dateCols: Readonly<Record<string, number>>, removed: readonly RemovedColumn[],
+): { columns: Record<string, C>; dateCols: Record<string, number> } {
+  const heads = new Set(removed.filter((r) => r.role === "column").map((r) => normH(r.normalized)));
+  const date = removed.some((r) => r.role === "date");
+  return {
+    columns: Object.fromEntries(Object.entries(columns).filter(([h]) => !heads.has(normH(h)))),
+    dateCols: date ? {} : { ...dateCols },
+  };
+}

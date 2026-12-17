@@ -14,6 +14,14 @@
  * the changes; the dim area does nothing while one can be made. Every close names every text a Save
  * took or may have taken (SaveLedger, review #7304), so the Merge dialog forgets its own choice for each.
  * People who can't edit Settings see the list only, with Done.
+ *
+ * Card #1018 L3b: a third section, Columns: each file's remembered column and date answers (card #1021),
+ * one sub-heading per file, rows `"HEADER" → what it is read as`. Only Remove is offered (struck through
+ * with Undo until Save). A Save with any Remove goes to POST /pairings-columns with the Shifts and Staff
+ * changes (all or none; an older server answers 404 and saves nothing); one without keeps POST /pairings.
+ * Each Remove keeps the updatedAt its row showed (a Show that changed the row after → 409, marked). Every
+ * close also names every column a Save removed or may have removed (ColumnLedger), so the Import dialog
+ * forgets its own answer for each (review #7416 W2).
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useEscape } from "@/lib/use-escape";
@@ -23,8 +31,13 @@ import { useTimeZone } from "./time-zone-provider";
 import { PairSelect } from "./pair-select";
 import type { PairingRow } from "@/lib/merge-pairing";
 import type { ChangedPairing } from "@/lib/merge-reconcile";
-import { SaveLedger, batchOf, settleReply, draftAfterPick, draftKey, footText, reconcileDrafts, type Draft } from "@/lib/merge-pairings-drafts";
-type List = { mayEdit: boolean; codes: PairingRow[]; names: PairingRow[] };
+import {
+  ColumnLedger, SaveLedger, batchOf, columnBatchOf, columnDraftAfter, draftAfterPick, draftKey, footText, reconcileColumnDrafts, reconcileDrafts,
+  replyOutcome, saveRouteOf, settleReply, type ColumnDraft, type Draft, type RemovedColumn,
+} from "@/lib/merge-pairings-drafts";
+import type { FileColumns, FileColumnRow } from "@/lib/merge-file-columns-list";
+/** `files`: card #1018 L3b; an older server sends none. */
+type List = { mayEdit: boolean; codes: PairingRow[]; names: PairingRow[]; files?: FileColumns[] };
 type Kind = "code" | "name";
 
 /** Card #1018 L3a: the mockup's .pr row, and .pr.new for a row made in the last 10 minutes. */
@@ -76,6 +89,14 @@ export const PAIRINGS_OLD_SERVER_SAVE = "This YoSched cannot save pairings toget
 export const PAIRINGS_SAVE_UNKNOWN = "No answer from the server. The list was reloaded to show what was saved.";
 /** Statuses after which nothing was saved; any other failure may have been (SaveLedger "unknown"). */
 export const PAIRINGS_REFUSED_STATUSES: readonly number[] = [400, 403, 404, 405, 409];
+/** Card #1018 L3b: the server lists no remembered columns (older than this page). */
+export const PAIRINGS_COLUMNS_OLD_SERVER = "This YoSched cannot list remembered columns yet.";
+/** Card #1018 L3b: a column row's note key (its row id; never a pairing key, which has "code|"/"name|"). */
+export const columnNoteKey = (id: string) => `column|${id}`;
+/** Card #1018 L3b: the column's stamp: when it was last answered (who is not stored). */
+export function columnStampText(r: Pick<FileColumnRow, "updatedAt">, now: Date, zone: string): string {
+  return isNewPairing(r.updatedAt, now) ? stampText({ createdAt: r.updatedAt, createdBy: null }, now, zone) : whenText(r.updatedAt, now, zone);
+}
 export const PAIRINGS_CONFLICT = "Remembered for more than one person: fix it in Settings › File import.";
 /** The owner of a row is not among the codes/initials this page has (a select must never show another). */
 export const PAIRINGS_NOT_HERE = "(not on this page)";
@@ -98,12 +119,52 @@ export function pairingMenu(to: string | null, choices: readonly { id: string; l
   ];
 }
 
+/** Card #1018 L3b: the Columns section: each file's remembered columns, one sub-heading per file. Only
+ *  Remove (with Undo) is offered: a column is answered in Import, not here. `removed`: the Removes not
+ *  saved yet (row ids); `notes`: by columnNoteKey. Read-only (editor false): no buttons. */
+export function PairingsColumns({ files, removed, editor, saving, now, zone, notes, onRemove }: {
+  files: readonly FileColumns[] | undefined;
+  removed: ReadonlyMap<string, unknown>;
+  editor: boolean; saving: boolean; now: Date; zone: string;
+  notes: Readonly<Record<string, string>>;
+  onRemove: (fileId: string, r: FileColumnRow, on: boolean) => void;
+}) {
+  return (
+    <section data-pairings-section="column">
+      <h3 className="mb-1.5 mt-[14px] text-[12px] font-semibold uppercase tracking-[.04em] text-[#94a3b8]">Columns</h3>
+      {files === undefined ? <p data-pairings-columns-old className="text-[12px] text-[#64748b]">{PAIRINGS_COLUMNS_OLD_SERVER}</p>
+        : files.length === 0 ? <p className="text-[12px] text-[#64748b]">None remembered.</p>
+        : files.map((f) => (
+          <div key={f.id} data-pairings-file={f.id}>
+            <h4 className="mb-0.5 mt-2 truncate text-[12px] font-semibold text-[#cbd5e1]" title={f.name}>{f.name}</h4>
+            {f.columns.map((r) => {
+              const k = columnNoteKey(r.id);
+              const gone = removed.has(r.id);
+              const fresh = isNewPairing(r.updatedAt, now);
+              return (
+                <div key={r.id} data-pairing-row="column" data-pairing-new={fresh || undefined} data-pairing-draft={gone ? "removed" : undefined} className={`${PR} ${!gone && fresh ? PR_NEW : PR_OLD}`}>
+                  <span className={`w-[110px] shrink-0 truncate font-bold ${gone ? GONE : ""}`} title={`"${r.header}"`}>&quot;{r.header}&quot;</span>
+                  <span aria-hidden="true" className="text-[#64748b]">→</span>
+                  <span data-pairing-answer className={`${gone ? GONE : ""} ${r.gone ? "italic text-[#94a3b8]" : ""}`}>{r.answer}</span>
+                  <span data-pairing-stamp className="flex-1 text-[12px] text-[#64748b]"><span className={gone ? GONE : undefined}>{columnStampText(r, now, zone)}</span></span>
+                  {editor && gone ? <button type="button" data-pairing-col-undo className="rounded text-[12px] text-[#93c5fd] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-40" disabled={saving} onClick={() => onRemove(f.id, r, false)}>Undo</button> : null}
+                  {editor && !gone ? <button type="button" data-pairing-col-remove className="rounded text-[12px] text-[#fca5a5] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-40" disabled={saving} onClick={() => onRemove(f.id, r, true)}>Remove</button> : null}
+                  {notes[k] ? <span data-pairing-note className="basis-full text-[12px] text-[#fbbf24]">{notes[k]}</span> : null}
+                </div>
+              );
+            })}
+          </div>
+        ))}
+    </section>
+  );
+}
+
 export default function MergePairingsDialog({ staff, shiftTypes, onClose, onLoaded }: {
   staff: readonly { id: string; initials: string }[];
   shiftTypes: readonly { id: string; code: string }[];
   /** Every text a Save here took or may have taken (empty: none): the merge dialog forgets its own
    *  choices for them and its review is stale. */
-  onClose: (changed: ChangedPairing[]) => void;
+  onClose: (changed: ChangedPairing[], removedColumns: RemovedColumn[]) => void;
   /** How many texts the list holds, after each load. */
   onLoaded?: (count: number) => void;
 }) {
@@ -116,18 +177,24 @@ export default function MergePairingsDialog({ staff, shiftTypes, onClose, onLoad
   const [drafts, setDraftsState] = useState<ReadonlyMap<string, Draft>>(() => new Map());
   const draftsRef = useRef<ReadonlyMap<string, Draft>>(drafts);
   const setDrafts = (d: ReadonlyMap<string, Draft>) => { draftsRef.current = d; setDraftsState(d); };
+  /** Card #1018 L3b: the column Removes not saved yet, keyed by row id (mirrored in a ref, as drafts). */
+  const [colDrafts, setColDraftsState] = useState<ReadonlyMap<string, ColumnDraft>>(() => new Map());
+  const colDraftsRef = useRef<ReadonlyMap<string, ColumnDraft>>(colDrafts);
+  const setColDrafts = (d: ReadonlyMap<string, ColumnDraft>) => { colDraftsRef.current = d; setColDraftsState(d); };
   /** Taken once per load, with the list: rows do not change while the dialog is open. */
   const [now, setNow] = useState(() => new Date(0));
   const { zone } = useTimeZone();
   const seq = useRef(0);
   const mounted = useRef(true);
   const ledger = useRef(new SaveLedger());
+  const colLedger = useRef(new ColumnLedger());
   const onLoadedRef = useRef(onLoaded);
   useEffect(() => { onLoadedRef.current = onLoaded; });
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; seq.current++; }; }, []);
 
-  /** Load the list; then every draft is checked against it, and `stale` rows (a 409's) lose theirs. */
-  const load = useCallback(async (stale: readonly string[] = []) => {
+  /** Load the list; then every draft is checked against it, and `stale` rows (a 409's) lose theirs
+   *  (`staleColumns`: column row ids). */
+  const load = useCallback(async (stale: readonly string[] = [], staleColumns: readonly string[] = []) => {
     const my = ++seq.current;
     try {
       const r = await fetch("/api/settings/file-merge/pairing");
@@ -143,7 +210,11 @@ export default function MergePairingsDialog({ staff, shiftTypes, onClose, onLoad
       for (const k of stale) kept.delete(k);
       const fixed = reconcileDrafts(kept, b as List);
       setDrafts(fixed.drafts);
-      const marked = [...new Set([...stale, ...fixed.stale])];
+      const keptCols = new Map(colDraftsRef.current);
+      for (const id of staleColumns) keptCols.delete(id);
+      const fixedCols = reconcileColumnDrafts(keptCols, (b as List).files);
+      setColDrafts(fixedCols.drafts);
+      const marked = [...new Set([...stale, ...fixed.stale, ...[...staleColumns, ...fixedCols.stale].map(columnNoteKey)])];
       if (marked.length) setRowNote((n) => ({ ...n, ...Object.fromEntries(marked.map((k) => [k, PAIRINGS_STALE])) }));
       onLoadedRef.current?.((b as List).codes.length + (b as List).names.length);
     } catch (e) {
@@ -156,7 +227,7 @@ export default function MergePairingsDialog({ staff, shiftTypes, onClose, onLoad
    *  report on unmount: the only unmount without a close is the parent going away with its choices,
    *  and a report from an effect cleanup would close the dialog when React replays effects. */
   const closed = useRef(false);
-  const close = () => { if (closed.current) return; closed.current = true; seq.current++; onClose(ledger.current.report()); };
+  const close = () => { if (closed.current) return; closed.current = true; seq.current++; onClose(ledger.current.report(), colLedger.current.report()); };
   useEscape(close);
 
   const rowKey = (kind: Kind, r: PairingRow) => draftKey(kind, r.normalized);
@@ -168,23 +239,37 @@ export default function MergePairingsDialog({ staff, shiftTypes, onClose, onLoad
     setSaveError(null);
   }
 
+  /** Card #1018 L3b: Remove (on) or Undo (off) for one remembered column. */
+  function removeColumn(fileId: string, r: FileColumnRow, on: boolean) {
+    if (!list?.mayEdit || saving) return;
+    setColDrafts(columnDraftAfter(colDraftsRef.current, fileId, r, on));
+    const k = columnNoteKey(r.id);
+    setRowNote((n) => { const c = { ...n }; delete c[k]; return c; });
+    setSaveError(null);
+  }
+
   async function save() {
-    if (!list?.mayEdit || saving || draftsRef.current.size === 0) return;
+    if (!list?.mayEdit || saving || draftsRef.current.size + colDraftsRef.current.size === 0) return;
     const changes = batchOf(draftsRef.current);
+    const cols = [...colDraftsRef.current.values()];
     const token = ledger.current.start([...draftsRef.current.values()].map((d) => ({ kind: d.kind, normalized: d.normalized })));
+    const colToken = colLedger.current.start(cols);
     const my = ++seq.current;
     setSaving(true);
     setRowNote({});
     setSaveError(null);
     let res: Response;
     try {
-      res = await fetch("/api/settings/file-merge/pairings", {
+      // Card #1018 L3b: with no column Remove, the same request as before; with one, the new route
+      // (never /pairings: an older server would ignore the columns there and answer OK).
+      res = await fetch(saveRouteOf(cols.length), {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ changes }),
+        body: JSON.stringify(cols.length ? { changes, columns: columnBatchOf(colDraftsRef.current) } : { changes }),
       });
     } catch {
       // No answer: it may have been saved. Its texts count as changed for good (review #7304).
       ledger.current.settle(token, "unknown");
+      colLedger.current.settle(colToken, "unknown");
       if (my !== seq.current || !mounted.current) return;
       setSaving(false);
       setSaveError(PAIRINGS_SAVE_UNKNOWN);
@@ -195,12 +280,16 @@ export default function MergePairingsDialog({ staff, shiftTypes, onClose, onLoad
     // body is read before the batch settles (card #1023), and a 409's rows count as changed elsewhere
     // (review #7307): the Merge dialog's own choices for them are stale too.
     const { body: b, stale } = await settleReply(ledger.current, token, res, PAIRINGS_REFUSED_STATUSES);
+    colLedger.current.settle(colToken, replyOutcome(res, b, PAIRINGS_REFUSED_STATUSES));
+    const staleCols = res.status === 409 && b && Array.isArray(b.stale)
+      ? (b.stale as unknown[]).flatMap((x) => { const r = x as { kind?: unknown; id?: unknown } | null; return r?.kind === "column" && typeof r.id === "string" ? [r.id] : []; })
+      : [];
     if (my !== seq.current || !mounted.current) return;
     setSaving(false);
     if (res.ok) { close(); return; }
     if (res.status === 409) {
       setSaveError(b?.error ?? PAIRINGS_STALE);
-      await load(stale.map((x) => draftKey(x.kind, x.normalized)));
+      await load(stale.map((x) => draftKey(x.kind, x.normalized)), staleCols);
       return;
     }
     if (res.status === 400 && b?.refused) { setRowNote({ [draftKey(b.refused.kind, b.refused.normalized)]: b.error ?? `The server answered ${res.status}.` }); return; }
@@ -238,6 +327,8 @@ export default function MergePairingsDialog({ staff, shiftTypes, onClose, onLoad
     </section>
   );
 
+  const pending = drafts.size + colDrafts.size;
+
   return (
     <div data-print-hide className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50" onClick={editor ? undefined : close}>
       {/* Card #1018 L3a: the approved mockup M1c, in the M1 box (L1); card #1020: rev 2's Save and Cancel. */}
@@ -254,6 +345,7 @@ export default function MergePairingsDialog({ staff, shiftTypes, onClose, onLoad
               {!list.mayEdit ? <p data-pairings-read-only className="mt-2 text-[12px] text-[#64748b]">{PAIRINGS_READ_ONLY}</p> : null}
               {section("code", list.codes)}
               {section("name", list.names)}
+              <PairingsColumns files={list.files} removed={colDrafts} editor={editor} saving={saving} now={now} zone={zone} notes={rowNote} onRemove={removeColumn} />
             </>
           ) : null}
         </div>
@@ -261,11 +353,11 @@ export default function MergePairingsDialog({ staff, shiftTypes, onClose, onLoad
           <>
             {saveError ? <p data-pairings-save-error className="mt-3 text-[12px] text-[#fbbf24]">{saveError}</p> : null}
             <div className="mt-4 flex items-center gap-[10px] border-t border-[#1e293b] pt-[14px]">
-              <button data-pairings-save type="button" disabled={saving || drafts.size === 0} onClick={() => void save()}
+              <button data-pairings-save type="button" disabled={saving || pending === 0} onClick={() => void save()}
                 className="rounded-lg bg-[#2563eb] px-4 py-[9px] text-[14px] font-semibold text-white hover:bg-[#1d4ed8] disabled:opacity-45 disabled:hover:bg-[#2563eb]">Save</button>
               <button data-pairings-cancel type="button" onClick={close}
                 className="rounded-lg bg-[#334155] px-4 py-[9px] text-[14px] font-medium text-[#e2e8f0] hover:bg-[#475569]">Cancel</button>
-              <span data-pairings-left className="ml-auto text-[12px] text-[#64748b]">{saving ? "Saving…" : footText(drafts.size)}</span>
+              <span data-pairings-left className="ml-auto text-[12px] text-[#64748b]">{saving ? "Saving…" : footText(pending)}</span>
             </div>
           </>
         ) : null}

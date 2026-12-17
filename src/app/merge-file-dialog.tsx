@@ -13,6 +13,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useEscape } from "@/lib/use-escape";
 import MergePairingsDialog from "./merge-pairings-dialog";
+import { forgetRemovedColumns, type RemovedColumn } from "@/lib/merge-pairings-drafts";
 import { MergeDiscrepanciesDialog } from "./merge-discrepancies-dialog";
 import { MergeHistoryDialog } from "./merge-history";
 import type { ReviewPick } from "@/lib/merge-review";
@@ -256,6 +257,15 @@ export function MergeFileDialog({ onClose, onStaged, onFormStale, onMergeForm, o
     setNames(r.names);
     setColumns(r.columns);
     setKept(r.kept);
+  };
+
+  /** Card #1018 L3b (review #7416 W2): Pairings removed (or may have removed) these remembered columns.
+   *  This upload's own answers for them would put them back on Show: forget those; review again first. */
+  const forgetColumns = (removed: readonly RemovedColumn[]) => {
+    invalidate();
+    const r = forgetRemovedColumns(columns, dateCols, removed);
+    setColumns(r.columns);
+    setDateCols(r.dateCols);
   };
 
   /** Card #993 P1: a month, mode, year or date choice. It drops a pending review first, as the
@@ -806,7 +816,7 @@ export function MergeFileDialog({ onClose, onStaged, onFormStale, onMergeForm, o
 
         {pairingsOpen && (
           <MergePairingsDialog staff={staff} shiftTypes={shiftTypes} onLoaded={pairingsLoaded}
-            onClose={(changed) => { setPairingsOpen(false); if (changed.length) forgetPairings(changed); }} />
+            onClose={(changed, removed) => { setPairingsOpen(false); if (changed.length) forgetPairings(changed); if (removed.length) forgetColumns(removed); }} />
         )}
         {/* Card #993 P5-3: the history window the FM bar opens too; an Undo drops what was read here. */}
         {historyOpen && (
