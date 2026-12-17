@@ -75,8 +75,8 @@ export type SentUi = {
 /** Card #1029 S2 (review #7370: testable without rendering): the dialog's reads of the sent workbook. One
  *  sequence for meta and bytes: `read`, `take`, `cancel` (a hand-picked file, close) and `dispose` (the
  *  dialog unmounted) each end the read on its way; an answer is used only while its own read is the newest.
- *  So a late answer never draws an old line, and `take` resolves to a File only while it is still the
- *  newest: the caller hands it to the hand picker's own pickFile, so every merge step runs unchanged code. */
+ *  So a late answer never draws an old line, and `take` hands the File to `pick` (the hand picker's own
+ *  pickFile, so every merge step runs unchanged code) synchronously, only while it is still the newest. */
 export function sentController(fetchFn: (url: string, init?: RequestInit) => Promise<Response>, ui: SentUi) {
   let seq = 0;
   let disposed = false;
@@ -93,29 +93,30 @@ export function sentController(fetchFn: (url: string, init?: RequestInit) => Pro
       if (current(my)) ui.setSent(null); // the line is only an offer: the hand picker still works
     }
   }
-  async function take(shown: SentMeta): Promise<File | null> {
+  async function take(shown: SentMeta, pick: (file: File) => void): Promise<void> {
     const my = ++seq;
     ui.setBusy(true);
     ui.error(null);
     try {
       const r = await fetchFn(SENT_BYTES_URL, { cache: "no-store" });
       const got = await loadSentFile(r, shown);
-      if (!current(my)) return null;
+      if (!current(my)) return;
       ui.setBusy(false);
-      if (got.kind === "file") return got.file;
+      // Review #7377: `pick` runs here, in the same step as the check above, never in a later .then: a hand
+      // pick or close queued after the check cannot come between them.
+      if (got.kind === "file") return pick(got.file);
       if (got.kind === "changed") {
         ui.notice("A newer workbook arrived from your spreadsheet. Check the name and choose Use it again.");
         void read();
-        return null;
+        return;
       }
       if (got.gone) ui.setSent(null);
       ui.error(got.message);
-      return null;
+      return;
     } catch (e) {
-      if (!current(my)) return null;
+      if (!current(my)) return;
       ui.setBusy(false);
       ui.error(e instanceof Error ? e.message : "Could not load the workbook sent from your spreadsheet.");
-      return null;
     }
   }
   /** A hand-picked file or close: whatever read is on its way is dropped. */

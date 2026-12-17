@@ -28,6 +28,12 @@ function ui() {
   return { log, ui: { setSent: (m: SentMeta | null) => { log.sent.push(m); }, setBusy: (b: boolean) => { log.busy.push(b); }, notice: (t: string) => { log.notices.push(t); }, error: (t: string | null) => { log.errors.push(t); } } };
 }
 const tick = () => new Promise((r) => setTimeout(r, 0));
+/** Use it as the dialog runs it: the File goes to `pick` (pickFile); resolves to what was picked, or null. */
+async function takeVia(c: ReturnType<typeof sentController>, m: SentMeta): Promise<File | null> {
+  let picked: File | null = null;
+  await c.take(m, (f) => { picked = f; });
+  return picked;
+}
 
 describe("card #1029 S2: the dialog's sent-workbook reads (interaction)", () => {
   it("open draws the line from the meta answer; Use it resolves to the File the line showed", async () => {
@@ -39,7 +45,7 @@ describe("card #1029 S2: the dialog's sent-workbook reads (interaction)", () => 
     f.calls[0].release(metaReply(metaOf(A, "Rota.xlsx")));
     await opened;
     expect(u.log.sent.at(-1)).toMatchObject({ name: "Rota.xlsx", sha256: sha(A) });
-    const took = c.take(metaOf(A, "Rota.xlsx"));
+    const took = takeVia(c, metaOf(A, "Rota.xlsx"));
     expect(f.calls[1].url).toBe(SENT_BYTES_URL);
     expect(u.log.busy.at(-1)).toBe(true);
     f.calls[1].release(bytesReply(A, "Rota.xlsx"));
@@ -53,7 +59,7 @@ describe("card #1029 S2: the dialog's sent-workbook reads (interaction)", () => 
     const f = heldFetch();
     const u = ui();
     const c = sentController(f.fetchFn, u.ui);
-    const took = c.take(metaOf(A, "Rota.xlsx"));
+    const took = takeVia(c, metaOf(A, "Rota.xlsx"));
     c.cancel(); // pickFile of a hand-chosen file
     const before = JSON.stringify(u.log);
     f.calls[0].release(bytesReply(A, "Rota.xlsx"));
@@ -66,7 +72,7 @@ describe("card #1029 S2: the dialog's sent-workbook reads (interaction)", () => 
     const u = ui();
     const c = sentController(f.fetchFn, u.ui);
     const opened = c.open();
-    const took = c.take(metaOf(A, "Rota.xlsx"));
+    const took = takeVia(c, metaOf(A, "Rota.xlsx"));
     c.cancel(); // close
     c.dispose(); // unmount
     const before = JSON.stringify(u.log);
@@ -75,6 +81,33 @@ describe("card #1029 S2: the dialog's sent-workbook reads (interaction)", () => 
     await opened;
     expect(await took).toBeNull();
     expect(JSON.stringify(u.log)).toBe(before);
+  });
+
+  it("review #7377: a cancel queued right after the controller's last check never lets the File be picked after it", async () => {
+    // The old take() resolved a File and the dialog picked it in a later .then: a hand pick or close queued
+    // between the two still let pickFile run. setBusy(false) runs just after the check, so the cancel is
+    // queued from there, 0..5 microtasks later: a pick may come before the cancel, never after it.
+    for (let k = 0; k <= 5; k++) {
+      const f = heldFetch();
+      const order: string[] = [];
+      let cancelled: Promise<void> | null = null;
+      const c = sentController(f.fetchFn, {
+        ...ui().ui,
+        setBusy: (b) => {
+          if (b || cancelled) return; // only the check's own setBusy(false); cancel() calls it too
+          let p: Promise<void> = Promise.resolve();
+          for (let i = 0; i < k; i++) p = p.then(() => undefined);
+          cancelled = p.then(() => { c.cancel(); order.push("cancel"); });
+        },
+      });
+      const took = c.take(metaOf(A, "Rota.xlsx"), () => { order.push("pick"); });
+      f.calls[0].release(bytesReply(A, "Rota.xlsx"));
+      await took;
+      await cancelled;
+      await tick();
+      expect(order).toContain("cancel");
+      expect({ k, after: order.slice(order.indexOf("cancel")) }).toEqual({ k, after: ["cancel"] });
+    }
   });
 
   it("an older meta answer arriving after a newer read never draws the old line", async () => {
@@ -94,7 +127,7 @@ describe("card #1029 S2: the dialog's sent-workbook reads (interaction)", () => 
     const f = heldFetch();
     const u = ui();
     const c = sentController(f.fetchFn, u.ui);
-    const took = c.take(metaOf(A, "Rota.xlsx"));
+    const took = takeVia(c, metaOf(A, "Rota.xlsx"));
     const reread = c.read();
     f.calls[1].release(metaReply(metaOf(A, "Rota.xlsx")));
     await reread;
@@ -106,7 +139,7 @@ describe("card #1029 S2: the dialog's sent-workbook reads (interaction)", () => 
     const f = heldFetch();
     const u = ui();
     const c = sentController(f.fetchFn, u.ui);
-    const took = c.take(metaOf(A, "Rota.xlsx"));
+    const took = takeVia(c, metaOf(A, "Rota.xlsx"));
     f.calls[0].release(bytesReply(B, "Newer.xlsx"));
     expect(await took).toBeNull();
     expect(u.log.notices.at(-1)).toMatch(/A newer workbook arrived/);
@@ -121,13 +154,13 @@ describe("card #1029 S2: the dialog's sent-workbook reads (interaction)", () => 
     const f = heldFetch();
     const u = ui();
     const c = sentController(f.fetchFn, u.ui);
-    const took = c.take(metaOf(A, "Rota.xlsx"));
+    const took = takeVia(c, metaOf(A, "Rota.xlsx"));
     f.calls[0].release(new Response(JSON.stringify({ error: "Nothing sent from your spreadsheet is waiting" }), { status: 404 }));
     expect(await took).toBeNull();
     expect(u.log.sent.at(-1)).toBeNull();
     expect(u.log.errors.at(-1)).toMatch(/Nothing sent/);
     const n = u.log.sent.length;
-    const again = c.take(metaOf(A, "Rota.xlsx"));
+    const again = takeVia(c, metaOf(A, "Rota.xlsx"));
     f.calls[1].fail(new Error("offline"));
     expect(await again).toBeNull();
     expect(u.log.sent.length).toBe(n);
@@ -159,8 +192,9 @@ const body = (start: string, end: string) => {
 };
 
 describe("card #1029 S2: the dialog's wiring to the controller", () => {
-  it("Use it hands the File to pickFile, the hand picker's own path", () => {
-    expect(src).toMatch(/<button type="button" data-merge-sent-use[^>]*onClick=\{\(\) => void sentCtl\.take\(sent\)\.then\(\(f\) => \{ if \(f\) pickFile\(f\); \}\)\}/);
+  it("Use it hands the File to pickFile, the hand picker's own path, inside the controller's own check", () => {
+    expect(src).toMatch(/<button type="button" data-merge-sent-use[^>]*onClick=\{\(\) => void sentCtl\.take\(sent, pickFile\)\}/);
+    expect(src).not.toMatch(/sentCtl\.take\([^)]*\)\.then/);
   });
   it("a hand-picked file and close cancel a read on its way; mount opens, unmount disposes", () => {
     expect(body("function pickFile(", "\n  }\n")).toMatch(/sentCtl\.cancel\(\)/);

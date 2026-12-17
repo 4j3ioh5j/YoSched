@@ -708,7 +708,7 @@ export function MergeFileDialog({ onClose, onStaged, onPreview, onMergeForm, onU
             <div data-merge-sent className="mt-1.5 flex items-center gap-2 text-[12px] text-[#94a3b8]">
               <span className="min-w-0 truncate" title={sent.name}>Sent from your spreadsheet: <span className="text-[#cbd5e1]">{sent.name}</span> · {sentWhen(sent.sentAt, zone)}</span>
               <button type="button" data-merge-sent-use className="ml-auto shrink-0 rounded-md bg-[#334155] px-2 py-0.5 text-[12px] font-medium text-[#cbd5e1] hover:bg-[#475569] disabled:opacity-50"
-                disabled={sentBusy} onClick={() => void sentCtl.take(sent).then((f) => { if (f) pickFile(f); })}>{sentBusy ? "Loading…" : "Use it"}</button>
+                disabled={sentBusy} onClick={() => void sentCtl.take(sent, pickFile)}>{sentBusy ? "Loading…" : "Use it"}</button>
             </div>
           )}
         </div>
