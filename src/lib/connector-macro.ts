@@ -53,12 +53,26 @@ export function macroAddress(origin: string, path: string): string | null {
 /** A VBA string literal's inside: a quote is doubled. */
 const vbaText = (s: string) => s.replace(/"/g, '""');
 
+/** Card #1042: the computer the macro file is made for. Only the header a person reads differs; the code is the same
+ *  module either way (a file made on one computer still runs on the other). */
+export type MacroPlatform = "windows" | "mac";
+
+/** Card #1042 (owner, 2026-12-18): the header names only the person's own computer, and says plainly that this is code. */
+const headerText = (platform: MacroPlatform) => platform === "mac"
+  ? { excel: "desktop Excel for Mac", macros: "Tools > Macro > Macros" }
+  : { excel: "desktop Excel on Windows", macros: "Alt+F8" };
+
 /** The module's head: comments, Option Explicit, the Mac's one C declaration, the constants and the module state. */
-const headVba = (address: string) => String.raw`Attribute VB_Name = "YoSchedConnector"
-' YoSched spreadsheet connector (desktop Excel on Windows or Mac).
+const headVba = (address: string, platform: MacroPlatform) => String.raw`Attribute VB_Name = "YoSchedConnector"
+' YoSched spreadsheet connector (${headerText(platform).excel}).
 ' Made by YoSched for the schedule at: ${address}
 '
-' Set up once: run YoSchedSetup (Windows: Alt+F8; Mac: Tools > Macro > Macros) and paste your connector key.
+' What this is: a macro, which is code that runs in Excel on this computer. It sends your schedule workbook to
+' YoSched over the internet and, with Get, writes YoSched's cells into that workbook. If your workplace has rules
+' about macros or running code, check with IT before you use it. You don't need it: Import and Export in YoSched
+' do the same by hand, without a macro.
+'
+' Set up once: run YoSchedSetup (${headerText(platform).macros}) and paste your connector key.
 ' It tests the connection and adds a sheet named YoSched with buttons to this workbook:
 '   Test connection  says which schedule and person the key reaches.
 '   Send to YoSched  sends a copy of your schedule workbook (as .xlsx, without macros); open Import in YoSched and
@@ -69,8 +83,8 @@ const headVba = (address: string) => String.raw`Attribute VB_Name = "YoSchedConn
 ' copy of the address and the key (from the Macros list; the key still works in YoSched until it is revoked there).
 Option Explicit
 
-' Card #1041: on a Mac, calls to YoSched go through the Mac's own curl, started with libc's system().
 #If Mac Then
+' Card #1041: on a Mac, calls to YoSched go through the Mac's own curl, started with libc's system().
 Private Declare PtrSafe Function yos_system Lib "/usr/lib/libc.dylib" Alias "system" (ByVal command As String) As Long
 #Else
 #End If
@@ -1550,7 +1564,8 @@ End Sub
 `;
 
 /** The macro module: CRLF line ends, ASCII only (VBA reads a .bas in the system code page). */
-export function connectorMacro(address: string): string {
+export function connectorMacro(address: string, platform: MacroPlatform): string {
   if (macroAddress(address, "") !== address) throw new Error("The schedule's address can't be written into the macro.");
-  return [headVba(address), MAIN_VBA, GET_VBA, PLATFORM_VBA].join("\n").split("\n").join("\r\n");
+  if (platform !== "windows" && platform !== "mac") throw new Error("The macro is made for Windows or a Mac.");
+  return [headVba(address, platform), MAIN_VBA, GET_VBA, PLATFORM_VBA].join("\n").split("\n").join("\r\n");
 }

@@ -394,6 +394,12 @@ export function mayMerge(permissions: readonly string[], s: MergeSettings): bool
   return s.extraPermission === null || permissions.includes(s.extraPermission);
 }
 
+/** Card #1042 (owner, 2026-12-18): whether Connect… is in the schedule's menus: the connector on in Settings › File
+ *  import AND this person may import (the checks the connector-keys route makes). Off, it is not shown at all. */
+export function connectorMenuShown(permissions: readonly string[], s: MergeSettings): boolean {
+  return s.connectorEnabled === true && mayMerge(permissions, s);
+}
+
 /** Card #1019: per kind of difference, whether approving the file's value on the schedule (FM) needs
  *  the cell's explicit choice. Every pick but Take the file's asks: a cell set to Keep YoSched's is
  *  not staged by Show, so one reaching Approve was staged under another setting or classed otherwise

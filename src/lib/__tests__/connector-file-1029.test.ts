@@ -112,7 +112,7 @@ describe("card #1029 S2: backups and rollback", () => {
 });
 
 describe("card #1029 S2: the macro's Send to YoSched", () => {
-  const m = connectorMacro("https://devbox-1.example/yosched/acme/icu");
+  const m = connectorMacro("https://devbox-1.example/yosched/acme/icu", "windows");
   // Card #1041: YoSchedSendWorkbook's body is RunSend; the call itself is HttpCall (WinHttpCall on Windows, CurlCall on a Mac).
   const part = (head: string) => m.slice(m.indexOf(head), m.indexOf("\r\nEnd ", m.indexOf(head)));
   const send = part("Private Sub RunSend(");

@@ -24,6 +24,7 @@ import { printLayoutFrom } from "@/lib/print-layout";
 import { buildHolidayGroups } from "@/lib/holiday-rules";
 import { loadHolidayRules } from "@/lib/holiday-rules-db";
 import { parseMonthParam } from "@/lib/approval-bar";
+import { connectorMenuShown, mergeSettingsFromRow } from "@/lib/merge-settings";
 
 // This route is reachable at two live addresses (apex proxy + tunnel alias), so it has to
 // say which one is real. og:url is not a canonical signal to Google — only <link rel=canonical> is.
@@ -66,6 +67,12 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
   // permission (default-granted to level-1+ groups), and the /manual route it opens
   // re-checks the same permission server-side.
   const canViewManual = permissions!.includes("manual:view");
+  // Card #1042 (owner, 2026-12-18): Connect… only while the spreadsheet connector is on in Settings › File import and
+  // this person may import: the same checks the connector-keys route makes (it still refuses on its own, so a tab
+  // opened before the switch was turned off only gets the dialog's "turned off" answer).
+  const mergeSettingsRow = await prisma.mergeSettings.findUnique({ where: { id: "default" } });
+  const mergeSettings = mergeSettingsFromRow(mergeSettingsRow as Record<string, unknown> | null);
+  const canConnect = connectorMenuShown(permissions!, mergeSettings);
   const [staff, shiftTypes, assignments, payPeriods, holidays, staffOverrides, desirabilityWeights, staffingReqs, schedPrefs, equityFactors, followRules, countColumns, printColumnRules, printAggregateColumns, currentVersions, scheduleRequests, mutedAlerts] =
     await Promise.all([
       prisma.staff.findMany({
@@ -198,6 +205,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
         canLive={canLive}
         canAuto={canAuto}
         canViewManual={canViewManual}
+        canConnect={canConnect}
         staff={orderedStaff.map((p) => ({
           id: p.id,
           initials: p.initials,

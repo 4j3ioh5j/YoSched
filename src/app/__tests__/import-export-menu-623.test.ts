@@ -36,7 +36,7 @@ describe("one Import/Export menu above the schedule (card #623)", () => {
       ["onPrint={() => void printMonth()}", "Print"],
       ["onExport={() => setExportMonth({ year: viewYear, month: viewMonth })}", "Export…"], // card #655
       ["onImport={() => setShowMerge(true)}", "Import…"],
-      ["onConnect={() => setShowConnector(true)}", "Connect…"],
+      ["onConnect={canConnect ? () => setShowConnector(true) : undefined}", "Connect…"], // card #1042: only while the connector is on
     ]) {
       expect(menu, label).toContain(click);
       expect(item(render(false, true), label), label).toContain('role="menuitem"');

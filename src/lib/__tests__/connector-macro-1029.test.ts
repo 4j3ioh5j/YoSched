@@ -21,12 +21,12 @@ describe("card #1029: the macro's address", () => {
     for (const [o, p] of [["javascript:alert(1)", ""], ["https://devbox-1.example", "/a b"], ["https://devbox-1.example", "/a\r\nEnd Sub"], ["https://devbox-1.example", "/café"], ["ftp://devbox-1.example", "/x"], ["https://", "/x"]]) {
       expect(macroAddress(o, p), `${o}${p}`).toBeNull();
     }
-    expect(() => connectorMacro("https://devbox-1.example/a\nb")).toThrow();
+    expect(() => connectorMacro("https://devbox-1.example/a\nb", "windows")).toThrow();
   });
 });
 
 describe("card #1029: the macro", () => {
-  const m = connectorMacro(ADDR);
+  const m = connectorMacro(ADDR, "windows");
   it("a VBA module with Setup and Test connection, lines ending CRLF, reaching <address>/api/connector/ping with a Bearer key", () => {
     expect(MACRO_FILE_NAME).toMatch(/\.bas$/);
     expect(m.startsWith('Attribute VB_Name = "YoSchedConnector"\r\n')).toBe(true);
@@ -42,7 +42,7 @@ describe("card #1029: the macro", () => {
     expect(/^[\x09\x0a\x0d\x20-\x7e]*$/.test(m)).toBe(true);
   });
   it("a quote in the address is doubled inside the VBA string", () => {
-    const q = connectorMacro('https://devbox-1.example/yosched/a"b/c');
+    const q = connectorMacro('https://devbox-1.example/yosched/a"b/c', "windows");
     expect(q).toContain('Private Const DEFAULT_ADDRESS As String = "https://devbox-1.example/yosched/a""b/c"');
   });
   it("YoSched's source names no host: the macro and the dialog take the address from the page", () => {
@@ -57,9 +57,9 @@ describe("card #1029: the dialog on the schedule page", () => {
   const grid = src("src/app/schedule-grid.tsx");
   it("opens from Import/Export and the FM bar's More menu, and keeps the grid's keys off while open", () => {
     // card #1030 S1: the Import/Export menu's item is Connect… (ImportExportMenuItems); the FC bar's More menu keeps onConnector
-    expect(grid).toContain("onConnect={() => setShowConnector(true)}");
+    expect(grid).toContain("onConnect={canConnect ? () => setShowConnector(true) : undefined}"); // card #1042
     expect(src("src/app/import-export-menu.tsx")).toMatch(/>Connect…<\/button>/);
-    expect(grid).toContain("onConnector={() => setShowConnector(true)}");
+    expect(grid).toContain("onConnector={canConnect ? () => setShowConnector(true) : undefined}"); // card #1042
     expect(grid).toContain("{showConnector && <ConnectorDialog onClose={() => setShowConnector(false)} />}");
     expect(grid).toMatch(/const modalOpen = gridModalOpen\(\{[^}]*showConnector, showTimeline: timelineAt !== null \}\)/);
     const none = { showVersions: false, showAlerts: false, showHelp: false, showExport: false, showMerge: false, showIoMenu: false, showFilePanel: false, showConfirm: false, showPairings: false, showMergeHistory: false, showFmMore: false, showConnector: false };
@@ -75,7 +75,7 @@ describe("card #1029: the dialog on the schedule page", () => {
 // Card #1029 S3: Send records which copy it sent; YoSchedGetFromYoSched in the approved order (plan §5, r2, r3 and
 // review #7467). Excel can't run here: the VBA is checked by its text, and the save rules by the model below.
 describe("card #1029 S3: the macro's Get", () => {
-  const m = connectorMacro(ADDR);
+  const m = connectorMacro(ADDR, "windows");
   const sub = (name: string) => {
     const a = m.indexOf(`Sub ${name}(`);
     const b = m.indexOf("\r\nEnd Sub", a);

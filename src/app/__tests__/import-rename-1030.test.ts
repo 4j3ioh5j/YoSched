@@ -56,7 +56,7 @@ describe("card #1030 S1: the Import/Export menu reads Print · Import… · Expo
 
   it("the grid uses it with its old handlers, and the button's title names the four", () => {
     const grid = read("src/app/schedule-grid.tsx");
-    expect(grid).toMatch(/<ImportExportMenuItems liveMode=\{liveMode\} canEdit=\{canEdit\} onPrint=\{\(\) => void printMonth\(\)\} onImport=\{\(\) => setShowMerge\(true\)\} onExport=\{\(\) => setExportMonth\(\{ year: viewYear, month: viewMonth \}\)\} onConnect=\{\(\) => setShowConnector\(true\)\} \/>/);
+    expect(grid).toMatch(/<ImportExportMenuItems liveMode=\{liveMode\} canEdit=\{canEdit\} onPrint=\{\(\) => void printMonth\(\)\} onImport=\{\(\) => setShowMerge\(true\)\} onExport=\{\(\) => setExportMonth\(\{ year: viewYear, month: viewMonth \}\)\} onConnect=\{canConnect \? \(\) => setShowConnector\(true\) : undefined\} \/>/);
     expect(grid).toContain('title="Print, import, export, or connect a spreadsheet"');
   });
 });
@@ -150,7 +150,7 @@ describe("card #1030 S1: server refusals and the macro say import", () => {
 
   it("the generated macro sends people to Import and Import/Export > Connect, in ASCII", async () => {
     const { connectorMacro } = await import("@/lib/connector-macro");
-    const bas = connectorMacro("https://devbox-1.example/yosched/acme/icu");
+    const bas = connectorMacro("https://devbox-1.example/yosched/acme/icu", "windows");
     expect(bas).not.toMatch(/Merge with a file/);
     expect(bas).toContain("Import/Export > Connect");
     expect(bas).toMatch(/open Import and choose Use it/);

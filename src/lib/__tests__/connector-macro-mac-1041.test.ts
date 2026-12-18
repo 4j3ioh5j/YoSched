@@ -13,7 +13,7 @@ import { connectorMacro } from "../connector-macro";
 const ROOT = path.resolve(__dirname, "../../..");
 const src = (p: string) => readFileSync(path.join(ROOT, p), "utf8");
 const ADDR = "https://devbox-1.example/yosched/acme/icu";
-const m = connectorMacro(ADDR);
+const m = connectorMacro(ADDR, "mac");
 const L = m.split("\r\n");
 
 const block = (kind: "Sub" | "Function", name: string) => {
@@ -437,9 +437,9 @@ describe("card #1041: simple setup (owner, 2026-12-18)", () => {
     inOrder(sub("RunForget"), ["If Len(FirstJournal()) > 0 Then", "DeleteSetting"]);
     expect(sub("RunForget").slice(0, sub("RunForget").indexOf("If Len(FirstJournal()) > 0 Then"))).not.toContain("On Error");
   });
-  it("messages name no platform's user; the header says both", () => {
+  it("messages name no platform's user; the header names the computer it was made for (card #1042)", () => {
     expect(m).not.toContain("Windows user");
-    expect(m).toContain("' YoSched spreadsheet connector (desktop Excel on Windows or Mac).");
+    expect(m).toContain("' YoSched spreadsheet connector (desktop Excel for Mac).");
   });
   it("delta 1: Forget refuses while a Get is unfinished, asks, and says the key still works until revoked; no button for it", () => {
     // #7532 NOTE: settings stay until it is known that no journal is left (no folder known → refuse).
@@ -449,7 +449,7 @@ describe("card #1041: simple setup (owner, 2026-12-18)", () => {
   it("delta 1 (#7532 NOTE): Setup warns on an http:// address BEFORE the key first travels; a LAN install stays allowed", () => {
     inOrder(sub("RunSetup"), [`If LCase$(Left$(addr, 7)) = "http://" Then`, "unencrypted", "vbDefaultButton2", "Exit Sub", `SaveSetting APP_NAME, SECTION_NAME, "Key", key`, "msg = PingText(addr, key, ok)"]);
   });
-  it("the dialog shows the steps for the person's own computer, no Developer tab, and the other platform's on request", () => {
+  it("the dialog shows the steps for the person's own computer and no Developer tab (card #1042: no other platform's)", () => {
     const d = src("src/app/connector-dialog.tsx");
     expect(d).not.toContain("on your Windows computer");
     expect(d).not.toMatch(/Developer ›/);

@@ -247,7 +247,8 @@ export function FileMergePanel({ canEdit, people, dedicated, shifts = [], onStat
           <input type="checkbox" className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" disabled={off} checked={draft.connectorEnabled} onChange={(e) => set("connectorEnabled", e.target.checked)} />
           Let a desktop spreadsheet reach the schedule with a connector key
         </label>
-        <p className="text-xs text-slate-500">Each person who may import makes their own key in Import/Export › Connect, with their password. Off: every key is refused, and none is deleted.</p>
+        <p className="text-xs text-slate-500">Each person who may import makes their own key in Import/Export › Connect, with their password. Off: Connect is not in the menu, every key is refused, and none is deleted.</p>
+        <p data-connector-setting-notice className="text-xs text-amber-200/90">The connector is a macro: code that runs in Excel on each person&apos;s computer and sends their workbook here. Check your organization&apos;s rules on macros before you turn it on. Import and Export work without it.</p>
       </div>
       {number("connectorKeyDays", "A new key stops working after this many days at most.")}
       {number("connectorFileHours", "A workbook sent from a spreadsheet waits this long for its person's Import, then it is deleted.")}

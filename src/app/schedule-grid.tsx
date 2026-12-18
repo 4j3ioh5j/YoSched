@@ -287,6 +287,9 @@ type Props = {
   // manual:view permission (granted to level-1+ groups by default), and the link
   // targets the permission-checked /manual route, so the button never 403s.
   canViewManual?: boolean;
+  // Card #1042 (owner): Connect… is shown only while the spreadsheet connector is on in Settings › File import and
+  // this person may import (the same two checks the connector's own routes make). Off by default: hidden.
+  canConnect?: boolean;
   staff: Staff[];
   assignments: AssignmentData[];
   shiftTypes: ShiftType[];
@@ -528,6 +531,7 @@ export function ScheduleGrid({
   canLive = false,
   canAuto = false,
   canViewManual = false,
+  canConnect = false,
   staff,
   assignments: initialAssignments,
   shiftTypes,
@@ -5011,7 +5015,7 @@ export function ScheduleGrid({
             <>
               <div className="fixed inset-0 z-[35]" onClick={() => setIoMenuOpen(false)} />
               <div className="absolute left-0 top-full mt-1 z-40 min-w-[180px] rounded border border-slate-600 bg-slate-800 py-1 shadow-lg" role="menu" onClick={() => setIoMenuOpen(false)}>
-                <ImportExportMenuItems liveMode={liveMode} canEdit={canEdit} onPrint={() => void printMonth()} onImport={() => setShowMerge(true)} onExport={() => setExportMonth({ year: viewYear, month: viewMonth })} onConnect={() => setShowConnector(true)} />
+                <ImportExportMenuItems liveMode={liveMode} canEdit={canEdit} onPrint={() => void printMonth()} onImport={() => setShowMerge(true)} onExport={() => setExportMonth({ year: viewYear, month: viewMonth })} onConnect={canConnect ? () => setShowConnector(true) : undefined} />
               </div>
             </>
           )}
@@ -5174,7 +5178,7 @@ export function ScheduleGrid({
                 const withCell = imps.find((i) => pendingView?.cells.some((c) => c.importId === i.id));
                 setTimelineAt({ fileId: (withCell ?? imps[0])?.fileId ?? null, month: viewKey });
               }}
-              onConnector={() => setShowConnector(true)}
+              onConnector={canConnect ? () => setShowConnector(true) : undefined}
               onOpenChange={setFmMoreOpen}
             />
           </>}
