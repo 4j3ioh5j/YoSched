@@ -427,6 +427,15 @@ describe("card #1041: simple setup (owner, 2026-12-18)", () => {
     inOrder(sub("JournalWrite"), ["EnsureFolder JournalFolder()", "n = Utf8Encode(s, b)", "WriteBytesFile path, b, n"]);
     inOrder(fn("JournalRead"), ["n = ReadBytesFile(path, b)", "JournalRead = Utf8Decode(b, n)"]);
     inOrder(sub("WriteBytesFile"), ["If FileExists(path) Then Kill path", "Open path For Binary Access Write As #f", "Put #f, , b", "Close #f", "If en <> 0 Then Err.Raise en"]);
+    // Review #7534: an error from Close itself (the buffered bytes are written then) is raised too.
+    inOrder(sub("WriteBytesFile"), ["en = Err.Number", "Err.Clear", "Close #f", "If en = 0 And Err.Number <> 0 Then", "en = Err.Number", "If en <> 0 Then Err.Raise en, , ed"]);
+  });
+  it("review #7534: an unreadable journal folder is an error, never \"no journal\" (Forget and Get keep their state)", () => {
+    inOrder(fn("FolderExists"), ["On Error GoTo Nope", "a = GetAttr(path)", "Exit Function", "Nope:", "If en = 70 Or en = 75 Then Err.Raise en, , ed"]);
+    // FirstJournal has no handler of its own, so the error reaches the public macro's Stray: nothing is forgotten or changed.
+    expect(fn("FirstJournal")).not.toContain("On Error");
+    inOrder(sub("RunForget"), ["If Len(FirstJournal()) > 0 Then", "DeleteSetting"]);
+    expect(sub("RunForget").slice(0, sub("RunForget").indexOf("If Len(FirstJournal()) > 0 Then"))).not.toContain("On Error");
   });
   it("messages name no platform's user; the header says both", () => {
     expect(m).not.toContain("Windows user");

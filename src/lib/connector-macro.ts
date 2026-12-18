@@ -1419,7 +1419,13 @@ Private Sub WriteBytesFile(ByVal path As String, ByRef b() As Byte, ByVal n As L
     End If
     en = Err.Number
     ed = Err.Description
+    Err.Clear
+    ' Review #7534: Close writes what is still buffered, so its error (a full disk) counts too.
     Close #f
+    If en = 0 And Err.Number <> 0 Then
+        en = Err.Number
+        ed = Err.Description
+    End If
     On Error GoTo 0
     If en <> 0 Then Err.Raise en, , ed
 End Sub
@@ -1449,12 +1455,18 @@ Private Function FileExists(ByVal path As String) As Boolean
 Nope:
 End Function
 
+' Review #7534: a folder that is there but can't be read (permission denied 70, path/file access error 75) is an
+' error, never "no folder": a journal in it must not be taken as absent (Forget, Get). Anything else is "not there".
 Private Function FolderExists(ByVal path As String) As Boolean
-    Dim a As Long
+    Dim a As Long, en As Long, ed As String
     On Error GoTo Nope
     a = GetAttr(path)
     FolderExists = ((a And vbDirectory) <> 0)
+    Exit Function
 Nope:
+    en = Err.Number
+    ed = Err.Description
+    If en = 70 Or en = 75 Then Err.Raise en, , ed
 End Function
 
 ' The folder, and its parent if that is missing too.
