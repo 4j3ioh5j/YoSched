@@ -1464,6 +1464,8 @@ model MergePendingCell {
 
   @@unique([importId, staffId, date])
   @@index([staffId, date])
+  /// Card #1039: the timeline's decision counts (runs listed, one month) and Undo's lookup of a run's decided cells.
+  @@index([decisionRunId, date])
   @@map("merge_pending_cells")
 }
 
