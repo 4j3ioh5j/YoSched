@@ -18,6 +18,12 @@ body {
   font-family: var(--font-sans), Arial, Helvetica, sans-serif;
 }
 
+/* Card #1032: DateField draws its own calendar button beside the input; hide WebKit's in-field icon (now visible
+   with color-scheme: dark) so each date entry shows one calendar, not two. Typing and the keyboard are unchanged. */
+.yd-date::-webkit-calendar-picker-indicator {
+  display: none;
+}
+
 input[type="checkbox"] {
   -webkit-appearance: none;
   appearance: none;

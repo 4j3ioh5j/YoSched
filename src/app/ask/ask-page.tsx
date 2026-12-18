@@ -14,6 +14,7 @@ import { formatDate, type DateFormatKey } from "@/lib/date-format";
 import { schedSet } from "@/lib/sched-storage";
 import { useSchedHref } from "../schedule-providers";
 import { buttonClass } from "@/components/ui/button";
+import { DateField } from "@/components/date-field";
 
 export type Saved = { id: string; name: string; spec: unknown; ownerId: string | null; isShared: boolean };
 
@@ -314,10 +315,10 @@ export function AskPage({ data, today, dateFormat, canManage, initialSaved }: { 
           {(
             <>
               <label className="text-sm text-slate-300 flex flex-col gap-1">From
-                <input type="date" aria-label="From" className={inputCls} value={draft.from} onChange={(e) => set("from", e.target.value)} />
+                <DateField aria-label="From" className={inputCls} value={draft.from} onChange={(e) => set("from", e.target.value)} />
               </label>
               <label className="text-sm text-slate-300 flex flex-col gap-1">To
-                <input type="date" aria-label="To" className={inputCls} value={draft.to} onChange={(e) => set("to", e.target.value)} />
+                <DateField aria-label="To" className={inputCls} value={draft.to} onChange={(e) => set("to", e.target.value)} />
               </label>
               <div className="flex gap-1 pb-0.5">
                 <button type="button" className={btnCls} onClick={() => setDraft((d) => ({ ...d, from: `${year}-01-01`, to: `${year}-12-31` }))}>This year</button>

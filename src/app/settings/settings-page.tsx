@@ -81,6 +81,7 @@ import { DEFAULT_STAFF_ORDER, orderStaff, STAFF_ORDER_DEFAULT_DIR, type StaffOrd
 import { SettingsSearch } from "./settings-search";
 import { unsavedKeys } from "@/lib/save-echo";
 import { schedGet, schedSet } from "@/lib/sched-storage";
+import { DateField } from "@/components/date-field";
 
 const CanEditContext = createContext(true);
 function useCanEdit() { return useContext(CanEditContext); }
@@ -2184,8 +2185,8 @@ function PayPeriodsSection({ initial, initialAnchor, initialLengthDays, pushUndo
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-2">
         <div>
           <label className="text-xs text-slate-400 block mb-1">Anchor Date (any real period start)</label>
-          <input
-            type="date"
+          <DateField
+            calendarLabel="Anchor Date"
             disabled={!canEdit}
             className="bg-slate-700 border border-slate-600 rounded px-2 py-1.5 text-sm disabled:opacity-50"
             value={anchorDate}
@@ -2450,8 +2451,8 @@ function HolidaysSection({ holidays, setHolidays, types, payPeriods, pushUndo, d
 
       {canEdit && (
         <div className="flex gap-2 mb-4">
-          <input
-            type="date"
+          <DateField
+            calendarLabel="the holiday's date"
             className="bg-slate-700 border border-slate-600 rounded px-2 py-1.5 text-sm"
             value={newDate}
             onChange={(e) => setNewDate(e.target.value)}
@@ -4171,9 +4172,9 @@ function SchedulingPrefsSection({ initial, shiftTypes }: { initial: SchedulingPr
           </div>
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <label htmlFor="shift-balance-from" className="text-sm text-slate-300">Count shifts from</label>
-            <input
+            <DateField
               id="shift-balance-from"
-              type="date"
+              calendarLabel="Count shifts from"
               disabled={!canEdit}
               value={prefs.shiftBalanceFrom ?? ""}
               onChange={(e) => canEdit && saveBalanceFrom(e.target.value || null)}

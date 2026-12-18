@@ -31,6 +31,7 @@ import { useTimeZone } from "./time-zone-provider";
 import { keepPickedNames, listsOnlyText, noColumnText, type NoColumn, type OnlyInLists } from "@/lib/merge-dialog-text";
 import { duplicateVerdicts, footerText, forgetChangedPairings, pairingsToRemember, reconcileQ, reconcileRows, rowsLeft, type ChangedPairing, type ReconcileState } from "@/lib/merge-reconcile";
 import { answersChanged, replyRowsLeft, showAction } from "@/lib/merge-discrepancies";
+import { DateField } from "@/components/date-field";
 
 type Warning = { kind: string; id: string; blocking: boolean; message: string };
 type UnknownCode = { text: string; normalized: string; cells: { sheet: string; row: number; col: number }[] };
@@ -678,10 +679,10 @@ export function MergeFileDialog({ onClose, onStaged, onFormStale, onMergeForm, o
           {mode === "dates" && (
             <div className="flex flex-wrap items-end gap-3">
               <label className="flex flex-col gap-1 text-[12px] text-[#94a3b8]">From
-                <input type="date" className={SEL} value={dates.start} onChange={(e) => choose(() => setDates({ ...dates, start: e.target.value }))} />
+                <DateField calendarLabel="From" className={SEL} value={dates.start} onChange={(e) => choose(() => setDates({ ...dates, start: e.target.value }))} />
               </label>
               <label className="flex flex-col gap-1 text-[12px] text-[#94a3b8]">To
-                <input type="date" className={SEL} value={dates.end} onChange={(e) => choose(() => setDates({ ...dates, end: e.target.value }))} />
+                <DateField calendarLabel="To" className={SEL} value={dates.end} onChange={(e) => choose(() => setDates({ ...dates, end: e.target.value }))} />
               </label>
             </div>
           )}

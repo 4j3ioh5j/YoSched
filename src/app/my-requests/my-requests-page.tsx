@@ -8,6 +8,7 @@ import { formatDate, type DateFormatKey } from "@/lib/date-format";
 import { awayShiftChoices } from "@/lib/request-away-choices";
 import { OffStrategyEditor } from "@/components/off-strategy-editor";
 import { buttonClass } from "@/components/ui/button";
+import { DateField } from "@/components/date-field";
 
 type Kind = "OFF" | "LEAVE" | "NEGATE_SHIFT" | "REQUEST_SHIFT";
 type Status = "pending" | "approved" | "declined" | "withdrawn" | "fulfilled";
@@ -251,21 +252,23 @@ export function MyRequestsPage({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="text-sm">
               <span className="block text-xs text-slate-400 mb-1">Start date</span>
-              <input
-                type="date"
+              <DateField
                 value={startDate}
                 onChange={(e) => setStartDate(e.target.value)}
-                className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                calendarLabel="Start date"
+                wrapperClassName="flex w-full"
+                className="flex-1 min-w-0 px-3 py-2 bg-slate-950 border border-slate-700 rounded text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             </label>
             <label className="text-sm">
               <span className="block text-xs text-slate-400 mb-1">End date <span className="text-slate-600">(optional — same day if blank)</span></span>
-              <input
-                type="date"
+              <DateField
                 value={endDate}
                 min={startDate || undefined}
                 onChange={(e) => setEndDate(e.target.value)}
-                className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                calendarLabel="End date"
+                wrapperClassName="flex w-full"
+                className="flex-1 min-w-0 px-3 py-2 bg-slate-950 border border-slate-700 rounded text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             </label>
           </div>

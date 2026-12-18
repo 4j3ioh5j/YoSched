@@ -3,6 +3,7 @@
 import { useState } from "react";
 import type { GraphDateRange } from "@/lib/graph/spec";
 import type { PayPeriodRef } from "@/lib/graph/filter";
+import { DateField } from "@/components/date-field";
 
 type Mode = "all" | "periods" | "years" | "custom";
 
@@ -135,15 +136,15 @@ export function DateRangePicker({
 
       {mode === "custom" && value.kind === "custom" && (
         <div className="flex items-center gap-2 pl-[72px]">
-          <input
-            type="date"
+          <DateField
+            calendarLabel="Start date"
             value={value.start}
             onChange={(e) => onChange({ kind: "custom", start: e.target.value, end: value.end })}
             className="bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs text-slate-300"
           />
           <span className="text-xs text-slate-500">to</span>
-          <input
-            type="date"
+          <DateField
+            calendarLabel="End date"
             value={value.end}
             onChange={(e) => onChange({ kind: "custom", start: value.start, end: e.target.value })}
             className="bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs text-slate-300"
