@@ -19,8 +19,10 @@ body {
 }
 
 /* Card #1032: DateField draws its own calendar button beside the input; hide WebKit's in-field icon (now visible
-   with color-scheme: dark) so each date entry shows one calendar, not two. Typing and the keyboard are unchanged. */
-.yd-date::-webkit-calendar-picker-indicator {
+   with color-scheme: dark) so each date entry shows one calendar, not two. Typing and the keyboard are unchanged.
+   Review #7480: where the button can only focus (no showPicker, or it threw), DateField sets data-date-picker="off"
+   on <html> and the browser's own icon comes back. */
+html:not([data-date-picker="off"]) .yd-date::-webkit-calendar-picker-indicator {
   display: none;
 }
 

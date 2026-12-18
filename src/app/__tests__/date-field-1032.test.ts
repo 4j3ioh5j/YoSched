@@ -3,7 +3,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
-import { DateField, openPicker } from "@/components/date-field";
+import { DateField, openPicker, canShowPicker, markPickerFallback, PICKER_ATTR } from "@/components/date-field";
 
 // Card #1032: every date entry keeps the browser's own date input (typing, locale order, validation) and gets a
 // visible calendar button beside it that opens the browser's picker. The picker is optional: typing keeps working.
@@ -103,10 +103,37 @@ describe("card #1032: DateField markup", () => {
 });
 
 describe("card #1032: one calendar per field", () => {
-  it("globals.css hides WebKit's in-field icon on DateField inputs only", () => {
+  it("globals.css hides WebKit's in-field icon on DateField inputs only, and not once the picker has fallen back", () => {
     const css = readFileSync(join(SRC, "app/globals.css"), "utf8");
-    expect(css).toMatch(/\.yd-date::-webkit-calendar-picker-indicator\s*\{\s*display:\s*none;\s*\}/);
-    expect(css).not.toMatch(/(^|[\s,}])(input)?::-webkit-calendar-picker-indicator/m);
+    expect(css).toMatch(/html:not\(\[data-date-picker="off"\]\) \.yd-date::-webkit-calendar-picker-indicator\s*\{\s*display:\s*none;\s*\}/);
+    // No other rule touches the indicator (an unscoped one would hide it everywhere, fallback included).
+    expect(css.match(/::-webkit-calendar-picker-indicator/g)?.length).toBe(1);
+    expect(PICKER_ATTR).toBe("data-date-picker");
+  });
+});
+
+// Review #7480 WARNING: where the button can only focus the input (no showPicker, or it throws), the browser's own icon
+// must come back, so the person still has a calendar.
+describe("card #1032 follow-up: the native icon returns when the picker falls back", () => {
+  it("canShowPicker reads the input prototype", () => {
+    expect(canShowPicker({ showPicker() {} })).toBe(true);
+    expect(canShowPicker({})).toBe(false);
+    expect(canShowPicker({ showPicker: "no" })).toBe(false);
+    expect(canShowPicker(null)).toBe(false);
+    expect(canShowPicker(undefined)).toBe(false);
+  });
+  it("markPickerFallback marks the page off (idempotent)", () => {
+    const attrs = new Map<string, string>();
+    const root = { setAttribute: (n: string, v: string) => void attrs.set(n, v) };
+    markPickerFallback(root);
+    markPickerFallback(root);
+    expect([...attrs]).toEqual([["data-date-picker", "off"]]);
+    expect(() => markPickerFallback(null)).not.toThrow();
+  });
+  it("DateField marks the fallback on mount without showPicker, and after a click that could only focus", () => {
+    const src = readFileSync(join(SRC, "components/date-field.tsx"), "utf8");
+    expect(src).toMatch(/useEffect\(\(\) => \{\s*if \(!canShowPicker\(HTMLInputElement\.prototype\)\) markPickerFallback\(document\.documentElement\);\s*\}, \[\]\);/);
+    expect(src).toMatch(/if \(openPicker\(ref\.current\) === "focus"\) markPickerFallback\(document\.documentElement\);/);
   });
 });
 
