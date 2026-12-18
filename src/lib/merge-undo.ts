@@ -93,10 +93,12 @@ export async function undoMerge(runId: string, user: { id: string }, settings: M
         },
       });
       if (!run) throw new Refused(404, "That import is no longer in the history.");
-      const current = run.cells.length === 0 ? [] : await tx.assignment.findMany({
-        where: { OR: run.cells.map((c) => ({ staffId: c.staffId, date: c.date })) },
+      // Card #1034: a full-year Show's run holds up to 366 days × the roster: read the box and keep the exact
+      // cells, never one OR branch per cell (Prisma P2029).
+      const current = run.cells.length === 0 ? [] : onlyKeys(await tx.assignment.findMany({
+        where: { ...keyBox(run.cells)! },
         select: { id: true, staffId: true, date: true, shiftTypeId: true, isLocked: true, source: true, autoMonth: true, autoShiftTypeId: true, notes: true, updatedBy: true, updatedAt: true },
-      });
+      }), run.cells);
       const now = new Map(current.map((c) => [`${c.staffId}|${day(c.date)}`, c] as const));
       // A person or shift deleted since the merge cannot take a cell back (no foreign key to point at).
       const [staffRows, shiftRows] = await Promise.all([tx.staff.findMany({ select: { id: true } }), tx.shiftType.findMany({ select: { id: true } })]);

@@ -63,6 +63,12 @@ vi.mock("../prisma", () => {
     if (where.revision && where.revision !== c.revision) return false;
     if (where.decisionRunId !== undefined && where.decisionRunId !== c.decisionRunId) return false;
     if (Array.isArray(where.OR) && !(where.OR as { staffId: string; date: Date }[]).some((w) => sameCell(c, w))) return false;
+    // Card #1034: a box (staff × date span).
+    if (where.staffId && typeof where.staffId === "object" && !(where.staffId as { in: string[] }).in.includes(c.staffId as string)) return false;
+    if (where.date && typeof where.date === "object" && "gte" in (where.date as object)) {
+      const r = where.date as { gte: Date; lte: Date };
+      if ((c.date as Date) < r.gte || (c.date as Date) > r.lte) return false;
+    }
     return true;
   };
   const tx = {
@@ -81,6 +87,7 @@ vi.mock("../prisma", () => {
     mergeRunCell: { createMany: async (a: { data: Row[] }) => { h.runCells.push(...a.data); return { count: a.data.length }; } },
     mergeRunBaseline: { createMany: async (a: { data: Row[] }) => { h.log.push(`journal:${a.data.length}`); return { count: a.data.length }; } },
     mergeBaseline: {
+      findMany: async () => [],
       deleteMany: async () => ({ count: 0 }),
       createMany: async (a: { data: Row[] }) => { for (const b of a.data) h.log.push(`baseline:${b.staffId}|${(b.date as Date).toISOString().slice(0, 10)}=${b.value}`); return { count: a.data.length }; },
     },

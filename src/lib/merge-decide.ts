@@ -34,6 +34,7 @@ import type { DiffClass, DiffRow, FileValue } from "./merge-file-diff";
 import type { ReviewPick } from "./merge-review";
 import { asksFor, asksKey, type MergeSettings } from "./merge-settings";
 import { DECIDE_MAX } from "./file-change-decide";
+import { keyBox, onlyKeys } from "./merge-keyed";
 
 export type DecideAction = "approve" | "reject" | { option: number };
 export type Decision = { cellId: string; revision: string; action: DecideAction; version: string | null };
@@ -110,11 +111,13 @@ export async function decidePending(a: DecideArgs): Promise<DecideOk | DecideFai
   const range = dates.length ? { start: dates[0], end: dates[dates.length - 1] } : null;
   const lock = range ? monthDays(liveSpan(range, payPeriods).start, liveSpan(range, payPeriods).end) : { dates: [] as string[] };
   // The files with a competing pending change there, to lock in (b); checked again under the locks.
+  // Card #1034: the box (staff × date span) and then the exact cells, not one OR branch per cell; both calls use
+  // this, so the recheck under the locks compares like with like.
   const rivalsOf = async (client: Pick<typeof prisma, "mergePendingCell">, cells: readonly { staffId: string; date: Date }[]) =>
-    cells.length === 0 ? [] : client.mergePendingCell.findMany({
-      where: { status: "pending", importId: { not: a.importId }, import: { closedAt: null }, OR: cells.map((c) => ({ staffId: c.staffId, date: c.date })) },
+    cells.length === 0 ? [] : onlyKeys(await client.mergePendingCell.findMany({
+      where: { status: "pending", importId: { not: a.importId }, import: { closedAt: null }, ...keyBox(cells)! },
       select: { id: true, importId: true, staffId: true, date: true, proposalKey: true, revision: true, import: { select: { fileId: true, generation: true, closedAt: true, file: { select: { importGeneration: true, name: true } } } } },
-    });
+    }), cells);
   const rivalFiles0 = new Set((await rivalsOf(prisma, where0)).map((r) => r.import.fileId));
 
   try {

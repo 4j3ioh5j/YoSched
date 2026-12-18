@@ -35,8 +35,9 @@ function fakeTx() {
   const k = (fileId: string, staffId: string, date: Date) => `${fileId}|${staffId}|${date.toISOString().slice(0, 10)}`;
   const tx = {
     mergeRejection: {
-      findMany: async (a: { where: { fileId: string; OR: { staffId: string; date: Date }[] } }) =>
-        a.where.OR.map((c) => rows.get(k(a.where.fileId, c.staffId, c.date))).filter(Boolean).map((r) => ({ ...r! })),
+      // Card #1034: rowsAt reads a box (staff × date span); onlyKeys keeps the exact cells.
+      findMany: async (a: { where: { fileId: string; staffId: { in: string[] }; date: { gte: Date; lte: Date } } }) =>
+        [...rows.values()].filter((r) => r.fileId === a.where.fileId && a.where.staffId.in.includes(r.staffId) && r.date >= a.where.date.gte && r.date <= a.where.date.lte).map((r) => ({ ...r })),
       upsert: async (a: { where: { fileId_staffId_date: { fileId: string; staffId: string; date: Date } }; update: Partial<Row>; create: Row }) => {
         const w = a.where.fileId_staffId_date;
         const key = k(w.fileId, w.staffId, w.date);

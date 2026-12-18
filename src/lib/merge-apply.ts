@@ -24,6 +24,7 @@ import { clearRejections, lockMergeFiles, rejectCells, type RejectItem } from ".
 import type { Prisma } from "@/generated/prisma/client";
 import type { Warning } from "./merge-review-run";
 import { settleStamp } from "./merge-stamp";
+import { chunks, keyBox, onlyKeys } from "./merge-keyed";
 
 export type ApplyArgs = ReviewArgs & {
   picks: Record<string, ReviewPick>;
@@ -248,14 +249,22 @@ export async function commitMerge(tx: Tx, k: CommitInput): Promise<{ runId: stri
     const prior = new Map<string, { value: string | null; revision: string | null }>(
       k.baselines.map((b) => [`${b.staffId}|${day(b.date)}`, { value: b.value, revision: b.revision ?? null }]),
     );
-    await tx.mergeBaseline.deleteMany({ where: { fileId, OR: agreed.map((t) => ({ staffId: t.staffId, date: asDate(t.date) })) } });
-    await tx.mergeBaseline.createMany({ data: agreed.map((t) => ({ fileId: fileId!, staffId: t.staffId, date: asDate(t.date), value: t.value, revision: run.id })) });
-    await tx.mergeRunBaseline.createMany({
-      data: agreed.map((t) => {
-        const was = prior.get(`${t.staffId}|${t.date}`);
-        return { runId: run.id, staffId: t.staffId, date: asDate(t.date), existed: !!was, before: was?.value ?? null, beforeRevision: was?.revision ?? null, after: t.value, afterRevision: run.id };
-      }),
-    });
+    // Card #1034: a full-year Show agrees on up to 366 days × the roster, so no OR branch per cell (2 bind
+    // parameters each: Prisma P2029). Read the box, keep the exact keys, delete by id and write in chunks.
+    const keys = agreed.map((t) => ({ staffId: t.staffId, date: asDate(t.date) }));
+    const old = onlyKeys(await tx.mergeBaseline.findMany({ where: { fileId, ...keyBox(keys)! }, select: { id: true, staffId: true, date: true } }), keys);
+    for (const ids of chunks(old.map((b) => b.id))) await tx.mergeBaseline.deleteMany({ where: { id: { in: ids } } });
+    for (const part of chunks(agreed)) {
+      await tx.mergeBaseline.createMany({ data: part.map((t) => ({ fileId: fileId!, staffId: t.staffId, date: asDate(t.date), value: t.value, revision: run.id })) });
+    }
+    for (const part of chunks(agreed)) {
+      await tx.mergeRunBaseline.createMany({
+        data: part.map((t) => {
+          const was = prior.get(`${t.staffId}|${t.date}`);
+          return { runId: run.id, staffId: t.staffId, date: asDate(t.date), existed: !!was, before: was?.value ?? null, beforeRevision: was?.revision ?? null, after: t.value, afterRevision: run.id };
+        }),
+      });
+    }
     // Card #648: both sides now agree on these cells, so a rejection remembered there is cleared
     // (a tombstone carrying this run, which Undo restores by compare-and-set).
     await clearRejections(tx, fileId, run.id, agreed);
@@ -263,7 +272,9 @@ export async function commitMerge(tx: Tx, k: CommitInput): Promise<{ runId: stri
   if (fileId && k.rejects.length) await rejectCells(tx, fileId, run.id, k.rejects);
   // A Forget from a page loaded before this merge must now be refused (its version is stale).
   if (fileId && (agreed.length || k.rejects.length)) await tx.mergeFile.update({ where: { id: fileId }, data: { updatedAt: new Date() } });
-  if (cells.length) await tx.mergeRunCell.createMany({ data: cells.map((x) => ({ runId: run.id, staffId: x.staffId, date: x.date, before: x.before ?? undefined, after: x.after ?? undefined })) });
+  for (const part of chunks(cells)) {
+    await tx.mergeRunCell.createMany({ data: part.map((x) => ({ runId: run.id, staffId: x.staffId, date: x.date, before: x.before ?? undefined, after: x.after ?? undefined })) });
+  }
   await tx.mergeRun.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - k.historyDays * 86_400_000) } } });
   return { runId: run.id, fileId };
 }

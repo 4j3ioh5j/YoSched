@@ -61,6 +61,9 @@ vi.mock("../prisma", () => {
       update: async (a: { where: { id: string } }) => { h.log.push(`touch:${a.where.id}`); return {}; },
     },
     mergeBaseline: {
+      // Card #1034: the old agreed values are read by box (staff × date span), then deleted by id.
+      findMany: async (a: { where: { staffId: { in: string[] }; date: { gte: Date; lte: Date } } }) =>
+        h.baselines.map((b, i): Row => ({ ...b, id: `b${i}` })).filter((b) => a.where.staffId.in.includes(b.staffId as string) && (b.date as Date) >= a.where.date.gte && (b.date as Date) <= a.where.date.lte),
       deleteMany: async () => { h.log.push("baselines:clear"); return { count: 0 }; },
       createMany: async (a: { data: Row[] }) => { h.log.push("baselines:write"); h.baselines = a.data; return { count: a.data.length }; },
     },

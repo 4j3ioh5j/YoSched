@@ -10,6 +10,7 @@
  * clearing run's revision, which is what lets Undo of that run restore the rejection (review #3816).
  */
 import type { Prisma } from "@/generated/prisma/client";
+import { chunks, keyBox, onlyKeys } from "./merge-keyed";
 
 type Tx = Prisma.TransactionClient;
 export type CellKey = { staffId: string; date: string };
@@ -27,7 +28,10 @@ export async function lockMergeFiles(tx: Tx, ids: readonly string[]): Promise<vo
 
 async function rowsAt(tx: Tx, fileId: string, cells: readonly CellKey[]) {
   if (cells.length === 0) return new Map<string, Awaited<ReturnType<Tx["mergeRejection"]["findMany"]>>[number]>();
-  const rows = await tx.mergeRejection.findMany({ where: { fileId, OR: cells.map((c) => ({ staffId: c.staffId, date: asDate(c.date) })) } });
+  // Card #1034: clearRejections gets every agreed cell of a Show (up to 366 days × the roster), so read the box
+  // and keep the exact keys; never one OR branch per cell (Prisma P2029).
+  const keys = cells.map((c) => ({ staffId: c.staffId, date: asDate(c.date) }));
+  const rows = onlyKeys(await tx.mergeRejection.findMany({ where: { fileId, ...keyBox(keys)! } }), keys);
   return new Map(rows.map((r) => [keyOf(r.staffId, r.date), r] as const));
 }
 
@@ -43,16 +47,18 @@ export async function rejectCells(tx: Tx, fileId: string, runId: string, items: 
       create: { fileId, staffId: it.staffId, date: asDate(it.date), ...data },
     });
   }
-  await tx.mergeRunRejection.createMany({
-    data: items.map((it) => {
-      const was = prior.get(keyOf(it.staffId, it.date));
-      return {
-        runId, staffId: it.staffId, date: asDate(it.date), existed: !!was, beforeCleared: was?.cleared ?? false,
-        beforeKey: was?.proposalKey ?? null, beforeYosched: was?.yoschedValue ?? null, beforeRevision: was?.revision ?? null,
-        beforeRunId: was?.runId ?? null, afterRevision: runId,
-      };
-    }),
-  });
+  for (const part of chunks(items)) {
+    await tx.mergeRunRejection.createMany({
+      data: part.map((it) => {
+        const was = prior.get(keyOf(it.staffId, it.date));
+        return {
+          runId, staffId: it.staffId, date: asDate(it.date), existed: !!was, beforeCleared: was?.cleared ?? false,
+          beforeKey: was?.proposalKey ?? null, beforeYosched: was?.yoschedValue ?? null, beforeRevision: was?.revision ?? null,
+          beforeRunId: was?.runId ?? null, afterRevision: runId,
+        };
+      }),
+    });
+  }
 }
 
 /** Clear the live rejections at these cells (the file's value was taken, or both sides agree):
@@ -60,9 +66,9 @@ export async function rejectCells(tx: Tx, fileId: string, runId: string, items: 
 export async function clearRejections(tx: Tx, fileId: string, runId: string, cells: readonly CellKey[]): Promise<number> {
   const live = [...(await rowsAt(tx, fileId, cells)).values()].filter((r) => !r.cleared);
   for (const r of live) await tx.mergeRejection.update({ where: { id: r.id }, data: { cleared: true, revision: runId, runId } });
-  if (live.length) {
+  for (const part of chunks(live)) {
     await tx.mergeRunRejection.createMany({
-      data: live.map((r) => ({
+      data: part.map((r) => ({
         runId, staffId: r.staffId, date: r.date, existed: true, beforeCleared: false, beforeKey: r.proposalKey,
         beforeYosched: r.yoschedValue, beforeRevision: r.revision, beforeRunId: r.runId, afterRevision: runId,
       })),
