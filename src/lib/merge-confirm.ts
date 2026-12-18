@@ -13,6 +13,7 @@
  * `auto` is the import's own confirmation of the file's stamp: only a "stamp" export, never one
  * whose automatic confirmation was undone.
  */
+import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "./prisma";
 import { DAY_CAP_TX, lockDayCaps } from "./day-cap-db";
 import { liveSpan } from "./merge-review-run";
@@ -26,7 +27,9 @@ export type ConfirmResult =
 const day = (d: Date) => d.toISOString().slice(0, 10);
 class Refused extends Error { constructor(public readonly status: number, msg: string) { super(msg); } }
 
-export async function confirmExport(exportId: string, user: { id: string; name: string }, opts: { auto?: boolean } = {}): Promise<ConfirmResult> {
+/** `bind` (review #7470, the spreadsheet's confirm): runs in the confirm's transaction right after the claim, with
+ *  the export row locked. What it throws rolls the confirm back and is thrown on to the caller. */
+export async function confirmExport(exportId: string, user: { id: string; name: string }, opts: { auto?: boolean; bind?: (tx: Prisma.TransactionClient) => Promise<void> } = {}): Promise<ConfirmResult> {
   const head = await prisma.mergeExport.findUnique({ where: { id: exportId }, select: { id: true, confirmedAt: true, confirmMode: true, rangeStart: true, rangeEnd: true } });
   if (!head) return { ok: false, status: 404, error: "That export is no longer recorded (its file may have been forgotten)." };
   if (head.confirmedAt) return { ok: false, status: 409, error: "That export was already marked as saved." };
@@ -47,6 +50,7 @@ export async function confirmExport(exportId: string, user: { id: string; name: 
       // The mode read above is part of the claim: an Undo or another kind of confirm in between refuses this one.
       const { count } = await tx.mergeExport.updateMany({ where: { id: exportId, confirmedAt: null, confirmMode: head.confirmMode }, data: { confirmedAt: new Date() } });
       if (count === 0) throw new Refused(409, "That export was already marked as saved.");
+      if (opts.bind) await opts.bind(tx);
       const e = await tx.mergeExport.findUnique({
         where: { id: exportId },
         select: { id: true, fileId: true, fileName: true, rangeStart: true, rangeEnd: true, file: { select: { name: true } }, cells: { select: { staffId: true, date: true, value: true, baselineRevision: true } } },

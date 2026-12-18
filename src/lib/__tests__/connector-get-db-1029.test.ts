@@ -357,6 +357,59 @@ describe("card #1029 S3: prepare, read, confirm", () => {
     }
   });
 
+  it("review #7470: a prepare that replaced the list after the early check: the check under the locks refuses, and the claim rolls back", async () => {
+    await send(kGet.token, BOOK);
+    const p1 = await prepared(BOOK);
+    expect((await writes(kGet.token)).status).toBe(200);
+    // What a prepare racing the confirm leaves: the list now names another export (p1 was read, so it stays).
+    const p2 = await prepared(BOOK);
+    expect(await exportRow(p1.exportId)).toMatchObject({ confirmedAt: null });
+    const { confirmExport } = await import("../merge-confirm");
+    const { confirmBindingHook } = await import("../connector-get");
+    const s = { keyId: kGet.id, keyName: "Office PC", userId: "u1", loginId: "L1", userName: "Person One", scope: "send-get" } as import("../connector-auth").ConnectorSession;
+    const { gateFor } = await import("@/lib/write-gate");
+    // confirmExport called as the route calls it, AFTER the route's early check would have passed (p1 was the list).
+    await expect(gateFor(SA).shared(() => inSchedule(SA, () =>
+      confirmExport(p1.exportId, { id: "u1", name: "Person One" }, { auto: true, bind: confirmBindingHook(s, p1.exportId, new Date()) }))))
+      .rejects.toMatchObject({ status: 409, outcome: "not-prepared" });
+    expect(await exportRow(p1.exportId)).toMatchObject({ confirmedAt: null });
+    expect(await count(`SELECT count(*) n FROM public.merge_runs WHERE direction = 'confirm-export'`)).toBe(0);
+    expect((await listRow()).exportId).toBe(p2.exportId);
+    // The same hook with the list it names: confirmed, forgotten and recorded together.
+    expect((await writes(kGet.token)).status).toBe(200);
+    const r = await gateFor(SA).shared(() => inSchedule(SA, () =>
+      confirmExport(p2.exportId, { id: "u1", name: "Person One" }, { auto: true, bind: confirmBindingHook(s, p2.exportId, new Date()) })));
+    expect(r.ok).toBe(true);
+    expect(await listRow()).toBeNull();
+    expect((await audits()).at(-1)).toMatchObject({ kind: "confirm", outcome: "ok", exportId: p2.exportId, cells: 1 });
+  }, 60_000);
+
+  it("review #7470: the ok audit row commits with the confirm: when it can't be written, nothing is confirmed and the list stays", async () => {
+    await send(kGet.token, BOOK);
+    const p = await prepared(BOOK);
+    expect((await writes(kGet.token)).status).toBe(200);
+    await q(`CREATE FUNCTION public.audit_down_7470() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN IF NEW.outcome = 'ok' THEN RAISE EXCEPTION 'audit down'; END IF; RETURN NEW; END $f$`);
+    await q(`CREATE TRIGGER audit_down_7470 BEFORE INSERT ON public.connector_audit FOR EACH ROW EXECUTE FUNCTION public.audit_down_7470()`);
+    let failed: unknown;
+    try {
+      failed = await confirm(kGet.token, { exportId: p.exportId }).then((res) => res.status, (e: unknown) => e);
+    } finally {
+      await q(`DROP TRIGGER audit_down_7470 ON public.connector_audit`);
+      await q(`DROP FUNCTION public.audit_down_7470()`);
+    }
+    // Not an answer of success: a thrown error (or a 5xx), never 200.
+    expect(failed === 200 || (typeof failed === "number" && failed < 500)).toBe(false);
+    expect(await exportRow(p.exportId)).toMatchObject({ confirmedAt: null });
+    expect(await count(`SELECT count(*) n FROM public.merge_runs WHERE direction = 'confirm-export'`)).toBe(0);
+    expect(await listRow()).toMatchObject({ exportId: p.exportId, readAt: expect.any(Date) });
+    // The audit works again: the macro's retry confirms, forgets and records it.
+    const c = await confirm(kGet.token, { exportId: p.exportId });
+    expect(c.status, await c.clone().text()).toBe(200);
+    expect(await exportRow(p.exportId)).toMatchObject({ confirmedAt: expect.any(Date) });
+    expect(await listRow()).toBeNull();
+    expect((await audits()).at(-1)).toMatchObject({ kind: "confirm", outcome: "ok", exportId: p.exportId });
+  }, 60_000);
+
   it("confirm before any read → refused; of another export id → refused; neither confirms anything", async () => {
     await send(kGet.token, BOOK);
     const p = await prepared(BOOK);

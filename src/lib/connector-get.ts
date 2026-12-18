@@ -119,22 +119,44 @@ export async function readList(s: ConnectorSession, currentSha: string | null, n
   });
 }
 
+type Binding = { loginId: string; exportId: string; readAt: Date | null; expiresAt: Date; cells: number };
+
 /** POST /api/connector/confirm's binding: the person's list holds exactly this export, was read, and is within
- *  its confirm grace. Returns the export id to confirm. */
-export async function confirmableList(s: ConnectorSession, exportId: string, now: Date): Promise<{ exportId: string; cells: number }> {
-  const w = await prisma.connectorWrites.findUnique({ where: { userId: s.userId }, select: { loginId: true, exportId: true, readAt: true, expiresAt: true, cells: true } });
+ *  its confirm grace. A refusal, or null when it holds. */
+function bindingRefusal(w: Binding | null, s: ConnectorSession, exportId: string, now: Date): GetRefused | null {
   if (!w || w.loginId !== s.loginId || w.exportId !== exportId) {
-    throw new GetRefused(409, "That Get is no longer the one prepared in YoSched. It will be marked as saved the next time you send and import the workbook.", "not-prepared");
+    return new GetRefused(409, "That Get is no longer the one prepared in YoSched. It will be marked as saved the next time you send and import the workbook.", "not-prepared");
   }
-  if (!w.readAt) throw new GetRefused(409, "That Get was not read by the spreadsheet.", "not-read");
+  if (!w.readAt) return new GetRefused(409, "That Get was not read by the spreadsheet.", "not-read");
   if (w.expiresAt.getTime() + CONFIRM_GRACE_MS <= now.getTime()) {
-    throw new GetRefused(410, "That Get expired before it was confirmed. It will be marked as saved the next time you send and import the workbook.", "expired");
+    return new GetRefused(410, "That Get expired before it was confirmed. It will be marked as saved the next time you send and import the workbook.", "expired");
   }
-  return { exportId: w.exportId, cells: w.cells };
+  return null;
 }
 
-export async function forgetList(userId: string, exportId: string): Promise<void> {
-  await prisma.connectorWrites.deleteMany({ where: { userId, exportId } });
+/** The binding checked early, without locks (a refusal answered before the confirm takes its day locks). It is
+ *  checked again under the locks by confirmBindingHook, which is the check that counts. */
+export async function confirmableList(s: ConnectorSession, exportId: string, now: Date): Promise<{ exportId: string; cells: number }> {
+  const w = await prisma.connectorWrites.findUnique({ where: { userId: s.userId }, select: { loginId: true, exportId: true, readAt: true, expiresAt: true, cells: true } });
+  const bad = bindingRefusal(w, s, exportId, now);
+  if (bad) throw bad;
+  return { exportId: w!.exportId, cells: w!.cells };
+}
+
+/** Review #7470: the confirm's own transaction, after it claimed the export (the export row is locked: the lock
+ *  order of this file, the export, then the list). The list is locked and its binding checked again (a prepare that
+ *  replaced it since the early check refuses the confirm and rolls the claim back), then forgotten, and the "ok"
+ *  audit row is written: the confirm, the forget and its record commit together or not at all. */
+export function confirmBindingHook(s: ConnectorSession, exportId: string, now: Date) {
+  return async (tx: Prisma.TransactionClient): Promise<void> => {
+    const rows = await tx.$queryRaw<Binding[]>`
+      SELECT "loginId", "exportId", "readAt", "expiresAt", "cells" FROM "connector_writes" WHERE "userId" = ${s.userId} FOR UPDATE`;
+    const w = rows[0] ?? null;
+    const bad = bindingRefusal(w, s, exportId, now);
+    if (bad) throw bad;
+    await tx.connectorWrites.deleteMany({ where: { userId: s.userId, exportId } });
+    await audit(s, "confirm", "ok", exportId, w!.cells, now, tx);
+  };
 }
 
 export type AuditView = { at: string; keyId: string; keyName: string; kind: string; cells: number; outcome: string };

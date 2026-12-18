@@ -1,5 +1,5 @@
 import { gated } from "@/lib/write-gate";
-import { confirmableList, forgetList, audit } from "@/lib/connector-get";
+import { confirmableList, confirmBindingHook, audit } from "@/lib/connector-get";
 import { confirmExport } from "@/lib/merge-confirm";
 import { getSession, json, refused } from "@/lib/connector-get-route";
 
@@ -25,19 +25,19 @@ async function handlePOST(req: Request) {
     await audit(s, "confirm", "bad-request", null, 0, now);
     return json({ error: "The spreadsheet sent no export to confirm." }, 400);
   }
-  let cells: number;
+  let r: Awaited<ReturnType<typeof confirmExport>>;
   try {
-    cells = (await confirmableList(s, exportId, now)).cells;
+    await confirmableList(s, exportId, now);
+    // Review #7470: the binding is checked again under the locks, and the list's forget and the "ok" audit row
+    // commit in the confirm's own transaction (confirmBindingHook).
+    r = await confirmExport(exportId, { id: s.userId, name: s.userName }, { auto: true, bind: confirmBindingHook(s, exportId, now) });
   } catch (err) {
     return refused(s, "confirm", err, exportId, now);
   }
-  const r = await confirmExport(exportId, { id: s.userId, name: s.userName }, { auto: true });
   if (!r.ok) {
     await audit(s, "confirm", `refused-${r.status}`, exportId, 0, now);
     return json({ error: r.error }, r.status);
   }
-  await forgetList(s.userId, exportId);
-  await audit(s, "confirm", "ok", exportId, cells, now);
   return json({ ok: true, agreed: r.agreed, skipped: r.skipped.length });
 }
 

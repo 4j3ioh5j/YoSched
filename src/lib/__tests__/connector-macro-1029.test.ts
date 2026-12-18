@@ -151,6 +151,22 @@ describe("card #1029 S3: the macro's Get", () => {
     expect(failed.slice(failed.indexOf("RollbackFailed:"), failed.indexOf("NetFailed:"))).not.toContain("Kill");
   });
 
+  it("no rollback path trusts Saved=True: recovery always saves with proof, PutBack always does after a Save attempt (#7470)", () => {
+    const rj = sub("RecoverJournal");
+    // Nothing in recovery reads wb.Saved: the only condition between the put-back and the proven save is none.
+    expect(rj).not.toMatch(/wb\.Saved\b/);
+    const between = rj.slice(rj.indexOf("changes = Rollback("), rj.indexOf("If Not SaveProven(wb, why) Then"));
+    expect(between).not.toMatch(/^\s*If /m);
+    inOrder(rj, ["changes = Rollback(", "If Not SaveProven(wb, why) Then", "Exit Sub", "Kill jPath"]);
+    const g = sub("YoSchedGetFromYoSched");
+    const put = g.slice(g.indexOf("\r\nPutBack:"), g.indexOf("\r\nFailed:"));
+    expect(put).not.toMatch(/wb\.Saved\b|changes > 0/);
+    inOrder(put, ["changes = Rollback(", "If phase >= 2 Then", "If Not SaveProven(wb, why) Then"]);
+    // SaveProven makes Excel write the file even when it thinks nothing changed.
+    const sp = fn("SaveProven");
+    inOrder(sp, ["wb.Saved = False", "On Error Resume Next", "\r\n    wb.Save\r\n"]);
+  });
+
   it("Rollback takes the stamp away first (only if it is ours), then each cell that holds its new value", () => {
     const r = fn("Rollback");
     inOrder(r, ["cur = StampGet(wb, present)", "StrComp(cur, gStamp, vbBinaryCompare) = 0", "StampSet wb, stampWas, stampOld", "For i = gN To 1 Step -1", "CellMatches(c, gNK(i), gNT(i), True)", "WriteCell(c, gOK(i), gOR(i))"]);
@@ -231,7 +247,8 @@ function saveProven(b: Book, how: SaveBehavior, round: number): boolean {
   try { save(b, how, round); } catch { return false; }
   return b.saved && b.saveTime !== null && b.saveTime > t0;
 }
-function getRun(b: Book, writes: [string, string, string][], stamp: string, how: SaveBehavior): { confirmed: boolean; journal: boolean } {
+function getRun(b: Book, writes: [string, string, string][], stamp: string, howBoth: SaveBehavior | [SaveBehavior, SaveBehavior]): { confirmed: boolean; journal: boolean } {
+  const [how, how2] = Array.isArray(howBoth) ? howBoth : [howBoth, howBoth];
   const before = b.stamp;
   let journal = true; // written and closed before the first write
   for (const [ref, , nv] of writes) { b.cells.set(ref, nv); b.saved = false; }
@@ -244,9 +261,20 @@ function getRun(b: Book, writes: [string, string, string][], stamp: string, how:
   if (b.stamp === stamp) b.stamp = before;
   for (const [ref, old, nv] of writes) if (b.cells.get(ref) === nv) b.cells.set(ref, old);
   b.saved = false;
-  ok = saveProven(b, how, 2);
+  ok = saveProven(b, how2, 2);
   if (ok) journal = false;
   return { confirmed: false, journal };
+}
+/** RecoverJournal: put back what still holds the new values (and our stamp), then save with proof; the journal goes
+ *  only after that proof. `trustSaved` is the rule review #7470 removed (skip the save when nothing changed and
+ *  Excel says Saved), kept here only to show the test fails under it. */
+function recover(b: Book, writes: [string, string, string][], stamp: string, before: string | null, how: SaveBehavior, trustSaved = false): { journal: boolean } {
+  let changes = 0;
+  if (b.stamp === stamp) { b.stamp = before; changes++; }
+  for (const [ref, old, nv] of writes) if (b.cells.get(ref) === nv) { b.cells.set(ref, old); changes++; }
+  if (changes > 0) b.saved = false;
+  if (trustSaved && changes === 0 && b.saved) return { journal: false };
+  return { journal: !saveProven(b, how, 3) };
 }
 
 describe("card #1029 S3: the save model (plan r3, review #7467)", () => {
@@ -277,6 +305,31 @@ describe("card #1029 S3: the save model (plan r3, review #7467)", () => {
       }
     });
   }
+  it("review #7470: a saved stamp whose re-check failed, then a put-back save a handler faked: recovery saves anyway, and the disk loses the stamp", () => {
+    const run = (trustSaved: boolean) => {
+      const b = fresh();
+      // Round 1: the save wrote the writes and the stamp, but a handler rewrote the target (the re-check fails).
+      // Round 2 (the put-back): the handler only set Saved=True. Memory holds nothing to put back.
+      expect(getRun(b, W, "v1:e1", ["handlerChangesTarget", "savedTrueNoSave"])).toEqual({ confirmed: false, journal: true });
+      expect(b.disk.stamp).toBe("v1:e1");
+      expect(b.stamp).toBeNull();
+      expect(b.saved).toBe(true);
+      // The handler is gone now; the person runs the Get again, which starts with the journal.
+      return { b, r: recover(b, W, "v1:e1", null, "ok", trustSaved) };
+    };
+    const { b, r } = run(false);
+    expect(r).toEqual({ journal: false });
+    expect(b.disk).toEqual({ cells: new Map([["C2", "handler-1"], ["A2", "2027-01-04"]]), stamp: null });
+    // The old rule deletes the journal with the stamp still on disk: the case this test exists for.
+    const old = run(true);
+    expect(old.r).toEqual({ journal: false });
+    expect(old.b.disk.stamp).toBe("v1:e1");
+  });
+  it("recovery whose proven save fails keeps the journal", () => {
+    const b = fresh();
+    getRun(b, W, "v1:e1", ["handlerChangesTarget", "savedTrueNoSave"]);
+    expect(recover(b, W, "v1:e1", null, "savedTrueNoSave")).toEqual({ journal: true });
+  });
   it("a save that happened but could not be proven (time unreadable): the disk holds writes AND stamp, memory neither; the journal stays", () => {
     const b = fresh();
     expect(getRun(b, W, "v1:e1", "timeUnreadable")).toEqual({ confirmed: false, journal: true });

@@ -177,7 +177,9 @@ PutBack:
     ' after a Save attempt saves again with proof. Unproven: the journal stays, and the person is warned.
     On Error GoTo RollbackFailed
     changes = Rollback(wb, stampWas, stampOld, nCells, leftOut)
-    If phase >= 2 And (changes > 0 Or Not wb.Saved) Then
+    ' Review #7470: after a Save attempt, always a proven save, even with nothing put back (Saved=True may be a
+    ' handler's word, and the disk may hold what that save wrote).
+    If phase >= 2 Then
         If Not SaveProven(wb, why) Then
             Application.EnableEvents = oldEvents
             MsgBox msg & vbCrLf & vbCrLf & nCells & " cells were put back, but the workbook could not be saved again (" & why & ")." & vbCrLf & _
@@ -266,13 +268,12 @@ Private Sub RecoverJournal()
     On Error GoTo Failed
     Application.EnableEvents = True
     changes = Rollback(wb, stampWas, stampOld, nCells, leftOut)
-    If changes > 0 Or Not wb.Saved Then
-        If Not SaveProven(wb, why) Then
-            Application.EnableEvents = oldEvents
-            MsgBox "An earlier Get from YoSched did not finish: " & nCells & " cells were put back in " & wb.Name & ", but it could not be saved (" & why & ")." & vbCrLf & _
-                "Save it, then run YoSchedGetFromYoSched again.", vbExclamation, TITLE
-            Exit Sub
-        End If
+    ' Review #7470: always a proven save, even when nothing had to be put back: Saved=True may be a handler's word.
+    If Not SaveProven(wb, why) Then
+        Application.EnableEvents = oldEvents
+        MsgBox "An earlier Get from YoSched did not finish: " & nCells & " cells were put back in " & wb.Name & ", but it could not be saved (" & why & ")." & vbCrLf & _
+            "Save it, then run YoSchedGetFromYoSched again.", vbExclamation, TITLE
+        Exit Sub
     End If
     Kill jPath
     Application.EnableEvents = oldEvents
@@ -561,6 +562,7 @@ Private Function SaveProven(ByVal wb As Workbook, ByRef why As String) As Boolea
         Exit Function
     End If
     If DateDiff("s", t0, Now) < 2 Then Application.Wait Now + TimeSerial(0, 0, 2) ' a second save in the same second
+    wb.Saved = False ' Excel writes the file even when it thinks nothing changed
     On Error Resume Next
     wb.Save
     en = Err.Number
