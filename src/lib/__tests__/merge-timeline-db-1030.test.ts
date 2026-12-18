@@ -215,6 +215,52 @@ describe("card #1030 S4: a file's timeline for a month (real database)", () => {
     expect(only(t, "import")[0].id).toBe("imp2");
   }, 60_000);
 
+  // Card #1036 (review #7452 WARNING): what a listed event shows never depends on another event being listed.
+  it("101 imports: a listed decision still counts its cells on the unlisted import, and that import's Show run is not an apply", async () => {
+    // AB's E on 01-05 agrees with the file: the Show writes its own run (stage:k1).
+    await q(`INSERT INTO public.assignments (id, "staffId", date, "shiftTypeId", source, "updatedAt") VALUES ('a1', 's1', '2027-01-05', 'e', 'manual', now())`);
+    await show("k1");
+    const run = await decide("k1", [{ staff: "s1", date: "2027-01-04", action: "approve" }, { staff: "s2", date: "2027-01-04", action: "reject" }], "d1");
+    // 100 newer imports of the file push k1's import out of the list.
+    await q(`INSERT INTO public.merge_imports (id, "fileId", "fileName", "fileHash", "importKey", "rangeStart", "rangeEnd", "userName", generation, "stageKey", "closedAt", "createdAt")
+             SELECT 'imp' || g, 'mf', 'x.csv', '', 'k', '2027-01-01', '2027-01-31', 'Someone', 0, 'sk' || g, now(), now() + g * interval '1 second' FROM generate_series(1, 100) g`);
+    const t = await timeline();
+    expect(t?.truncated).toMatchObject({ imports: true, runs: false });
+    expect(only(t, "import").map((i) => i.id)).not.toContain(run);
+    // Soft: both defects of review #7452 show at once.
+    expect.soft(only(t, "decide")).toEqual([expect.objectContaining({ id: run, counts: { approved: 1, agreed: 0, rejected: 1 } })]);
+    expect.soft(only(t, "apply")).toEqual([]);
+  }, 120_000);
+
+  it("201 runs: a listed import still counts the agreements its unlisted Show run recorded", async () => {
+    for (const [id, s, d, v] of [["a1", "s1", "2027-01-04", "d"], ["a2", "s2", "2027-01-04", "e"], ["a3", "s1", "2027-01-05", "e"], ["a4", "s2", "2027-01-05", "d"]]) {
+      await q(`INSERT INTO public.assignments (id, "staffId", date, "shiftTypeId", source, "updatedAt") VALUES ($1, $2, $3, $4, 'manual', now())`, [id, s, d, v]);
+    }
+    await show("k1");
+    await q(`INSERT INTO public.merge_runs (id, "fileId", "fileLabel", "userName", "fileName", "fileHash", "rangeStart", "rangeEnd", direction, counts, "createdAt")
+             SELECT 'filler' || g, 'mf', 'Shared', 'Filler', 'x.csv', '', '2027-01-01', '2027-01-31', 'confirm-export', '{}', now() + g * interval '1 second' FROM generate_series(1, 201) g`);
+    const t = await timeline();
+    expect(t?.truncated).toMatchObject({ imports: false, runs: true });
+    expect(only(t, "import")).toEqual([expect.objectContaining({ agreed: 4, differences: 0 })]);
+  }, 120_000);
+
+  it("101 exports: a listed marking as saved still says how it was saved; one no export names stays unknown", async () => {
+    await q(`INSERT INTO public.merge_exports (id, "fileId", "rangeStart", "rangeEnd", layout, "fileName", "exportedAt", "confirmedAt", "confirmedRunId", "confirmMode")
+             VALUES ('e-stamp', 'mf', '2027-01-01', '2027-01-31', 'original', 'a.xlsx', now() - interval '1 day', now(), 'c-stamp', 'stamp'),
+                    ('e-hand', 'mf', '2027-01-01', '2027-01-31', 'original', 'b.xlsx', now() - interval '1 day', now(), 'c-hand', 'manual')`);
+    await q(`INSERT INTO public.merge_runs (id, "fileId", "fileLabel", "userName", "fileName", "fileHash", "rangeStart", "rangeEnd", direction, counts, "createdAt")
+             VALUES ('c-stamp', 'mf', 'Shared', 'The owner', 'a.xlsx', '', '2027-01-01', '2027-01-31', 'confirm-export', '{}', now()),
+                    ('c-hand', 'mf', 'Shared', 'The owner', 'b.xlsx', '', '2027-01-01', '2027-01-31', 'confirm-export', '{}', now()),
+                    ('c-none', 'mf', 'Shared', 'The owner', 'c.xlsx', '', '2027-01-01', '2027-01-31', 'confirm-export', '{}', now())`);
+    await q(`INSERT INTO public.merge_exports (id, "fileId", "rangeStart", "rangeEnd", layout, "fileName", "exportedAt")
+             SELECT 'ex' || g, 'mf', '2027-01-01', '2027-01-31', 'original', 'x.xlsx', now() + g * interval '1 second' FROM generate_series(1, 101) g`);
+    const t = await timeline();
+    expect(t?.truncated).toMatchObject({ exports: true, runs: false });
+    expect(only(t, "export").map((e) => e.id)).not.toContain("e-stamp");
+    const saved = new Map(only(t, "saved").map((e) => [e.id, e.automatic]));
+    expect(Object.fromEntries(saved)).toEqual({ "c-stamp": true, "c-hand": false, "c-none": null });
+  }, 60_000);
+
   it("a large month (170 people × 31 days) is counted in full, lists 5000 cells and says so, with no per-cell query (card #1034)", async () => {
     await q(`INSERT INTO public.merge_imports (id, "fileId", "fileName", "fileHash", "importKey", "rangeStart", "rangeEnd", "userName", generation, "stageKey")
              VALUES ('big', 'mf', 'big.xlsx', '', 'k', '2027-01-01', '2027-01-31', 'Someone', 0, 'skbig')`);

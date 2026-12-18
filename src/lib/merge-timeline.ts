@@ -14,6 +14,8 @@
  * - an import closes when a decide run leaves nothing pending (closedByRunId), when a newer import of the
  *   file replaces it (its pending cells become superseded), or at once when it had nothing to decide.
  * User ids are never sent; who decided is the deciding run's name.
+ * What a listed event shows never depends on another event being listed (card #1036): decision counts, a Show
+ * run's import, an import's agreements and how a marking as saved was made are each looked up by id.
  */
 import type { Prisma } from "@/generated/prisma/client";
 import { chunks } from "./merge-keyed";
@@ -163,10 +165,13 @@ export async function loadTimeline(tx: Tx, fileId: string, month: string): Promi
   truncated.cells = cellRows.length > TIMELINE_CELLS_MAX;
   const cellsListed = cellRows.slice(0, TIMELINE_CELLS_MAX);
 
-  // In-month outcome counts per deciding run, for every run the month's cells name (not only the listed ones).
-  const decidedBy = importIds.length
-    ? await tx.mergePendingCell.groupBy({ by: ["decisionRunId", "status"], where: { importId: { in: importIds }, date: inMonth, decisionRunId: { not: null } }, _count: { _all: true } })
-    : [];
+  // In-month outcome counts per listed deciding run, from every cell that names it, whether or not its import
+  // is listed (card #1036: a decision on the 101st import counted nothing).
+  const decideIds = runs.filter((r) => r.direction === "decide").map((r) => r.id);
+  const decidedBy: { decisionRunId: string | null; status: string; _count: { _all: number } }[] = [];
+  for (const part of chunks(decideIds)) {
+    decidedBy.push(...await tx.mergePendingCell.groupBy({ by: ["decisionRunId", "status"], where: { decisionRunId: { in: part }, date: inMonth }, _count: { _all: true } }));
+  }
   // Who decided: resolved for every run a cell names, apart from the 200 runs listed (review #7447 W3).
   const named = [...new Set(cellsListed.flatMap((c) => (c.decisionRunId ? [c.decisionRunId] : [])))];
   const runName = new Map<string, string>(runs.map((r) => [r.id, r.userName]));
@@ -175,13 +180,39 @@ export async function loadTimeline(tx: Tx, fileId: string, month: string): Promi
     for (const r of await tx.mergeRun.findMany({ where: { id: { in: part } }, select: { id: true, userName: true } })) runName.set(r.id, r.userName);
   }
 
-  const events: TimelineEvent[] = [];
+  // Card #1036: a Show's own run and its import are linked by the stage key, each resolved even when the other is
+  // past its list's limit. A listed Show run whose import is not listed stays part of that (unlisted) import.
   const stageImport = new Set(imports.map((i) => i.stageKey));
-  const baselinesOf = new Map(runBaselineCounts.map((g) => [g.runId, g._count._all]));
-  const supersededOf = new Map(superseded.map((g) => [g.importId, g._count._all]));
-  const cellsOf = new Map(anyCells.map((g) => [g.importId, g._count._all]));
+  const unmatchedKeys = [...new Set(runs.flatMap((r) => { const k = stageKeyOf(r.applyKey); return k !== null && r.direction === "into-yosched" && !stageImport.has(k) ? [k] : []; }))];
+  for (const part of chunks(unmatchedKeys)) {
+    for (const i of await tx.mergeImport.findMany({ where: { fileId, stageKey: { in: part } }, select: { stageKey: true } })) stageImport.add(i.stageKey);
+  }
   const stageRunOf = new Map<string, string>();
   for (const r of runs) { const k = stageKeyOf(r.applyKey); if (k !== null && r.direction === "into-yosched") stageRunOf.set(k, r.id); }
+  const unlistedStage = imports.filter((i) => !stageRunOf.has(i.stageKey)).map((i) => `stage:${i.stageKey}`);
+  const extraRunIds: string[] = [];
+  for (const part of chunks(unlistedStage)) {
+    for (const r of await tx.mergeRun.findMany({ where: { fileId, direction: "into-yosched", applyKey: { in: part } }, select: { id: true, applyKey: true } })) {
+      stageRunOf.set(stageKeyOf(r.applyKey)!, r.id);
+      extraRunIds.push(r.id);
+    }
+  }
+  const baselineCounts = [...runBaselineCounts];
+  for (const part of chunks(extraRunIds)) {
+    baselineCounts.push(...await tx.mergeRunBaseline.groupBy({ by: ["runId"], where: { runId: { in: part }, date: inMonth }, _count: { _all: true } }));
+  }
+
+  // Card #1036: how a listed marking as saved was saved, from the export that names it, listed or not.
+  const savedBy = new Map(exports.filter((e) => e.confirmedRunId).map((e) => [e.confirmedRunId!, e.confirmMode]));
+  const unnamed = runs.filter((r) => r.direction === "confirm-export" && !savedBy.has(r.id)).map((r) => r.id);
+  for (const part of chunks(unnamed)) {
+    for (const e of await tx.mergeExport.findMany({ where: { fileId, confirmedRunId: { in: part } }, select: { confirmedRunId: true, confirmMode: true } })) savedBy.set(e.confirmedRunId!, e.confirmMode);
+  }
+
+  const events: TimelineEvent[] = [];
+  const baselinesOf = new Map(baselineCounts.map((g) => [g.runId, g._count._all]));
+  const supersededOf = new Map(superseded.map((g) => [g.importId, g._count._all]));
+  const cellsOf = new Map(anyCells.map((g) => [g.importId, g._count._all]));
 
   for (const i of imports) {
     const byClass: Record<string, number> = {}, byStatus: Record<string, number> = {};
@@ -214,7 +245,6 @@ export async function loadTimeline(tx: Tx, fileId: string, month: string): Promi
     });
   }
 
-  const savedBy = new Map(exports.filter((e) => e.confirmedRunId).map((e) => [e.confirmedRunId!, e.confirmMode]));
   for (const r of runs) {
     const base = { id: r.id, at: r.createdAt.toISOString(), by: r.userName, undo: undoOf(r.undoState), undoneAt: iso(r.undoneAt) };
     const counts = (r.counts ?? {}) as Record<string, unknown>;
