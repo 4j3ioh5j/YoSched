@@ -61,8 +61,9 @@ export type TimelineCell = {
 export type TimelineEvent =
   | {
     kind: "import"; id: string; at: string; by: string; fileName: string; range: { start: string; end: string };
-    /** In this month: the differences found, per class and per outcome; agreed = recorded as agreed by the Show. */
-    differences: number; byClass: Record<string, number>; byStatus: Record<string, number>; agreed: number;
+    /** In this month: the differences found, per class and per outcome; agreed = recorded as agreed by the Show,
+     *  null when that is unavailable (card #1038: the Show's run is gone and it may have agreed some). */
+    differences: number; byClass: Record<string, number>; byStatus: Record<string, number>; agreed: number | null;
     /** For the whole import (not only this month). */
     notImported: number; keptYosched: number;
     fate: ImportFate; fateAt: string | null;
@@ -108,6 +109,9 @@ type Tx = Pick<Prisma.TransactionClient,
 
 const num = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : 0);
 const undoOf = (s: string): UndoState => (s === "full" || s === "partial" ? s : "none");
+/** Card #1038: how much older than an import the oldest surviving run must be to prove the import's run was never pruned. */
+const NEVER_PRUNED_MARGIN_MS = 86_400_000;
+
 const stageKeyOf = (applyKey: string | null) => (applyKey?.startsWith("stage:") ? applyKey.slice("stage:".length) : null);
 
 /** null: the file is not known. */
@@ -122,7 +126,7 @@ export async function loadTimeline(tx: Tx, fileId: string, month: string): Promi
   const [importsRaw, runsRaw, exportsRaw] = await Promise.all([
     tx.mergeImport.findMany({
       where: { fileId, ...overlaps }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: TIMELINE_IMPORTS_MAX + 1,
-      select: { id: true, createdAt: true, userName: true, fileName: true, rangeStart: true, rangeEnd: true, stageKey: true, generation: true, closedAt: true, closedByRunId: true, notImported: true, keptYosched: true },
+      select: { id: true, createdAt: true, userName: true, fileName: true, rangeStart: true, rangeEnd: true, stageKey: true, generation: true, closedAt: true, closedByRunId: true, notImported: true, keptYosched: true, agreedAtShow: true },
     }),
     tx.mergeRun.findMany({
       where: { fileId, ...overlaps }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: TIMELINE_RUNS_MAX + 1,
@@ -209,6 +213,19 @@ export async function loadTimeline(tx: Tx, fileId: string, month: string): Promi
     for (const e of await tx.mergeExport.findMany({ where: { fileId, confirmedRunId: { in: part } }, select: { confirmedRunId: true, confirmMode: true } })) savedBy.set(e.confirmedRunId!, e.confirmMode);
   }
 
+  // Card #1038: an import whose Show's run is gone. Its marker says how many values the Show agreed (0: it wrote no
+  // run). An import from before the marker (null) agreed on nothing only if its run can never have been pruned:
+  // pruning deletes runs older than a cutoff, so a surviving run R means every cutoff so far was <= R.createdAt, and
+  // a Show's run is created after its import in the same transaction. The day's margin only adds "unavailable".
+  let oldestRun: Date | null | undefined;
+  if (imports.some((i) => !stageRunOf.has(i.stageKey) && i.agreedAtShow === null)) {
+    oldestRun = (await tx.mergeRun.aggregate({ _min: { createdAt: true } }))._min.createdAt;
+  }
+  const agreedWithoutRun = (i: { createdAt: Date; agreedAtShow: number | null }): number | null => {
+    if (i.agreedAtShow !== null) return i.agreedAtShow === 0 ? 0 : null;
+    return oldestRun && i.createdAt.getTime() >= oldestRun.getTime() + NEVER_PRUNED_MARGIN_MS ? 0 : null;
+  };
+
   const events: TimelineEvent[] = [];
   const baselinesOf = new Map(baselineCounts.map((g) => [g.runId, g._count._all]));
   const supersededOf = new Map(superseded.map((g) => [g.importId, g._count._all]));
@@ -233,7 +250,7 @@ export async function loadTimeline(tx: Tx, fileId: string, month: string): Promi
     events.push({
       kind: "import", id: i.id, at: i.createdAt.toISOString(), by: i.userName, fileName: i.fileName,
       range: { start: day(i.rangeStart), end: day(i.rangeEnd) },
-      differences, byClass, byStatus, agreed: stageRun ? (baselinesOf.get(stageRun) ?? 0) : 0,
+      differences, byClass, byStatus, agreed: stageRun ? (baselinesOf.get(stageRun) ?? 0) : agreedWithoutRun(i),
       notImported: i.notImported, keptYosched: i.keptYosched,
       fate, fateAt: fate === "open" || fate === "not-current" ? null : iso(i.closedAt),
       cells: cellsListed.filter((c) => c.importId === i.id).map((c) => ({

@@ -53,7 +53,7 @@ const asDate = (s: string) => new Date(`${s}T00:00:00Z`);
 const runKeyOf = (stageKey: string) => `stage:${stageKey}`;
 
 async function replayOf(client: Pick<typeof prisma, "mergeImport" | "mergePendingCell" | "mergeRun">, stageKey: string): Promise<StageOk | null> {
-  const imp = await client.mergeImport.findUnique({ where: { stageKey }, select: { id: true, fileId: true, notImported: true, keptYosched: true, _count: { select: { cells: true, notes: true } } } });
+  const imp = await client.mergeImport.findUnique({ where: { stageKey }, select: { id: true, fileId: true, notImported: true, keptYosched: true, agreedAtShow: true, _count: { select: { cells: true, notes: true } } } });
   if (!imp) return null;
   const empty = imp._count.cells + imp._count.notes === 0;
   // A replay's first change: its earliest cell still waiting (cells decided or superseded since are not).
@@ -61,7 +61,8 @@ async function replayOf(client: Pick<typeof prisma, "mergeImport" | "mergePendin
   const first = f ? { date: f.date.toISOString().slice(0, 10), staffId: f.staffId } : null;
   // The run commits with the import (one transaction), so a stored import without a run recorded nothing.
   const run = await client.mergeRun.findUnique({ where: { applyKey: runKeyOf(stageKey) }, select: { counts: true } });
-  const agreed = Number((run?.counts as { agreed?: unknown } | null | undefined)?.agreed ?? 0) || 0;
+  // Card #1038: a run pruned since falls back to the count the import stored.
+  const agreed = run ? Number((run.counts as { agreed?: unknown } | null | undefined)?.agreed ?? 0) || 0 : (imp.agreedAtShow ?? 0);
   return { ok: true, replay: true, importId: empty ? null : imp.id, fileId: imp.fileId, pending: imp._count.cells, notes: imp._count.notes, rejectedEarlier: 0, first, notImported: imp.notImported, agreed, keptYosched: imp.keptYosched ?? 0 };
 }
 
@@ -155,6 +156,7 @@ export async function stageMerge(a: StageArgs): Promise<StageOk | ApplyFail> {
       // #3822): a retry of it must not supersede a newer upload, and no older import may become
       // current again. An empty upload is stored already closed.
       const empty = cells.length === 0 && notes.length === 0;
+      const agreed = agreementAtShow(c.equal, snap.baselines ?? [], snap.rejections ?? []);
       const { importGeneration } = await tx.mergeFile.update({ where: { id: fileId }, data: { importGeneration: { increment: 1 }, updatedAt: new Date() }, select: { importGeneration: true } });
       const imp = await tx.mergeImport.create({
         data: {
@@ -163,6 +165,8 @@ export async function stageMerge(a: StageArgs): Promise<StageOk | ApplyFail> {
           closedAt: empty ? new Date() : null,
           notImported: c.match.notImported,
           keptYosched,
+          // Card #1038: > 0 exactly when the run below is written, in this transaction.
+          agreedAtShow: agreed.length,
         },
         select: { id: true },
       });
@@ -171,8 +175,7 @@ export async function stageMerge(a: StageArgs): Promise<StageOk | ApplyFail> {
 
       // Card #993 P5-1: where both sides already agree, the agreed value moves there, as Apply did
       // (equal cells are never differences, so no pending cell is touched). The baselines and
-      // rejections were read under the locks above; the run is the before-image Undo uses.
-      const agreed = agreementAtShow(c.equal, snap.baselines ?? [], snap.rejections ?? []);
+      // rejections were read under the locks above (`agreed`, before the import); the run is the before-image Undo uses.
       if (agreed.length) {
         const name = snap.file?.name ?? a.newFileName!;
         await commitMerge(tx, {

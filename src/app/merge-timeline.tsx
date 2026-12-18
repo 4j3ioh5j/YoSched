@@ -72,6 +72,8 @@ export function eventText(e: TimelineEvent): { title: string; detail: string } {
         `${plural(e.differences, "difference")} this month${kinds ? ` (${kinds})` : ""}`,
         ...(out ? [out] : []),
         ...(e.agreed ? [`${plural(e.agreed, "value")} already agreed`] : []),
+        // Card #1038: the Show may have agreed some, but its agreement history is gone or was never recorded.
+        ...(e.agreed === null ? ["already-agreed values unknown: agreement history is unavailable"] : []),
         ...(e.keptYosched ? [`${e.keptYosched} kept as YoSched has them (whole import)`] : []),
         ...(e.notImported ? [`${e.notImported} not imported (whole import)`] : []),
         `${FATE[e.fate] ?? e.fate}${e.fateAt ? ` ${when(e.fateAt)}` : ""}`,

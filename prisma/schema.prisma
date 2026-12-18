@@ -1428,6 +1428,8 @@ model MergeImport {
   notImported   Int                 @default(0)
   /// Card #1015: cells changed only in YoSched that the Show kept (Settings: Keep YoSched's), not staged.
   keptYosched   Int                 @default(0)
+  /// Card #1038: values the Show recorded as agreed (0: none, so it wrote no run); null: made before this column.
+  agreedAtShow  Int?
   cells         MergePendingCell[]
   notes         MergePendingNote[]
 
