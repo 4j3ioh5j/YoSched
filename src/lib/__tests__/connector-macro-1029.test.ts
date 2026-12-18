@@ -98,9 +98,11 @@ describe("card #1029 S3: the macro's Get", () => {
   };
 
   it("Send saves the sent copy's sha256, FullName and time only after a 200", () => {
-    const send = sub("YoSchedSendWorkbook");
-    const ok = send.indexOf("If http.Status = 200 Then");
-    const notOk = send.indexOf("ElseIf http.Status >= 300");
+    // Card #1041: the body of YoSchedSendWorkbook is RunSend, and the status comes back from HttpCall.
+    const send = sub("RunSend");
+    const ok = send.indexOf("ElseIf status = 200 Then");
+    const notOk = send.indexOf("ElseIf status >= 300");
+    expect(ok).toBeGreaterThan(send.indexOf("If Not HttpCall("));
     for (const k of ["LastSendSha", "LastSendFullName", "LastSendAt"]) {
       const i = send.indexOf(`SaveSetting APP_NAME, SECTION_NAME, "${k}"`);
       expect(i, k).toBeGreaterThan(ok);
@@ -111,9 +113,9 @@ describe("card #1029 S3: the macro's Get", () => {
   });
 
   it("Get refuses before any change: leftover journal first, then Path, ReadOnly, FileFormat, the sent FullName, the list, its copy, the preflight", () => {
-    const g = sub("YoSchedGetFromYoSched");
+    const g = sub("RunGet");
     inOrder(g, [
-      `Dir$(JournalFolder() & "\\get-*.txt")`, "RecoverJournal",
+      "If Len(FirstJournal()) > 0 Then", "RecoverJournal wb",
       "If Len(wb.Path) = 0 Then", "If wb.ReadOnly Then", "Select Case wb.FileFormat", "Case 50, 51, 52, 56",
       `StrComp(wb.FullName, lastName, vbTextCompare) <> 0`,
       `addr & "/api/connector/writes"`, "If Not ParseList(body) Then", "StrComp(gSha, lastSha, vbBinaryCompare) <> 0",
@@ -122,23 +124,25 @@ describe("card #1029 S3: the macro's Get", () => {
   });
 
   it("the write order: journal written and closed, writes, stamp, re-check, proven save, re-check, journal deleted, confirm", () => {
-    const g = sub("YoSchedGetFromYoSched");
+    const g = sub("RunGet");
     const main = g.slice(0, g.indexOf("\r\nPutBack:"));
     inOrder(main, [
-      "JournalWrite jPath", "If Len(Dir$(jPath)) = 0 Then Err.Raise", "phase = 1", "Application.EnableEvents = True",
+      "JournalWrite jPath", "If Not FileExists(jPath) Then Err.Raise", "phase = 1", "Application.EnableEvents = True",
       "WriteCell(c, gNK(i), gNT(i))", "StampSet wb, True, gStamp", "why = Revalidate(wb)",
       "phase = 2", "If Not SaveProven(wb, why) Then", "GoTo PutBack",
       "why = Revalidate(wb)", "GoTo PutBack", "Kill jPath", "ConfirmGet addr, key, wb.Name",
     ]);
-    // The journal is closed inside JournalWrite before it returns.
-    inOrder(sub("JournalWrite"), ['st.Charset = "utf-8"', "st.WriteText s", "st.SaveToFile path, 2", "st.Close"]);
+    // The journal is closed inside JournalWrite before it returns (card #1041: WriteBytesFile closes it, and raises
+    // any write error again after the Close).
+    inOrder(sub("JournalWrite"), ["n = Utf8Encode(s, b)", "WriteBytesFile path, b, n"]);
+    inOrder(sub("WriteBytesFile"), ["Put #f, , b", "Close #f", "If en <> 0 Then Err.Raise en"]);
     // Only one Kill and one confirm in the main path, and the confirm only there.
     expect(main.split("Kill jPath").length).toBe(2);
     expect(g.split("ConfirmGet").length).toBe(2);
   });
 
   it("any failure after the first write puts back before any message, and after a Save attempt saves again with proof (#7467)", () => {
-    const g = sub("YoSchedGetFromYoSched");
+    const g = sub("RunGet");
     const put = g.slice(g.indexOf("\r\nPutBack:"), g.indexOf("\r\nFailed:"));
     inOrder(put, ["On Error GoTo RollbackFailed", "changes = Rollback(wb, stampWas, stampOld, nCells, leftOut)", "If phase >= 2", "If Not SaveProven(wb, why) Then", "Do not keep this file as it is", "Exit Sub", "Kill jPath", "MsgBox"]);
     expect(put.indexOf("MsgBox")).toBeGreaterThan(put.indexOf("Rollback("));
@@ -148,7 +152,7 @@ describe("card #1029 S3: the macro's Get", () => {
     const failed = g.slice(g.indexOf("\r\nFailed:"));
     inOrder(failed, ["If phase = 0 Then Resume NothingChanged", "Resume PutBack", "NothingChanged:", "RollbackFailed:", "Do not save this workbook"]);
     // RollbackFailed keeps the journal.
-    expect(failed.slice(failed.indexOf("RollbackFailed:"), failed.indexOf("NetFailed:"))).not.toContain("Kill");
+    expect(failed.slice(failed.indexOf("RollbackFailed:"))).not.toContain("Kill");
   });
 
   it("no rollback path trusts Saved=True: recovery always saves with proof, PutBack always does after a Save attempt (#7470)", () => {
@@ -158,7 +162,7 @@ describe("card #1029 S3: the macro's Get", () => {
     const between = rj.slice(rj.indexOf("changes = Rollback("), rj.indexOf("If Not SaveProven(wb, why) Then"));
     expect(between).not.toMatch(/^\s*If /m);
     inOrder(rj, ["changes = Rollback(", "If Not SaveProven(wb, why) Then", "Exit Sub", "Kill jPath"]);
-    const g = sub("YoSchedGetFromYoSched");
+    const g = sub("RunGet");
     const put = g.slice(g.indexOf("\r\nPutBack:"), g.indexOf("\r\nFailed:"));
     expect(put).not.toMatch(/wb\.Saved\b|changes > 0/);
     inOrder(put, ["changes = Rollback(", "If phase >= 2 Then", "If Not SaveProven(wb, why) Then"]);
@@ -198,7 +202,11 @@ describe("card #1029 S3: the macro's Get", () => {
     for (const line of m.split("\r\n")) {
       if (/\bkey\b/.test(line) && /http\./.test(line)) expect(line).toContain(`"Authorization", "Bearer " & key`);
     }
-    expect(sub("ConfirmGet")).toContain(`http.Send "{""exportId"":""" & gExportId & """}"`);
+    // Card #1041: on a Mac the key goes only into curl's Authorization header line.
+    for (const line of m.split("\r\n")) {
+      if (/\bkey\b/.test(line) && /CfgQ\(/.test(line)) expect(line).toContain(`CfgQ("Authorization: Bearer " & key)`);
+    }
+    expect(sub("ConfirmGet")).toContain(`HttpCall("POST", addr & "/api/connector/confirm", key, "application/json", "application/json", "", "", "{""exportId"":""" & gExportId & """}", 60, status, body, errText)`);
   });
 
   it("the macro's unescape matches the server's escape (a VBA port, run on adversarial names)", async () => {

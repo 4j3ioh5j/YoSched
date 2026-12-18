@@ -37,6 +37,25 @@ export function auditGroups(audit: readonly AuditRow[], keyIds: ReadonlySet<stri
 }
 const AUDIT_ROWS_SHOWN = 20;
 
+/** Card #1041: the setup steps follow the person's computer: a Mac by navigator.platform ("MacIntel") or the user agent
+ *  ("Macintosh"); anything else gets the Windows steps (and either can show the other's). */
+export function isMacPlatform(userAgent: string, platform: string): boolean {
+  return /^Mac/i.test(platform) || /Macintosh|Mac OS X/.test(userAgent);
+}
+
+/** Card #1041 (owner, 2026-12-18): one action per step, no Developer tab, the menus each platform's Excel has. */
+function SetupSteps({ mac }: { mac: boolean }) {
+  return (
+    <ol data-connector-steps={mac ? "mac" : "windows"} className="list-decimal pl-5 text-xs text-slate-300 space-y-0.5">
+      <li>Make a key below, click Copy, and click Get the Excel macro (your browser saves it).</li>
+      <li>In Excel, open a new blank workbook.</li>
+      <li>Open the macro editor: {mac ? <>the menu bar&apos;s Tools › Macro › Visual Basic Editor</> : <>press Alt+F11</>}.</li>
+      <li>In the editor: File › Import File, choose {MACRO_FILE_NAME} (where your browser saved it), then close the editor.</li>
+      <li>Run the setup: {mac ? <>Tools › Macro › Macros</> : <>press Alt+F8</>}, choose YoSchedSetup, click Run, and paste the key.</li>
+    </ol>
+  );
+}
+
 const BTN = "px-3 py-1.5 text-xs rounded disabled:opacity-40";
 const INPUT = "bg-slate-800 border border-slate-600 rounded px-2 py-1 text-sm text-slate-100 disabled:opacity-50";
 const STATE_TEXT: Record<KeyRowView["state"], string> = {
@@ -65,6 +84,9 @@ export function ConnectorDialog({ onClose }: { onClose: () => void }) {
   const [allowGet, setAllowGet] = useState(false);
   const [made, setMade] = useState<{ name: string; token: string; expiresAt: string } | null>(null);
   const [copied, setCopied] = useState(false);
+  // Card #1041: the dialog only opens on a click (never server-rendered), so navigator is read once here; a toggle
+  // shows the other computer's steps.
+  const [mac, setMac] = useState(() => typeof navigator !== "undefined" && isMacPlatform(navigator.userAgent, navigator.platform ?? ""));
   const mounted = useRef(true);
   const seq = useRef(0);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; seq.current++; }; }, []);
@@ -161,13 +183,20 @@ export function ConnectorDialog({ onClose }: { onClose: () => void }) {
           <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} onClick={onClose}>Close</button>
         </div>
         <p className="text-xs text-slate-400">
-          A connector key lets an Excel macro on your Windows computer reach this schedule as you. Make a key, get the
-          macro, import it into Excel (Developer › Visual Basic › File › Import File), run YoSchedSetup and paste the key, then
-          run YoSchedTestConnection. Then, with your workbook open, run YoSchedSendWorkbook: a copy goes to YoSched, and
-          Import offers it as &ldquo;Sent from your spreadsheet&rdquo; (Use it). With a key that may also Get: Export in the
-          original file&apos;s layout, Prepare for Get from YoSched, then run YoSchedGetFromYoSched to write those cells into
-          that workbook and save it.
+          A connector key lets an Excel macro on your computer (desktop Excel on Windows or Mac) reach this schedule as you.
+          Set it up once{mac ? " on your Mac" : " on Windows"}:
         </p>
+        <SetupSteps mac={mac} />
+        <p className="text-xs text-slate-400">
+          Setup tests the connection, adds a YoSched sheet with buttons to that workbook, and offers to save it as
+          &ldquo;YoSched Connector.xlsm&rdquo;. Open it whenever you use the connector. With your schedule workbook open,
+          click Send to YoSched: a copy goes to YoSched, and Import offers it as &ldquo;Sent from your spreadsheet&rdquo;
+          (Use it). With a key that may also Get: Export in the original file&apos;s layout, Prepare for Get from YoSched,
+          then click Get from YoSched to write those cells into that workbook and save it.
+        </p>
+        <button type="button" data-connector-other-steps className={`${BTN} bg-slate-700 text-slate-200`} onClick={() => setMac((v) => !v)}>
+          {mac ? "Show the Windows steps" : "Show the Mac steps"}
+        </button>
         {error && <p className="text-xs text-red-400" role="alert">{error}</p>}
 
         {made && (
@@ -207,7 +236,7 @@ export function ConnectorDialog({ onClose }: { onClose: () => void }) {
                 </label>
               )}
               <button type="button" className={`${BTN} bg-indigo-700 text-indigo-50`} disabled={!canMake} onClick={() => void create()}>Make a key</button>
-              <button type="button" className={`${BTN} bg-slate-700 text-slate-200 ml-auto`} onClick={downloadMacro} title="A macro module for Windows desktop Excel, made for this schedule's address. It holds no key.">Get the Excel macro</button>
+              <button type="button" className={`${BTN} bg-slate-700 text-slate-200 ml-auto`} onClick={downloadMacro} title="A macro module for desktop Excel on Windows or Mac, made for this schedule's address. It holds no key.">Get the Excel macro</button>
             </div>
 
             {list.keys.length === 0 ? <p className="text-xs text-slate-500">No keys yet.</p> : (

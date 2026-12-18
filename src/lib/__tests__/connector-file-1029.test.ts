@@ -113,19 +113,24 @@ describe("card #1029 S2: backups and rollback", () => {
 
 describe("card #1029 S2: the macro's Send to YoSched", () => {
   const m = connectorMacro("https://devbox-1.example/yosched/acme/icu");
-  const send = m.slice(m.indexOf("Public Sub YoSchedSendWorkbook()"), m.indexOf("End Sub", m.indexOf("Public Sub YoSchedSendWorkbook()")));
+  // Card #1041: YoSchedSendWorkbook's body is RunSend; the call itself is HttpCall (WinHttpCall on Windows, CurlCall on a Mac).
+  const part = (head: string) => m.slice(m.indexOf(head), m.indexOf("\r\nEnd ", m.indexOf(head)));
+  const send = part("Private Sub RunSend(");
+  const win = part("Private Function WinHttpCall(");
+  const curl = part("Private Function CurlCall(");
   it("posts the copy to <address>/api/connector/file with the key in the Authorization header only", () => {
-    expect(send).toContain('http.Open "POST", addr & "/api/connector/file", False');
-    expect(send).toContain('"Bearer " & key');
-    expect(send).toContain('"X-YoSched-File-Name", UrlEncodeUtf8(wb.Name)');
-    expect(send).toContain(`"Content-Type", "${XLSX_TYPE}"`);
+    expect(send).toContain(`If Not HttpCall("POST", addr & "/api/connector/file", key, "application/json", "${XLSX_TYPE}", UrlEncodeUtf8(wb.Name), tmpXlsx, "", 120, status, body, errText) Then`);
     expect(send).not.toMatch(/\/api\/connector\/file\?|key=/);
-    expect(send).toContain("http.Option(6) = False");
+    expect(win).toContain('http.SetRequestHeader "Authorization", "Bearer " & key');
+    expect(win).toContain('http.SetRequestHeader "X-YoSched-File-Name", fileName');
+    expect(win).toContain('http.SetRequestHeader "Content-Type", contentType');
+    expect(win).toContain("http.Option(6) = False");
+    expect(curl).toContain('CfgQ("Authorization: Bearer " & key)');
   });
   it("sets its timeouts before Open, as WinHttp documents (review #7370)", () => {
-    const t = send.indexOf("http.SetTimeouts");
+    const t = win.indexOf("http.SetTimeouts");
     expect(t).toBeGreaterThan(-1);
-    expect(t).toBeLessThan(send.indexOf('http.Open "POST"'));
+    expect(t).toBeLessThan(win.indexOf("http.Open method, url, False"));
   });
   it("refuses a password to open and Excel 4.0 macro sheets BEFORE any copy (review #7364)", () => {
     const at = (s: string) => { const i = send.indexOf(s); expect(i, s).toBeGreaterThan(-1); return i; };
@@ -137,15 +142,16 @@ describe("card #1029 S2: the macro's Send to YoSched", () => {
     expect(send).toMatch(/Application\.AutomationSecurity = 3[\s\S]*Application\.EnableEvents = False[\s\S]*Workbooks\.Open\(Filename:=tmpCopy/);
     expect(send).toContain("copyWb.SaveAs Filename:=tmpXlsx, FileFormat:=51");
     expect(send).not.toMatch(/\bwb\.(Save|SaveAs|Close)\b/);
-    expect(send).toContain('"\\YoSched-"'); // a real backslash in the temp path (a template literal drops a lone one)
+    expect(send).toContain('stamp = tmp & Sep() & "YoSched-"'); // card #1041: the platform's own separator
+    expect(m).toContain('JournalFolder = h & "\\YoSched"'); // a real backslash in the Windows journal path (a template literal drops a lone one)
   });
   it("one cleanup path, reached on success and on error, restores Excel's settings and deletes both temp files", () => {
     const cleanup = send.slice(send.indexOf("Cleanup:"));
     expect(cleanup).toContain("Application.AutomationSecurity = oldSec");
     expect(cleanup).toContain("Application.EnableEvents = oldEvents");
     expect(cleanup).toContain("Application.DisplayAlerts = oldAlerts");
-    expect(cleanup).toContain("Kill tmpCopy");
-    expect(cleanup).toContain("Kill tmpXlsx");
+    expect(cleanup).toContain("KillIf tmpCopy");
+    expect(cleanup).toContain("KillIf tmpXlsx");
     expect(cleanup).toContain("copyWb.Close SaveChanges:=False");
     expect(send).toMatch(/Failed:\s*\r\n\s*errText = [^\r]*\r\n\s*Resume Cleanup/);
     // No early Exit Sub between the first change to Excel's settings and the cleanup.
