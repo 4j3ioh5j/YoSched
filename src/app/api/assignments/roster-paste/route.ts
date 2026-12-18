@@ -5,6 +5,7 @@ import { resolveAutoOverride, resolveUpdaterNames } from "@/lib/assignment-attri
 import { NextRequest, NextResponse } from "next/server";
 import { loadDayCaps, lockDayCaps, DAY_CAP_TX, refusalResponse } from "@/lib/day-cap-db";
 import { gated } from "@/lib/write-gate";
+import { keyBox, onlyKeys } from "@/lib/merge-keyed";
 
 // Paste into a DEDICATED column (ICU/CARD): set each day's roster for one shift type.
 // The unit is a per-date GROUP { addStaffIds, removeStaffIds }, and the server enforces
@@ -18,6 +19,9 @@ import { gated } from "@/lib/write-gate";
 type Group = { date: string; addStaffIds: string[]; removeStaffIds: string[] };
 
 const MAX_GROUPS = 200; // a paste spans at most a few months of one column
+// Card #1037: the involved cells (adds + removes, summed over the groups), as /paste caps its cells. A dedicated
+// column holds one or a few people a day, so this is far above real use; it bounds the transaction and the read.
+const MAX_CELLS = 2000;
 
 const asUtcDate = (date: string) => new Date(date + "T00:00:00Z");
 const dateKey = (d: Date) => d.toISOString().split("T")[0];
@@ -57,6 +61,9 @@ async function handlePUT(req: NextRequest) {
     }
     groups.push({ date, addStaffIds, removeStaffIds });
   }
+  if (groups.reduce((n, g) => n + g.addStaffIds.length + g.removeStaffIds.length, 0) > MAX_CELLS) {
+    return NextResponse.json({ error: `Too many cells (max ${MAX_CELLS})` }, { status: 413 });
+  }
 
   const st = await prisma.shiftType.findUnique({ where: { id: shiftTypeId }, select: { id: true, code: true } });
   if (!st) return NextResponse.json({ error: "Unknown shift type" }, { status: 400 });
@@ -78,14 +85,16 @@ async function handlePUT(req: NextRequest) {
       await lockDayCaps(tx, groups.map((g) => g.date));
 
       // Fetch current state for every involved cell once.
+      // Card #1037: a box (the involved staff × the date span) and the exact keys, never one OR branch per cell.
       const involved = groups.flatMap((g) =>
-        [...g.addStaffIds, ...g.removeStaffIds].map((staffId) => ({ staffId, date: g.date }))
+        [...g.addStaffIds, ...g.removeStaffIds].map((staffId) => ({ staffId, date: asUtcDate(g.date) }))
       );
-      const existing = involved.length
-        ? await tx.assignment.findMany({
-            where: { OR: involved.map((c) => ({ staffId: c.staffId, date: asUtcDate(c.date) })) },
+      const box = keyBox(involved);
+      const existing = box
+        ? onlyKeys(await tx.assignment.findMany({
+            where: { ...box },
             select: { staffId: true, date: true, shiftTypeId: true, isLocked: true, source: true, autoShiftTypeId: true },
-          })
+          }), involved)
         : [];
       const stateByKey = new Map(existing.map((e) => [`${e.staffId}:${dateKey(e.date)}`, e]));
 

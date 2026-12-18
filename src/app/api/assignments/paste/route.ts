@@ -6,6 +6,7 @@ import { dayCapViolations } from "@/lib/max-per-day";
 import { loadDayCaps, lockDayCaps, DAY_CAP_TX, refusalResponse } from "@/lib/day-cap-db";
 import { NextRequest, NextResponse } from "next/server";
 import { gated } from "@/lib/write-gate";
+import { keyBox, onlyKeys } from "@/lib/merge-keyed";
 
 type SavedRow = { id: string; staffId: string; shiftTypeId: string; isLocked: boolean; source: string; autoMonth: string | null; autoShiftTypeId: string | null; updatedAt: Date; shiftType: { code: string; color: string | null } };
 
@@ -69,10 +70,13 @@ async function handlePUT(req: NextRequest) {
 
       // Server is the source of truth on locks — filter locked targets out (expected, not a
       // failure), so they are never written.
-      const existing = await tx.assignment.findMany({
-        where: { OR: cells.map((c) => ({ staffId: c.staffId, date: asUtcDate(c.date) })) },
+      // Card #1037: a box (the pasted staff × the date span) and the exact keys, never one OR branch per
+      // cell (2 bind parameters each: Postgres's parameter limit, merge-keyed.ts). MAX_CELLS still bounds it.
+      const keys = cells.map((c) => ({ staffId: c.staffId, date: asUtcDate(c.date) }));
+      const existing = onlyKeys(await tx.assignment.findMany({
+        where: { ...keyBox(keys)! },
         select: { staffId: true, date: true, isLocked: true, source: true, shiftTypeId: true, autoShiftTypeId: true },
-      });
+      }), keys);
       const lockedKeys = new Set(
         existing.filter((e) => e.isLocked).map((e) => `${e.staffId}:${e.date.toISOString().split("T")[0]}`)
       );

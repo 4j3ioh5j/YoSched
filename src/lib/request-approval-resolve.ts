@@ -25,6 +25,7 @@ import { buildAutoScheduleInput, coveringRange, type PayPeriodLike } from "@/lib
 import { DAY_CAP_TX, dateKeysBetween, lockDayCaps } from "@/lib/day-cap-db";
 import { decideApproval, shiftDate, type ApprovalDecision, type ApprovalRequest, type ContextCell, type RippleCell } from "@/lib/request-approval-outcome";
 import { parseApprovalConflictPolicy } from "@/lib/schedule-requests";
+import { keyBox, onlyKeys } from "@/lib/merge-keyed";
 
 /** Thrown inside the transaction when the pad computed under the locks is wider than the one
  *  locked: nothing was written; the route answers busy and the client retries. */
@@ -150,10 +151,12 @@ export async function resolveApproval<T>(
       // expect that earlier value) — read under the locks BEFORE the writes, provenance included.
       const rippleWrites = outcome.writes;
       if (rippleWrites.length > 0) {
-        const beforeRows = await tx.assignment.findMany({
-          where: { OR: rippleWrites.map((w) => ({ staffId: w.staffId, date: at(w.date) })) },
+        // Card #1037: a box and the exact keys, never one OR branch per cell (Postgres's parameter limit).
+        const keys = rippleWrites.map((w) => ({ staffId: w.staffId, date: at(w.date) }));
+        const beforeRows = onlyKeys(await tx.assignment.findMany({
+          where: { ...keyBox(keys)! },
           select: { staffId: true, date: true, shiftTypeId: true, source: true, autoMonth: true },
-        });
+        }), keys);
         const beforeOf = new Map(beforeRows.map((b) => [`${b.staffId}:${ymd(b.date)}`, b] as const));
         ripple = rippleWrites.map((w) => {
           const b = beforeOf.get(`${w.staffId}:${w.date}`);

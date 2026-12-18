@@ -26,6 +26,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import { DAY_CAP_TX, lockDayCaps } from "@/lib/day-cap-db";
 import { planLocks, lockAndLoad, lockPlanDays } from "@/lib/request-approval-resolve";
 import { dayLabel, rippleChangedCell, verifyRippleRestore, type RippleCell } from "@/lib/request-approval-outcome";
+import { keyBox, onlyKeys } from "@/lib/merge-keyed";
 
 const at = (date: string) => new Date(date + "T00:00:00Z");
 const ymd = (d: Date): string => d.toISOString().slice(0, 10);
@@ -87,10 +88,12 @@ export async function unapproveUnderLocks<T>(opts: {
     };
 
     // 4. compare-and-set against the grid as the approval left it
-    const rows = await tx.assignment.findMany({
-      where: { OR: cells.map((c) => ({ staffId: c.staffId, date: at(c.date) })) },
+    //    (card #1037: a box and the exact keys, never one OR branch per cell: Postgres's parameter limit)
+    const keys = cells.map((c) => ({ staffId: c.staffId, date: at(c.date) }));
+    const rows = onlyKeys(await tx.assignment.findMany({
+      where: { ...keyBox(keys)! },
       select: { staffId: true, date: true, shiftTypeId: true, source: true, isLocked: true },
-    });
+    }), keys);
     const current = new Map(rows.map((r) => [`${r.staffId}:${ymd(r.date)}`, r] as const));
     const { input, context } = await lockAndLoad(tx, start, end, plan, { locked: true });
     const initialsOf = (id: string) => input.staff.find((s) => s.id === id)?.initials ?? "a staff member";
