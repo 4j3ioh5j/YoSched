@@ -76,7 +76,7 @@ describe("W2: grid keys stay out of the FM List panel and the More menu", () => 
   });
 
   it("an open More menu blocks grid keys like the Import/Export menu", () => {
-    const none = { showVersions: false, showAlerts: false, showHelp: false, showExport: false, showMerge: false, showIoMenu: false, showFilePanel: false, showConfirm: false, showPairings: false, showMergeHistory: false, showFmMore: false, showConnector: false };
+    const none = { showVersions: false, showAlerts: false, showHelp: false, showExport: false, showMerge: false, showIoMenu: false, showFilePanel: false, showConfirm: false, showPairings: false, showMergeHistory: false, showFmMore: false };
     expect(gridModalOpen(none)).toBe(false);
     expect(gridModalOpen({ ...none, showFmMore: true })).toBe(true);
   });
@@ -88,7 +88,7 @@ describe("W2: grid keys stay out of the FM List panel and the More menu", () => 
       expect(i, fn).toBeGreaterThan(-1);
       expect(g.slice(i, i + 900), fn).toContain("if (keysStayOut(t)) return;");
     }
-    expect(g).toContain("showMergeHistory, showFmMore: fmMoreOpen || fcExportOpen, showConnector, showTimeline: timelineAt !== null });"); // card #1030 S2: Export ▾ too
+    expect(g).toContain("showMergeHistory, showFmMore: fmMoreOpen || fcExportOpen, showTimeline: timelineAt !== null });"); // card #1030 S2: Export ▾ too
     expect(g).toContain("onOpenChange={setFmMoreOpen}");
   });
 

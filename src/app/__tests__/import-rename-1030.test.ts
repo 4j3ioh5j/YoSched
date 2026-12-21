@@ -5,14 +5,14 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 
 // Card #1030 slice 1: the owner (2026-12-17) — "import" (into YoSched) and "export" (from YoSched), never
-// upload/download; Merge with a file is Import; the Import/Export menu is Print · Import · Export · Connect;
+// upload/download; Merge with a file is Import; the Import/Export menu is Print · Import · Export (card #1094 removed Connect);
 // the FM toggle is FC (File changes). Text only: routes, data-* names, settings keys and the #file-merge
 // anchor stay.
 
 const ROOT = join(__dirname, "../../..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
 
-type Props = { liveMode: boolean; canEdit: boolean; onPrint: () => void; onImport: () => void; onExport: () => void; onConnect: () => void };
+type Props = { liveMode: boolean; canEdit: boolean; onPrint: () => void; onImport: () => void; onExport: () => void };
 async function menu() {
   const m = await import("@/app/import-export-menu");
   return m.ImportExportMenuItems as (p: Props) => ReactElement;
@@ -31,33 +31,33 @@ function buttons(node: ReactNode): ReactElement<{ onClick?: () => void; disabled
 }
 const text = (n: ReactNode): string => (Array.isArray(n) ? n.map(text).join("") : typeof n === "string" ? n : isValidElement(n) ? text((n.props as { children?: ReactNode }).children) : "");
 
-describe("card #1030 S1: the Import/Export menu reads Print · Import… · Export… · Connect…", () => {
-  it("renders the four items in that order, each a menu item", async () => {
+describe("card #1030 S1: the Import/Export menu reads Print · Import… · Export…", () => {
+  it("renders the three items in that order, each a menu item", async () => {
     const Items = await menu();
-    const html = renderToStaticMarkup(createElement(Items, { liveMode: false, canEdit: true, onPrint() {}, onImport() {}, onExport() {}, onConnect() {} }));
+    const html = renderToStaticMarkup(createElement(Items, { liveMode: false, canEdit: true, onPrint() {}, onImport() {}, onExport() {} }));
     const labels = [...html.matchAll(/<button[^>]*role="menuitem"[^>]*>([^<]*)<\/button>/g)].map((m) => m[1]);
-    expect(labels).toEqual(["Print", "Import…", "Export…", "Connect…"]);
+    expect(labels).toEqual(["Print", "Import…", "Export…"]);
   });
 
   it("each item runs the same handler as before, and keeps its Live and permission rules", async () => {
     const Items = await menu();
-    const h = { onPrint: vi.fn(), onImport: vi.fn(), onExport: vi.fn(), onConnect: vi.fn() };
+    const h = { onPrint: vi.fn(), onImport: vi.fn(), onExport: vi.fn() };
     const b = buttons(Items({ liveMode: false, canEdit: true, ...h }));
-    expect(b.map((x) => text(x.props.children))).toEqual(["Print", "Import…", "Export…", "Connect…"]);
+    expect(b.map((x) => text(x.props.children))).toEqual(["Print", "Import…", "Export…"]);
     b.forEach((x) => x.props.onClick?.());
     for (const f of Object.values(h)) expect(f).toHaveBeenCalledTimes(1);
     const live = buttons(Items({ liveMode: true, canEdit: true, ...h }));
-    expect(live.map((x) => !!x.props.disabled)).toEqual([false, true, true, false]);
+    expect(live.map((x) => !!x.props.disabled)).toEqual([false, true, true]);
     expect(live[1].props.title).toBe("Exit Live to import a file");
     expect(live[2].props.title).toBe("Exit Live to export the saved schedule");
     const viewer = buttons(Items({ liveMode: false, canEdit: false, ...h }));
-    expect(viewer.map((x) => !!x.props.disabled)).toEqual([false, true, false, true]);
+    expect(viewer.map((x) => !!x.props.disabled)).toEqual([false, true, false]);
   });
 
-  it("the grid uses it with its old handlers, and the button's title names the four", () => {
+  it("the grid uses it with its old handlers, and the button's title names the three", () => {
     const grid = read("src/app/schedule-grid.tsx");
-    expect(grid).toMatch(/<ImportExportMenuItems liveMode=\{liveMode\} canEdit=\{canEdit\} onPrint=\{\(\) => void printMonth\(\)\} onImport=\{\(\) => setShowMerge\(true\)\} onExport=\{\(\) => setExportMonth\(\{ year: viewYear, month: viewMonth \}\)\} onConnect=\{canConnect \? \(\) => setShowConnector\(true\) : undefined\} \/>/);
-    expect(grid).toContain('title="Print, import, export, or connect a spreadsheet"');
+    expect(grid).toMatch(/<ImportExportMenuItems liveMode=\{liveMode\} canEdit=\{canEdit\} onPrint=\{\(\) => void printMonth\(\)\} onImport=\{\(\) => setShowMerge\(true\)\} onExport=\{\(\) => setExportMonth\(\{ year: viewYear, month: viewMonth \}\)\} \/>/);
+    expect(grid).toContain('title="Print, import or export"');
   });
 });
 
@@ -77,10 +77,10 @@ describe("card #1030 S1: FM is FC (File changes)", () => {
 const FEATURE = [
   "src/app/merge-file-dialog.tsx", "src/app/fm-more-menu.tsx", "src/app/merge-history.tsx", "src/app/merge-discrepancies-dialog.tsx",
   "src/app/merge-pairings-dialog.tsx", "src/app/merge-list-panel.tsx", "src/app/merge-more-menu.tsx", "src/app/file-change-panel-dialog.tsx",
-  "src/app/schedule-approval-bar.tsx", "src/app/connector-dialog.tsx", "src/app/export-dialog.tsx", "src/app/import-export-menu.tsx",
-  "src/app/settings/file-merge-section.tsx", "src/lib/xlsx-patch.ts", "src/lib/save-export.ts", "src/lib/connector-macro.ts",
-  "src/lib/connector-key.ts", "src/lib/file-change-decide.ts", "src/lib/file-change-marks.ts", "src/lib/file-merge-list.ts",
-  "src/lib/approval-bar.ts", "src/lib/sent-file-client.ts", "src/lib/export-original.ts", "src/app/fc-export-menu.tsx",
+  "src/app/schedule-approval-bar.tsx", "src/app/export-dialog.tsx", "src/app/import-export-menu.tsx",
+  "src/app/settings/file-merge-section.tsx", "src/lib/xlsx-patch.ts", "src/lib/save-export.ts",
+  "src/lib/file-change-decide.ts", "src/lib/file-change-marks.ts", "src/lib/file-merge-list.ts",
+  "src/lib/approval-bar.ts", "src/lib/export-original.ts", "src/app/fc-export-menu.tsx",
   "src/app/schedule-grid.tsx",
 ];
 const tree = (dir: string, keep: (f: string) => boolean): string[] => readdirSync(join(ROOT, dir)).flatMap((n) => {
@@ -92,7 +92,7 @@ const FILES = [
   ...FEATURE,
   ...tree("src/lib", (p) => /\/merge-[^/]+\.ts$/.test(p)),
   ...tree("src/app/api/schedule/merge", (p) => p.endsWith(".ts")),
-  ...tree("src/app/api/connector", (p) => p.endsWith(".ts")),
+  ...tree("src/app/api/connector", (p) => p.endsWith(".ts")), // card #1094: only the 410 route is left
   ...tree("src/app/api/settings/file-merge", (p) => p.endsWith(".ts")),
 ].map((p) => relative(ROOT, join(ROOT, p)));
 
@@ -137,23 +137,14 @@ describe("card #1030 S1: no merge / upload / download / FM in the feature's visi
   });
 });
 
-describe("card #1030 S1: server refusals and the macro say import", () => {
+describe("card #1030 S1: server refusals say import", () => {
   it("one shared permission refusal, worded for import, used by every gate", async () => {
     const { MERGE_DENIED } = await import("@/lib/merge-access");
     expect(MERGE_DENIED).toBe("You don't have permission to import a file into the schedule.");
-    for (const f of ["src/lib/merge-access.ts", "src/lib/merge-form.ts", "src/lib/connector-key.ts", "src/app/api/schedule/merge/start/route.ts", "src/app/api/schedule/merge/sent-file/route.ts", "src/app/api/schedule/merge/connector-keys/route.ts"]) {
+    for (const f of ["src/lib/merge-access.ts", "src/lib/merge-form.ts", "src/app/api/schedule/merge/start/route.ts"]) {
       const s = read(f);
       expect(s, f).not.toContain("permission to merge");
       expect(s, f).toMatch(/MERGE_DENIED/);
     }
-  });
-
-  it("the generated macro sends people to Import and Import/Export > Connect, in ASCII", async () => {
-    const { connectorMacro } = await import("@/lib/connector-macro");
-    const bas = connectorMacro("https://devbox-1.example/yosched/acme/icu", "windows");
-    expect(bas).not.toMatch(/Merge with a file/);
-    expect(bas).toContain("Import/Export > Connect");
-    expect(bas).toMatch(/open Import and choose Use it/);
-    expect(/^[\x00-\x7f]*$/.test(bas)).toBe(true);
   });
 });

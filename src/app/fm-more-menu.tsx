@@ -2,7 +2,7 @@
 
 /**
  * Card #993 P5-2: the More ▾ menu on the orange FM bar. Pairings… (moved from the bar's note line),
- * Import history and Undo, Connect…, and a link to the saved layouts in Settings › File Import.
+ * Import history and Undo, and a link to the saved layouts in Settings › File Import.
  * Card #1030 S2: the file is exported from the bar's Export ▾, no longer from here. A plain <details> menu: it closes on a
  * click outside it, on Esc and when an item is chosen; it never takes the grid's keys.
  */
@@ -16,8 +16,6 @@ const ITEM = "block w-full text-left px-3 py-1.5 text-sm text-slate-200 hover:bg
 export function FmMoreMenu(p: { onPairings: () => void; onHistory: () => void;
   /** Card #1030 S4: the File timeline. */
   onTimeline?: () => void;
-  /** Card #1029: the Spreadsheet connector dialog. */
-  onConnector?: () => void;
   /** The host keeps grid keys off while the menu is open; told false again when it closes or unmounts. */
   onOpenChange?: (open: boolean) => void }) {
   const [open, setOpen] = useState(false);
@@ -42,7 +40,6 @@ export function FmMoreMenu(p: { onPairings: () => void; onHistory: () => void;
         <button type="button" role="menuitem" data-fm-pairings className={ITEM} title="The codes and names Import remembers, and what each is read as" onClick={pick(p.onPairings)}>Pairings…</button>
         <button type="button" role="menuitem" data-fm-history className={ITEM} title="The imports made, and Undo" onClick={pick(p.onHistory)}>Import history and Undo</button>
         {p.onTimeline && <button type="button" role="menuitem" data-fm-timeline className={ITEM} title="One file's imports, decisions and exports in a month" onClick={pick(p.onTimeline)}>Timeline…</button>}
-        {p.onConnector && <button type="button" role="menuitem" data-fm-connector className={ITEM} title="Keys that let an Excel macro reach this schedule" onClick={pick(p.onConnector)}>Connect…</button>}
         <Link role="menuitem" data-fm-layouts className={ITEM} href={schedHref("/settings#file-merge")} title="Settings › File Import: the saved column layouts" onClick={() => setOpen(false)}>Saved layouts</Link>
       </div>
     </details>

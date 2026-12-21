@@ -4,17 +4,15 @@
 // range of whole months, as Excel, PDF or both, from the SAVED schedule. Export downloads the
 // chosen files (card #308); no folder button (card #311).
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useEscape } from "@/lib/use-escape";
 import { BASE_PATH } from "@/lib/base-path";
 import { exportFileNameError, nameForScope, type ExportNameTemplates } from "@/lib/export-filename";
 import { browserExportEnv, downloadNameOf, runExport, startDownloads, type ExportOutcome } from "@/lib/save-export";
 import {
-  effectiveLayout, getReadyText, identifyWorkbook, requestGetPrepare, LAYOUT_KEY, NOT_KNOWN, originalForm, originalScopeError, parseExportLayout, readWaiting, requestOriginal,
+  effectiveLayout, identifyWorkbook, LAYOUT_KEY, NOT_KNOWN, originalForm, originalScopeError, parseExportLayout, readWaiting, requestOriginal,
   scopeDates, waitingWarning, type ExportLayout, type Waiting, type WorkbookId,
 } from "@/lib/export-original";
-import { sentController, sha256HexOf, type SentMeta } from "@/lib/sent-file-client";
-import { useTimeZone } from "./time-zone-provider";
 import { buildExportFiles, fetchPdfFonts } from "@/lib/export-year-files";
 import { formatFiles, MONTH_NAMES, parseExportFormat, scopeError, scopeLabel, scopeMonths, EXPORT_RANGE_MAX, type ExportFormat, type ExportScope } from "@/lib/export-scope";
 import type { ExportScheduleInput } from "@/lib/print-month-model";
@@ -111,7 +109,7 @@ export function ExportDialog({ yearChoices, currentMonth, templates, prepare, on
   const layout = effectiveLayout(layoutChoice, canEdit);
   const original = layout === "original";
 
-  // The workbook: the page's held one, or one picked here (a file or the workbook the spreadsheet sent). A picked
+  // The workbook: the page's held one, or one picked here. A picked
   // workbook is identified by the import's own file-months read; its answer applies only to that very file.
   const [picked, setPicked] = useState<{ file: File; id: WorkbookId | null } | null>(null);
   const pickSeq = useRef(0);
@@ -119,7 +117,6 @@ export function ExportDialog({ yearChoices, currentMonth, templates, prepare, on
   const pick = (f: File | null) => {
     const my = ++pickSeq.current;
     pickAbort.current?.abort();
-    sentCtl.cancel();
     if (!f) { setPicked(null); return; }
     const ac = new AbortController();
     pickAbort.current = ac;
@@ -142,17 +139,6 @@ export function ExportDialog({ yearChoices, currentMonth, templates, prepare, on
           fileId: picked.id?.kind === "known" ? picked.id.fileId : null,
           note: picked.id === null ? "Reading the workbook…" : picked.id.kind === "known" ? `File in YoSched: ${picked.id.name}` : picked.id.kind === "new" ? NOT_KNOWN : picked.id.message }
       : null;
-  const [sent, setSent] = useState<SentMeta | null>(null);
-  const [sentBusy, setSentBusy] = useState(false);
-  const [sentError, setSentError] = useState<string | null>(null);
-  /** Made once; it keeps only React's state setters (card #1029 S2's reads of the sent workbook). */
-  const [sentCtl] = useState(() => sentController((url, init) => fetch(url, init), { setSent, setBusy: setSentBusy, notice: setSentError, error: setSentError }));
-  useEffect(() => {
-    if (!original) return;
-    void sentCtl.open();
-    return () => sentCtl.dispose();
-  }, [original, sentCtl]);
-
   // Review #7396 W1: the changes of this file still waiting anywhere in the chosen months (never only the dates
   // the grid shows); unknown when any month could not be read.
   const oScope = original ? originalScopeError(scope) : null;
@@ -173,27 +159,6 @@ export function ExportDialog({ yearChoices, currentMonth, templates, prepare, on
   const waitingNow = waitKey && waiting?.key === waitKey ? waiting.value : null;
   const warning = original ? waitingWarning(waitingNow) : null;
 
-  // Card #1029 S3: "Prepare for Get from YoSched" is offered only for the very workbook the person's spreadsheet
-  // sent (the same sha256 as the line above), so the old values the macro checks are what that workbook held.
-  const { zone } = useTimeZone();
-  // Memoized: form() may build a new FormData (and File) on every call.
-  const wbBlob: Blob | null = useMemo(() => {
-    if (!original) return null;
-    if (useHeld) { const f = heldWorkbook!.form().get("file"); return f instanceof Blob ? f : null; }
-    return picked?.file ?? null;
-  }, [original, useHeld, heldWorkbook, picked]);
-  const [wbSha, setWbSha] = useState<{ blob: Blob; sha: string } | null>(null);
-  useEffect(() => {
-    if (!wbBlob || !sent) return;
-    let live = true;
-    wbBlob.arrayBuffer().then(sha256HexOf).then(
-      (sha) => { if (live) setWbSha({ blob: wbBlob, sha }); },
-      () => { /* unreadable: no Prepare */ },
-    );
-    return () => { live = false; };
-  }, [wbBlob, sent]);
-  const isSentWorkbook = !!sent && !!wbBlob && wbSha?.blob === wbBlob && wbSha.sha === sent.sha256;
-  const [getReady, setGetReady] = useState<{ text: string; hint: string | null; error: boolean } | null>(null);
   useEffect(() => () => { pickAbort.current?.abort(); }, []);
   const chooseFormat = (f: ExportFormat) => {
     setFormat(f);
@@ -224,7 +189,6 @@ export function ExportDialog({ yearChoices, currentMonth, templates, prepare, on
   const nameError = original ? null : exportFileNameError(nameState.name);
   const rangeError = original ? oScope : scopeError(scope);
   const canExport = !busy && !nameError && !rangeError && (!original || (!!workbook?.fileId && !!waitKey && waitingNow !== null));
-  const canPrepareGet = canExport && original && isSentWorkbook;
 
   const onExport = () => {
     if (!canExport) return;
@@ -296,38 +260,6 @@ export function ExportDialog({ yearChoices, currentMonth, templates, prepare, on
     })();
   };
 
-  // Card #1029 S3: the same form as the original layout's export, read at the click; nothing is downloaded. The
-  // export is recorded ("sent, not confirmed", stamped) and the macro's YoSchedGetFromYoSched writes it.
-  const onPrepareGet = () => {
-    const fileId = workbook?.fileId;
-    const dates = scopeDates(scope);
-    if (!canPrepareGet || !fileId || !dates) return;
-    const form = originalForm({ held: useHeld ? heldWorkbook!.form() : null, file: useHeld ? null : picked?.file ?? null, fileId, dates });
-    const token = ++runToken.current;
-    const runScope = scope;
-    const stale = () => !mounted.current || token !== runToken.current;
-    setBusy(true);
-    showResult(null);
-    setGetReady(null);
-    void (async () => {
-      try {
-        const ensured = await prepare(runScope);
-        if (stale()) return;
-        if (!ensured.ok) {
-          if (ensured.message) setGetReady({ text: ensured.message, hint: null, error: true });
-          return;
-        }
-        const r = await requestGetPrepare((u, i) => fetch(u, i), form);
-        if (stale()) return;
-        setGetReady(r.ok ? { ...getReadyText(r, zone), error: false } : { text: r.message, hint: null, error: true });
-      } catch (e) {
-        if (!stale()) setGetReady({ text: `Prepare failed: ${e instanceof Error ? e.message : String(e)}`, hint: null, error: true });
-      } finally {
-        if (!stale()) setBusy(false);
-      }
-    })();
-  };
-
   const tone = result?.kind === "saved" || result?.kind === "downloads" ? "text-emerald-400" : result?.kind === "cancelled" ? "text-slate-400" : "text-red-400";
   const radio = (group: string, value: string, checked: boolean, label: string, onPick: () => void) => (
     <label key={value} className="flex items-center gap-2 text-sm text-slate-300">
@@ -388,14 +320,6 @@ export function ExportDialog({ yearChoices, currentMonth, templates, prepare, on
               </label>
             </div>
             {workbook?.note && <p data-export-workbook-note className={`text-xs ${workbook.fileId || workbook.reading ? "text-slate-500" : "text-red-400"}`}>{workbook.note}</p>}
-            {sent && (
-              <p data-export-sent className="flex items-center gap-2 text-xs text-slate-400">
-                <span className="min-w-0 truncate" title={sent.name}>Sent from your spreadsheet: <span className="text-slate-300">{sent.name}</span></span>
-                <button type="button" data-export-sent-use className={`ml-auto shrink-0 ${buttonClass("secondary", "small")}`} disabled={busy || sentBusy}
-                  onClick={() => void sentCtl.take(sent, pick)}>{sentBusy ? "Loading…" : "Use it"}</button>
-              </p>
-            )}
-            {sentError && <p className="text-xs text-amber-300">{sentError}</p>}
             {waitKey && waitingNow === null && <p className="text-xs text-slate-500" role="status">Checking for file changes still waiting…</p>}
             {warning && <p data-export-waiting role="alert" className="text-xs text-amber-300">{warning}</p>}
           </div>
@@ -427,12 +351,6 @@ export function ExportDialog({ yearChoices, currentMonth, templates, prepare, on
         </>)}
         <p className="text-xs text-slate-500">{"Export saves to the browser's Downloads folder. To choose the folder each time, turn on \"Ask where to save each file\" in the browser's settings."}</p>
         {busy && <p className="text-xs text-slate-300" role="status">Exporting…</p>}
-        {getReady && (
-          <div data-export-get-ready role="status" className={`text-xs space-y-1 ${getReady.error ? "text-red-400" : "text-emerald-400"}`}>
-            <p>{getReady.text}</p>
-            {getReady.hint && <p className="text-amber-300">{getReady.hint}</p>}
-          </div>
-        )}
         {result && (
           <div role="status" className={`text-xs ${tone} space-y-1`}>
             <p>{result.message}</p>
@@ -447,11 +365,6 @@ export function ExportDialog({ yearChoices, currentMonth, templates, prepare, on
         )}
         <div className="flex justify-end gap-2">
           <button type="button" onClick={close} disabled={busy} className="px-3 py-1.5 text-xs bg-slate-700 hover:bg-slate-600 disabled:opacity-40 rounded text-slate-300">Close</button>
-          {original && isSentWorkbook && (
-            <button type="button" data-export-prepare-get onClick={onPrepareGet} disabled={!canPrepareGet}
-              title="Your spreadsheet's macro (YoSchedGetFromYoSched) writes these cells into the workbook it sent, saves it and marks it as saved."
-              className="px-3 py-1.5 text-xs bg-slate-700 hover:bg-slate-600 disabled:opacity-40 rounded text-slate-200">Prepare for Get from YoSched</button>
-          )}
           <button type="button" onClick={() => onExport()} disabled={!canExport} className="px-3 py-1.5 text-xs bg-blue-600 hover:bg-blue-500 disabled:opacity-40 rounded text-white">{warning ? "Export anyway" : "Export"}</button>
         </div>
       </div>

@@ -93,7 +93,7 @@ describe("wiring", () => {
   it("grid keys stay out: the dialog is a grid modal and carries the keys-off mark", () => {
     expect(dialogSrc).toContain("data-grid-keys-off");
     expect(grid).toContain("showTimeline: timelineAt !== null });");
-    const none = { showVersions: false, showAlerts: false, showHelp: false, showExport: false, showMerge: false, showIoMenu: false, showFilePanel: false, showConfirm: false, showPairings: false, showMergeHistory: false, showFmMore: false, showConnector: false };
+    const none = { showVersions: false, showAlerts: false, showHelp: false, showExport: false, showMerge: false, showIoMenu: false, showFilePanel: false, showConfirm: false, showPairings: false, showMergeHistory: false, showFmMore: false };
     expect(gridModalOpen({ ...none, showTimeline: true })).toBe(true);
   });
   it("the FC bar's More ▾ opens it on the month on screen", () => {

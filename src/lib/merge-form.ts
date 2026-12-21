@@ -38,8 +38,6 @@ export type MergeForm = {
   settings: MergeSettings;
   userId: string;
   userName: string;
-  /** Card #1029 S3: the signed-in login (a connector list is bound to it, as a sent workbook is). */
-  loginId: string | null;
   permissions: string[];
   staffId: string | null;
   fileName: string;
@@ -56,7 +54,7 @@ export type MergeForm = {
 
 /** The upload alone (card #993 P1: the file-months route needs no range): login and "who may
  *  merge" before the body is read, the size cap by declared size and while it streams, a file. */
-export type MergeUpload = Pick<MergeForm, "form" | "settings" | "userId" | "userName" | "loginId" | "permissions" | "staffId" | "fileName" | "bytes">;
+export type MergeUpload = Pick<MergeForm, "form" | "settings" | "userId" | "userName" | "permissions" | "staffId" | "fileName" | "bytes">;
 
 export async function readMergeUpload(req: Request): Promise<{ ok: true; value: MergeUpload } | { ok: false; response: Response }> {
   const s = await getSession();
@@ -85,7 +83,7 @@ export async function readMergeUpload(req: Request): Promise<{ ok: true; value: 
   return {
     ok: true,
     value: {
-      form, settings, permissions, userId: s.userId as string, loginId: (s.loginId ?? null) as string | null, staffId: (s.staffId ?? null) as string | null,
+      form, settings, permissions, userId: s.userId as string, staffId: (s.staffId ?? null) as string | null,
       userName: (user?.name || user?.email || "A user").slice(0, 120),
       fileName, bytes: new Uint8Array(await file.arrayBuffer()),
     },

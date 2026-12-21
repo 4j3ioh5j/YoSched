@@ -3,7 +3,7 @@
  * the file X wrote, so X is marked as saved automatically, through the same confirmation as Mark as
  * saved (merge-confirm.ts: locks, claim once, journal, Undo), with the stamp's rule. Every path that
  * compares a known file with YoSched runs this first, before its own snapshot (review, stage, apply,
- * export); read-only and keyless paths never do (file-months, the connector's receipt, the preview).
+ * export); read-only and keyless paths never do (file-months, the preview).
  * Only the export the file names can be confirmed, and only for the file it was made for.
  */
 import { prisma } from "./prisma";

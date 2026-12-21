@@ -37,7 +37,7 @@ describe("More ▾", () => {
     expect(bar).not.toContain("data-fm-pairings");
     expect(menu.match(/data-fm-pairings/g)).toHaveLength(1);
     // Card #1030 S2: the Export ▾ menu shares the same key guard.
-    expect(grid).toContain("showPairings, showMergeHistory, showFmMore: fmMoreOpen || fcExportOpen, showConnector, showTimeline: timelineAt !== null });");
+    expect(grid).toContain("showPairings, showMergeHistory, showFmMore: fmMoreOpen || fcExportOpen, showTimeline: timelineAt !== null });");
     expect(grid).toContain("onHistory={() => setShowMergeHistory(true)}");
   });
   it("closes on a click outside and on Esc", () => {

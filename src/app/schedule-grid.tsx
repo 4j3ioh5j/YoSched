@@ -119,7 +119,6 @@ import { MergeFileDialog } from "./merge-file-dialog";
 import MergePairingsDialog from "./merge-pairings-dialog";
 import { MergeHistoryDialog, undoneOnPage } from "./merge-history";
 import { MergeTimelineDialog } from "./merge-timeline";
-import { ConnectorDialog } from "./connector-dialog";
 import { MergeListPanel } from "./merge-list-panel";
 import { ImportExportMenuItems } from "./import-export-menu";
 import { FmMoreMenu } from "./fm-more-menu";
@@ -287,9 +286,6 @@ type Props = {
   // manual:view permission (granted to level-1+ groups by default), and the link
   // targets the permission-checked /manual route, so the button never 403s.
   canViewManual?: boolean;
-  // Card #1042 (owner): Connect… is shown only while the spreadsheet connector is on in Settings › File import and
-  // this person may import (the same two checks the connector's own routes make). Off by default: hidden.
-  canConnect?: boolean;
   staff: Staff[];
   assignments: AssignmentData[];
   shiftTypes: ShiftType[];
@@ -531,7 +527,6 @@ export function ScheduleGrid({
   canLive = false,
   canAuto = false,
   canViewManual = false,
-  canConnect = false,
   staff,
   assignments: initialAssignments,
   shiftTypes,
@@ -1120,8 +1115,6 @@ export function ScheduleGrid({
   const [showMergeHistory, setShowMergeHistory] = useState(false);
   // Card #1030 S4: the File timeline, from the FC bar's More ▾: the file and month it opens on.
   const [timelineAt, setTimelineAt] = useState<{ fileId: string | null; month: string } | null>(null);
-  // Card #1029: the Spreadsheet connector dialog (connector keys + the Excel macro).
-  const [showConnector, setShowConnector] = useState(false);
   // The FM bar's More ▾ menu is open: like the Import/Export menu, a key typed then must not edit a cell.
   const [fmMoreOpen, setFmMoreOpen] = useState(false);
   // Card #1030 S2: the FC bar's Export ▾ menu is open (the same key guard).
@@ -1857,7 +1850,7 @@ export function ScheduleGrid({
   const confirmGate = useMemo(() => new ConfirmGate(setConfirmAsk), []);
   useEffect(() => () => confirmGate.cancel(), [confirmGate]);
   const answerConfirm = useCallback((id: number, yes: boolean) => confirmGate.answer(id, yes), [confirmGate]);
-  const modalOpen = gridModalOpen({ showVersions, showAlerts, showHelp, showExport, showMerge, showIoMenu: ioMenuOpen, showFilePanel: filePanelOpen || fileGroupOpen, showConfirm: !!confirmAsk, showPairings, showMergeHistory, showFmMore: fmMoreOpen || fcExportOpen, showConnector, showTimeline: timelineAt !== null });
+  const modalOpen = gridModalOpen({ showVersions, showAlerts, showHelp, showExport, showMerge, showIoMenu: ioMenuOpen, showFilePanel: filePanelOpen || fileGroupOpen, showConfirm: !!confirmAsk, showPairings, showMergeHistory, showFmMore: fmMoreOpen || fcExportOpen, showTimeline: timelineAt !== null });
   // Card #345: the last shown staff column draws the divider before the extra columns.
   const lastStaffId = gridStaff.length > 0 ? gridStaff[gridStaff.length - 1].id : null;
   // Card #343: whenever the shown staff change (an edit hides a column in this view, or the
@@ -5005,7 +4998,7 @@ export function ScheduleGrid({
             ref={ioMenuButtonRef}
             onClick={() => setIoMenuOpen((o) => !o)}
             className="px-3 py-1 text-sm bg-slate-700 hover:bg-slate-600 rounded transition-colors text-slate-300"
-            title="Print, import, export, or connect a spreadsheet"
+            title="Print, import or export"
             aria-haspopup="menu"
             aria-expanded={ioMenuOpen}
           >
@@ -5015,7 +5008,7 @@ export function ScheduleGrid({
             <>
               <div className="fixed inset-0 z-[35]" onClick={() => setIoMenuOpen(false)} />
               <div className="absolute left-0 top-full mt-1 z-40 min-w-[180px] rounded border border-slate-600 bg-slate-800 py-1 shadow-lg" role="menu" onClick={() => setIoMenuOpen(false)}>
-                <ImportExportMenuItems liveMode={liveMode} canEdit={canEdit} onPrint={() => void printMonth()} onImport={() => setShowMerge(true)} onExport={() => setExportMonth({ year: viewYear, month: viewMonth })} onConnect={canConnect ? () => setShowConnector(true) : undefined} />
+                <ImportExportMenuItems liveMode={liveMode} canEdit={canEdit} onPrint={() => void printMonth()} onImport={() => setShowMerge(true)} onExport={() => setExportMonth({ year: viewYear, month: viewMonth })} />
               </div>
             </>
           )}
@@ -5178,7 +5171,6 @@ export function ScheduleGrid({
                 const withCell = imps.find((i) => pendingView?.cells.some((c) => c.importId === i.id));
                 setTimelineAt({ fileId: (withCell ?? imps[0])?.fileId ?? null, month: viewKey });
               }}
-              onConnector={canConnect ? () => setShowConnector(true) : undefined}
               onOpenChange={setFmMoreOpen}
             />
           </>}
@@ -6326,7 +6318,6 @@ export function ScheduleGrid({
           onUndone={mergeUndone} />
       )}
 
-      {showConnector && <ConnectorDialog onClose={() => setShowConnector(false)} />}
 
       {timelineAt && (
         <MergeTimelineDialog fileId={timelineAt.fileId} month={timelineAt.month} onClose={() => setTimelineAt(null)}

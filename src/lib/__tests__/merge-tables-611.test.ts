@@ -34,12 +34,7 @@ describe("the file merge migration", () => {
     expect(sql).toMatch(/"merge_run_cells_runId_fkey" FOREIGN KEY \("runId"\) REFERENCES "merge_runs"\("id"\) ON DELETE CASCADE/);
   });
   it("the column defaults are the Settings defaults", () => {
-    // Card #1029: later migrations add File merge settings too (ALTER TABLE … ADD COLUMN).
-    // Card #1029 S2: connectorFileHours. S3: connectorGetKeyDays, connectorWritesMinutes.
-    const later = ["20270102000000_connector_keys_1029", "20270103000000_connector_files_1029", "20270105000000_connector_get_1029"]
-      .map((m) => readFileSync(path.join(__dirname, `../../../prisma/migrations/${m}/migration.sql`), "utf8")).join("\n");
-    const def = (col: string) => (sql + "\n" + later).match(new RegExp(`"${col}" [A-Z]+(?:\\(\\d+\\))? NOT NULL DEFAULT ('?[^,;']*'?)`))?.[1];
-    expect(def("connectorEnabled")).toBe(String(MERGE_SETTINGS_DEFAULTS.connectorEnabled));
+    const def = (col: string) => sql.match(new RegExp(`"${col}" [A-Z]+(?:\\(\\d+\\))? NOT NULL DEFAULT ('?[^,;']*'?)`))?.[1];
     expect(def("rangeRule")).toBe(`'${MERGE_SETTINGS_DEFAULTS.rangeRule}'`);
     expect(def("outputFormat")).toBe(`'${MERGE_SETTINGS_DEFAULTS.outputFormat}'`);
     expect(def("exportBlankCells")).toBe(`'${MERGE_SETTINGS_DEFAULTS.exportBlankCells}'`);

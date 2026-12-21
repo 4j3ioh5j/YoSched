@@ -14,7 +14,6 @@ import {
 } from "@/lib/merge-settings";
 import { DATE_COLUMN_FORMATS, type DateColumnFormat } from "@/lib/print-layout";
 import { aliasesFromText, fromDraft, NUMBER_KEYS, toDraft, type FileMergeDraft } from "./file-merge-form";
-import { AdminKeysList } from "../connector-keys-list";
 
 export type FileMergeStatus = "idle" | "saving" | "saved" | "error";
 type Person = { id: string; name: string; initials: string };
@@ -257,29 +256,6 @@ export function FileMergePanel({ canEdit, people, dedicated, shifts = [], onStat
         </select>
       ))}
 
-      </section>
-
-      <section data-file-import-panel="Spreadsheet connector" className={PANEL}>
-      <h3 className={PANEL_TITLE}>Spreadsheet connector</h3>
-      <div className="space-y-1 text-sm">
-        <label className="flex items-center gap-2">
-          <input type="checkbox" className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" disabled={off} checked={draft.connectorEnabled} onChange={(e) => set("connectorEnabled", e.target.checked)} />
-          Let a desktop spreadsheet reach the schedule with a connector key
-        </label>
-        <p className="text-xs text-slate-500">Each person who may import makes their own key in Import/Export › Connect, with their password. Off: Connect is not in the menu, every key is refused, and none is deleted.</p>
-        <p data-connector-setting-notice className="text-xs text-amber-200/90">The connector is a macro: code that runs in Excel on each person&apos;s computer and sends their workbook here. Check your organization&apos;s rules on macros before you turn it on. Import and Export work without it.</p>
-      </div>
-      {number("connectorKeyDays", "A new key stops working after this many days at most.")}
-      {number("connectorFileHours", "A workbook sent from a spreadsheet waits this long for its person's Import, then it is deleted.")}
-      {number("connectorGetKeyDays", "A key that may also Get from YoSched (read the cells YoSched would write) stops working after this many days at most.")}
-      {number("connectorWritesMinutes", "Cells prepared for Get from YoSched can be read by the spreadsheet for this long.")}
-      {/* Card #1091: everyone's keys (users:edit; nothing for anyone else). Not part of the settings draft. */}
-      <div data-file-import-keys>
-        <AdminKeysList header={<>
-          <h3 className={H3}>Keys</h3>
-          <p className={`${HELP} mb-1`}>Each person&apos;s connector keys in this schedule. Revoking one stops it at once, even while the connector is off.</p>
-        </>} />
-      </div>
       </section>
 
       <section data-file-import-panel="Limits and keeping" className={PANEL}>

@@ -65,8 +65,9 @@ const handle: Handler = (req, original) => {
   const path = stripBasePath(req.nextUrl.pathname);
   const address = classifyAddress(path);
   // Card #1029 S1: a spreadsheet connector call (a schedule's /api/connector/… carrying a Bearer key) has no
-  // sign-in cookie; its route checks the key itself (src/lib/connector-auth.ts). It still goes through the
-  // schedule branch below (client headers stripped, the schedule header set from the address).
+  // sign-in cookie. Card #1094: the connector was removed; the one route left there answers every such call 410
+  // with a plain message (it reads nothing), so a macro still installed says why instead of showing a sign-in page.
+  // It still goes through the schedule branch below (client headers stripped, the schedule header set).
   const connectorCall = address.kind === "schedule" && (address.rest === "/api/connector" || address.rest.startsWith("/api/connector/")) && hasBearer(req.headers.get("authorization"));
   if (!req.auth && !isPublicPath(path) && !connectorCall) {
     // Build an absolute login URL that explicitly includes the basePath, so the

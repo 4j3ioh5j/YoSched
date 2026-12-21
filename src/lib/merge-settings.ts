@@ -70,17 +70,6 @@ export type MergeSettings = {
   /** Card #648 slice 6: "prefer" makes each file value waiting on the schedule a soft preference of
    *  the auto-scheduler (never a request); "ignore" (default) leaves it alone until approved. */
   fileProposalMode: (typeof MERGE_FILE_PROPOSAL_MODES)[number];
-  /** Card #1029: whether a spreadsheet macro may reach the merge with a connector key. Off by default
-   *  (fail closed); off refuses every key at use without deleting any. */
-  connectorEnabled: boolean;
-  /** Card #1029: the longest a new connector key lasts, in days. */
-  connectorKeyDays: number;
-  /** Card #1029 S2: the hours a workbook sent from a spreadsheet is kept for its person's Merge with a file. */
-  connectorFileHours: number;
-  /** Card #1029 S3: the longest a key that may also Get lasts, in days (a shorter cap than a send key's). */
-  connectorGetKeyDays: number;
-  /** Card #1029 S3: the minutes a prepared "Get from YoSched" list can be read. */
-  connectorWritesMinutes: number;
 };
 
 const MB = 1024 * 1024;
@@ -117,11 +106,6 @@ export const MERGE_SETTINGS_DEFAULTS: MergeSettings = {
   nameSeparators: ",",
   askListNames: false,
   fileProposalMode: "ignore",
-  connectorEnabled: false,
-  connectorKeyDays: 90,
-  connectorFileHours: 24,
-  connectorGetKeyDays: 7,
-  connectorWritesMinutes: 60,
 };
 
 /** [min, max] of each whole-number setting. The caps' upper bounds keep the server's memory safe. */
@@ -135,10 +119,6 @@ export const MERGE_BOUNDS = {
   maxCells: [1_000, 5_000_000],
   historyDays: [1, 3650],
   fileDays: [1, 3650],
-  connectorKeyDays: [1, 365],
-  connectorFileHours: [1, 168],
-  connectorGetKeyDays: [1, 30],
-  connectorWritesMinutes: [5, 1440],
 } as const satisfies Record<string, readonly [number, number]>;
 type BoundKey = keyof typeof MERGE_BOUNDS;
 
@@ -152,10 +132,6 @@ export const NUMBER_LABELS: Record<BoundKey, string> = {
   maxCells: "The most cells",
   historyDays: "The days import history is kept",
   fileDays: "The days exported files are kept",
-  connectorKeyDays: "The days a connector key lasts",
-  connectorFileHours: "The hours a sent workbook is kept",
-  connectorGetKeyDays: "The days a key with Get lasts",
-  connectorWritesMinutes: "The minutes a prepared Get waits",
 };
 
 export const HEADER_NAME_MAX = 60;
@@ -221,7 +197,6 @@ function checkField(k: keyof MergeSettings, v: unknown): { ok: true; value: unkn
     case "fileProposalMode": return oneOf(MERGE_FILE_PROPOSAL_MODES, v) ? { ok: true, value: v } : bad("Choose what a file value waiting on the schedule does.");
     case "askListNames": return typeof v === "boolean" ? { ok: true, value: v } : bad("Choose whether to ask about names in list columns.");
     case "importStaffColumns": return typeof v === "boolean" ? { ok: true, value: v } : bad("Choose whether staff columns are imported.");
-    case "connectorEnabled": return typeof v === "boolean" ? { ok: true, value: v } : bad("Choose whether the spreadsheet connector is on.");
     case "skipDedicatedIds": {
       if (!Array.isArray(v) || v.length > SKIP_IDS_MAX || !v.every((x) => typeof x === "string" && x.length > 0 && x.length <= SKIP_ID_LEN_MAX)) return bad("Choose the imported columns from the list.");
       return { ok: true, value: [...new Set(v as string[])] };
@@ -255,11 +230,16 @@ function checkField(k: keyof MergeSettings, v: unknown): { ok: true; value: unkn
   }
 }
 
-/** A save: the whole set, every field present and valid, nothing unknown. */
+/** Card #1094: the spreadsheet connector's settings, removed with it. A Settings page loaded before the removal still
+ *  sends them; they are dropped unread (never written), so its save of the other settings works. Nothing else unknown
+ *  is accepted. */
+export const RETIRED_KEYS: readonly string[] = ["connectorEnabled", "connectorKeyDays", "connectorFileHours", "connectorGetKeyDays", "connectorWritesMinutes"];
+
+/** A save: the whole set, every field present and valid, nothing unknown (retired keys are dropped). */
 export function parseMergeSettings(body: unknown): { ok: true; value: MergeSettings } | { ok: false; error: string } {
   if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "Send the File import settings." };
   const b = body as Record<string, unknown>;
-  const unknown = Object.keys(b).filter((k) => !(KEYS as string[]).includes(k));
+  const unknown = Object.keys(b).filter((k) => !(KEYS as string[]).includes(k) && !RETIRED_KEYS.includes(k));
   if (unknown.length) return { ok: false, error: `Unknown setting: ${unknown.join(", ")}.` };
   const out: Record<string, unknown> = {};
   for (const k of KEYS) {
@@ -392,12 +372,6 @@ export { MERGE_DENIED } from "./merge-denied";
 export function mayMerge(permissions: readonly string[], s: MergeSettings): boolean {
   if (!permissions.includes("schedule:edit")) return false;
   return s.extraPermission === null || permissions.includes(s.extraPermission);
-}
-
-/** Card #1042 (owner, 2026-12-18): whether Connect… is in the schedule's menus: the connector on in Settings › File
- *  import AND this person may import (the checks the connector-keys route makes). Off, it is not shown at all. */
-export function connectorMenuShown(permissions: readonly string[], s: MergeSettings): boolean {
-  return s.connectorEnabled === true && mayMerge(permissions, s);
 }
 
 /** Card #1019: per kind of difference, whether approving the file's value on the schedule (FM) needs

@@ -13,9 +13,7 @@ import { buildYoSchedCsvRows, buildYoSchedXlsx, monthsTouched, printedSpan } fro
 import { encodeCsv } from "./merge-csv-write";
 import { wallClock } from "./time-zone";
 import { computeReview, NOTHING_COMPARED, loadMergeData } from "./merge-review-run";
-import { buildOriginal, type OriginalWrite } from "./merge-original";
-import type { RawSheet } from "./merge-file-read";
-import type { MatchedSheet } from "./merge-file-match";
+import { buildOriginal } from "./merge-original";
 import { sentCellsOriginal, sentCellsYoSched, type SentCell } from "./merge-sent";
 import { diffExport, type ExportPreview } from "./merge-export-diff";
 import type { ReadResult } from "./merge-file-read";
@@ -43,10 +41,7 @@ export type ExportArgs = {
  *  Card #1030 S3: `stampId` set: the file carries that id as its stamp, and `cells` are EVERY
  *  person-day of the range the file holds, read back from the file itself. */
 export type ExportSent = { fileId: string; layout: "yosched" | "original"; cells: SentCell[]; stampId: string | null };
-/** Card #1029 S3: an Excel file in the original layout also says what it wrote where, into which cells of the
- *  upload, as the matcher placed them (the spreadsheet connector's Get list is built from it). */
-export type ExportTargets = { writes: OriginalWrite[]; sheets: RawSheet[]; matched: MatchedSheet[] };
-export type ExportOut = { ok: true; bytes: Uint8Array; name: string; mime: string; sent: ExportSent | null; layout: "yosched" | "original"; targets?: ExportTargets } | { ok: false; status: number; error: string };
+export type ExportOut = { ok: true; bytes: Uint8Array; name: string; mime: string; sent: ExportSent | null; layout: "yosched" | "original" } | { ok: false; status: number; error: string };
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
@@ -145,7 +140,7 @@ export async function runExport(a: ExportArgs, now: Date = new Date(), seen?: (b
     if (!fin.ok) return fin;
     if (fin.bytes.length > limits.maxBytes) return { ok: false, status: 400, error: "The exported file would be too large." };
     const sent = fin.stampId ? sentFor(fin.snapshot!, fin.stampId) : sentFor(sentCellsOriginal(built.writes, revisions));
-    return { ok: true, bytes: fin.bytes, name: `${base}.xlsx`, mime: XLSX_MIME, sent, layout: "original", targets: { writes: built.writes, sheets: read.sheets, matched: c.match.sheets } };
+    return { ok: true, bytes: fin.bytes, name: `${base}.xlsx`, mime: XLSX_MIME, sent, layout: "original" };
   }
   const yoSent = () => (named ? sentFor(sentCellsYoSched(input, a.range, now, c.match, revisions)) : null);
   if (read.kind === "csv") {

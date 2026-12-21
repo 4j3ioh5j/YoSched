@@ -1071,6 +1071,7 @@ model MergeSettings {
   // Card #648 slice 6: what a waiting file value does to the auto-scheduler: ignore | prefer.
   fileProposalMode   String   @default("ignore")
   // Card #1029: the spreadsheet connector (a desktop spreadsheet macro reaching the merge with a key). Off by default.
+  // RETIRED (card #1094): the connector was removed; no code reads or writes these five columns. A later card drops them.
   connectorEnabled   Boolean  @default(false)
   connectorKeyDays   Int      @default(90)
   // Card #1029 S2: the hours a workbook sent from a spreadsheet is kept.
@@ -1083,6 +1084,8 @@ model MergeSettings {
   @@map("merge_settings")
 }
 
+// RETIRED (card #1094): the connector was removed and these four tables emptied; no code reads or writes them. They
+// stay only so a rollback to 0.767.2 needs no SQL; a later card drops them.
 // Card #1029: a spreadsheet connector key. Shown once as ysk_<id>_<secret>; only sha256(secret) is kept.
 // Valid only while its users row is still linked to the login that made it (loginId, never updated) and
 // that login's sessionVersion and the server's auth epoch are the ones it was made under. Never in a

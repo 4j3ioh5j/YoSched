@@ -11,11 +11,11 @@ import { ImportExportMenuItems } from "../import-export-menu";
 const grid = readFileSync(join(__dirname, "../schedule-grid.tsx"), "utf8");
 const open = grid.indexOf("{ioMenuOpen && (");
 const menu = grid.slice(open, grid.indexOf("</>", open));
-// Card #1030 S1: the items moved into ImportExportMenuItems (Print · Import · Export · Connect); the grid's menu passes it
+// Card #1030 S1: the items moved into ImportExportMenuItems (Print · Import · Export); the grid's menu passes it
 // each click handler and the Live/permission flags.
 const items = readFileSync(join(__dirname, "../import-export-menu.tsx"), "utf8");
 const render = (liveMode: boolean, canEdit: boolean) => renderToStaticMarkup(createElement(ImportExportMenuItems,
-  { liveMode, canEdit, onPrint: () => {}, onImport: () => {}, onExport: () => {}, onConnect: () => {} }));
+  { liveMode, canEdit, onPrint: () => {}, onImport: () => {}, onExport: () => {} }));
 const item = (html: string, label: string) => {
   const m = [...html.matchAll(/<button([^>]*)>([^<]*)<\/button>/g)].find((b) => b[2] === label);
   expect(m, label).toBeTruthy();
@@ -30,13 +30,12 @@ describe("one Import/Export menu above the schedule (card #623)", () => {
     expect(open).toBeGreaterThan(-1);
   });
 
-  it("Print, Import (once Merge with a file), Export and Connect are in the menu, and only there (card #1030)", () => {
+  it("Print, Import (once Merge with a file) and Export are in the menu, and only there (card #1030; card #1094 removed Connect)", () => {
     expect(menu).toContain("<ImportExportMenuItems liveMode={liveMode} canEdit={canEdit}");
     for (const [click, label] of [
       ["onPrint={() => void printMonth()}", "Print"],
       ["onExport={() => setExportMonth({ year: viewYear, month: viewMonth })}", "Export…"], // card #655
       ["onImport={() => setShowMerge(true)}", "Import…"],
-      ["onConnect={canConnect ? () => setShowConnector(true) : undefined}", "Connect…"], // card #1042: only while the connector is on
     ]) {
       expect(menu, label).toContain(click);
       expect(item(render(false, true), label), label).toContain('role="menuitem"');
@@ -45,7 +44,7 @@ describe("one Import/Export menu above the schedule (card #623)", () => {
     }
     expect(grid).not.toContain("onClick={() => setShowMerge(true)}");
     expect(grid).not.toContain("Merge with a file<");
-    expect([...render(false, true).matchAll(/<button[^>]*>([^<]*)<\/button>/g)].map((b) => b[1])).toEqual(["Print", "Import…", "Export…", "Connect…"]);
+    expect([...render(false, true).matchAll(/<button[^>]*>([^<]*)<\/button>/g)].map((b) => b[1])).toEqual(["Print", "Import…", "Export…"]);
   });
 
   it("keeps each item's Live and permission rules", () => {
@@ -76,7 +75,7 @@ describe("one Import/Export menu above the schedule (card #623)", () => {
   });
 
   it("the grid's keys stay quiet while the menu is open (no typing into a cell behind it)", () => {
-    const none = { showVersions: false, showAlerts: false, showHelp: false, showExport: false, showMerge: false, showIoMenu: false, showFilePanel: false, showConfirm: false, showPairings: false, showMergeHistory: false, showFmMore: false, showConnector: false };
+    const none = { showVersions: false, showAlerts: false, showHelp: false, showExport: false, showMerge: false, showIoMenu: false, showFilePanel: false, showConfirm: false, showPairings: false, showMergeHistory: false, showFmMore: false };
     expect(gridModalOpen(none)).toBe(false);
     expect(gridModalOpen({ ...none, showIoMenu: true })).toBe(true);
     expect(grid).toMatch(/gridModalOpen\(\{[^}]*showIoMenu: ioMenuOpen[^}]*\}\)/);
