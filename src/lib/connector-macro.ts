@@ -5,7 +5,7 @@
  *
  * Card #1041 (PLAN #7529, APPROVED #7530): one module for desktop Excel on Windows AND Mac; `#If Mac Then` only where
  * the platforms differ. Every call to YoSched goes through HttpCall: Windows keeps WinHttp exactly as S1–S3 shipped it;
- * a Mac runs its own /usr/bin/curl through libc system(), with a config file in Excel's sandbox temp folder (the key is
+ * a Mac runs its own /usr/bin/curl through popen()/pclose() (libSystem, card #1090), with a config file in Excel's sandbox temp folder (the key is
  * never on the command line, and the file is deleted on every path). UTF-8 is plain VBA (no ADODB), the journal is
  * found without a wildcard Dir, and paths use Application.PathSeparator. Setup is one prompt (the key): it tests the
  * connection, puts a YoSched sheet with buttons in the macro's own workbook and offers to save it as .xlsm. Send and
@@ -84,8 +84,11 @@ const headVba = (address: string, platform: MacroPlatform) => String.raw`Attribu
 Option Explicit
 
 #If Mac Then
-' Card #1041: on a Mac, calls to YoSched go through the Mac's own curl, started with libc's system().
-Private Declare PtrSafe Function yos_system Lib "/usr/lib/libc.dylib" Alias "system" (ByVal command As String) As Long
+' Card #1041: on a Mac, calls to YoSched go through the Mac's own curl.
+' Card #1090: started with popen() and waited for with pclose(), from libSystem.B.dylib (the name macOS 11 and later
+' still answer to; /usr/lib/libc.dylib is gone). Never system(): Office for Mac refuses it unless an IT setting allows it.
+Private Declare PtrSafe Function yos_popen Lib "/usr/lib/libSystem.B.dylib" Alias "popen" (ByVal command As String, ByVal mode As String) As LongPtr
+Private Declare PtrSafe Function yos_pclose Lib "/usr/lib/libSystem.B.dylib" Alias "pclose" (ByVal file As LongPtr) As Long
 #Else
 #End If
 
@@ -1146,11 +1149,11 @@ Private Function HttpCall(ByVal method As String, ByVal url As String, ByVal key
 End Function
 
 #If Mac Then
-' The Mac's own curl, started with system(). The command line holds only file names relative to Excel's temporary
+' The Mac's own curl, started with popen() and waited for with pclose(). The command line holds only file names relative to Excel's temporary
 ' folder: the address, the key and the headers are in the .cfg file, which is deleted on every path. -q first, so no
 ' ~/.curlrc is read; no "location", so a redirect is reported and never followed.
 Private Function CurlCall(ByVal method As String, ByVal url As String, ByVal key As String, ByVal accept As String, ByVal contentType As String, ByVal fileName As String, ByVal bodyPath As String, ByVal bodyText As String, ByVal maxSeconds As Long, ByRef status As Long, ByRef body As String, ByRef errText As String) As Boolean
-    Dim tmp As String, base As String, cfg As String, cmd As String, outText As String, b() As Byte, n As Long, rc As Long, code As Long
+    Dim tmp As String, base As String, cfg As String, cmd As String, outText As String, b() As Byte, n As Long, rc As Long, code As Long, pipe As LongPtr
     tmp = TempFolder()
     If Len(tmp) = 0 Then
         errText = "Excel did not say where its temporary folder is"
@@ -1183,7 +1186,15 @@ Private Function CurlCall(ByVal method As String, ByVal url As String, ByVal key
     n = Utf8Encode(cfg, b)
     WriteBytesFile tmp & "/" & base & ".cfg", b, n
     cmd = "cd ""$TMPDIR"" && /usr/bin/curl -q -K '" & base & ".cfg' > '" & base & ".out' 2> '" & base & ".err'"
-    rc = yos_system(cmd)
+    ' popen starts the shell; nothing is read from the pipe (curl writes to files); pclose waits and gives its status.
+    On Error GoTo NoStart
+    pipe = yos_popen(cmd, "r")
+    If pipe = 0 Then
+        errText = "the Mac did not let Excel start curl"
+        GoTo Cleanup
+    End If
+    rc = yos_pclose(pipe)
+    On Error GoTo Failed
     code = rc \ 256
     If rc = -1 Then
         errText = "the Mac did not let Excel start curl"
@@ -1215,6 +1226,11 @@ Cleanup:
     Exit Function
 Failed:
     errText = Err.Description
+    CurlCall = False
+    Resume Cleanup
+NoStart:
+    ' Card #1090: Excel could not load the C library or was not allowed to call it (an IT setting can forbid it).
+    errText = "Excel on this Mac could not start curl (" & Err.Description & ")"
     CurlCall = False
     Resume Cleanup
 End Function

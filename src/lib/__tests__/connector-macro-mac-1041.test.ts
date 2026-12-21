@@ -73,8 +73,8 @@ describe("card #1041: nothing Windows-only is reachable on a Mac", () => {
   });
   it("Application.Wait only on Windows; the C call only on a Mac; no Dir$ with a wildcard; paths from Sep()", () => {
     for (const { l, i } of linesWith(/Application\.Wait/)) expect(branchOf[i], l).toBe("win");
-    const sys = linesWith(/yos_system\(/);
-    expect(sys.length).toBe(1);
+    const sys = linesWith(/yos_p(open|close)\(/);
+    expect(sys.length).toBe(2);
     for (const { l, i } of sys) { expect(branchOf[i], l).toBe("mac"); expect(procOf[i]).toBe("CurlCall"); }
     for (const { l } of linesWith(/Dir\$?\(/)) expect(l, l).not.toMatch(/\*/);
     expect(m).not.toMatch(/Environ\$\("TEMP"\) & "\\/);
@@ -83,12 +83,16 @@ describe("card #1041: nothing Windows-only is reachable on a Mac", () => {
     for (const { l, i } of linesWith(/Environ\$\("(TEMP|LOCALAPPDATA)"\)/)) expect(branchOf[i], l).toBe("win");
     for (const { l, i } of linesWith(/Environ\$\("(TMPDIR|HOME)"\)/)) expect(branchOf[i], l).toBe("mac");
   });
-  it("the Mac declares system() from libc, PtrSafe, in its own branch of the declarations", () => {
+  it("card #1090: the Mac declares popen()/pclose() from libSystem, PtrSafe, in its own branch; never system() or libc.dylib", () => {
     const d = linesWith(/Declare /);
-    expect(d.length).toBe(1);
-    expect(d[0].l).toBe(`Private Declare PtrSafe Function yos_system Lib "/usr/lib/libc.dylib" Alias "system" (ByVal command As String) As Long`);
-    expect(branchOf[d[0].i]).toBe("mac");
-    expect(procOf[d[0].i]).toBeNull();
+    expect(d.map(({ l }) => l)).toEqual([
+      `Private Declare PtrSafe Function yos_popen Lib "/usr/lib/libSystem.B.dylib" Alias "popen" (ByVal command As String, ByVal mode As String) As LongPtr`,
+      `Private Declare PtrSafe Function yos_pclose Lib "/usr/lib/libSystem.B.dylib" Alias "pclose" (ByVal file As LongPtr) As Long`,
+    ]);
+    // Office for Mac refuses a Declare bound to system() by default (AllowVisualBasicToBindToSystem); the
+    // /usr/lib/libc.dylib alias is gone since macOS 11 ("File not found" on the owner's Mac).
+    expect(linesWith(/libc\.dylib|Alias "system"|yos_system/)).toEqual([]);
+    for (const { i } of d) { expect(branchOf[i]).toBe("mac"); expect(procOf[i]).toBeNull(); }
   });
   it("every call to YoSched goes through HttpCall, which refuses a non-ASCII or spaced address or key first", () => {
     for (const { l } of linesWith(/\/api\/connector\//)) expect(l, l).toMatch(/HttpCall\("(GET|POST)", addr & "\/api\/connector\/(ping|file|writes|confirm)"/);
@@ -114,9 +118,17 @@ describe("card #1041: the Mac's curl call", () => {
   });
   it("the config file is written before the call and deleted on every path; leftovers are swept first", () => {
     const c = cc();
-    inOrder(c, ["SweepCurlFiles tmp", "WriteBytesFile tmp & \"/\" & base & \".cfg\"", "rc = yos_system(cmd)", "Cleanup:", "On Error Resume Next", `KillIf tmp & "/" & base & ".cfg"`]);
+    inOrder(c, ["SweepCurlFiles tmp", "WriteBytesFile tmp & \"/\" & base & \".cfg\"", "rc = yos_pclose(pipe)", "Cleanup:", "On Error Resume Next", `KillIf tmp & "/" & base & ".cfg"`]);
     const failed = c.slice(c.indexOf("\r\nFailed:"));
     expect(failed).toContain("Resume Cleanup");
+    // Card #1090: an error from the C call itself (library not found, or forbidden) is named as such, then cleans up.
+    inOrder(c, ["On Error GoTo NoStart", `pipe = yos_popen(cmd, "r")`, "If pipe = 0 Then", `errText = "the Mac did not let Excel start curl"`, "GoTo Cleanup", "End If", "rc = yos_pclose(pipe)", "On Error GoTo Failed", "code = rc \\ 256"]);
+    // The pipe is closed right after it opens: nothing between popen and pclose can leave it open.
+    const between = c.slice(c.indexOf("rc = yos_pclose(pipe)") - 200, c.indexOf("rc = yos_pclose(pipe)"));
+    expect(between.slice(between.indexOf("yos_popen"))).not.toMatch(/Exit Function|WriteBytesFile|FileText/);
+    expect(c).toMatch(/pipe As LongPtr/);
+    const noStart = c.slice(c.indexOf("\r\nNoStart:"));
+    inOrder(noStart, [`errText = "Excel on this Mac could not start curl (" & Err.Description & ")"`, "CurlCall = False", "Resume Cleanup"]);
     // Every Exit Function after the config is written goes through Cleanup.
     const afterWrite = c.slice(c.indexOf("WriteBytesFile tmp"), c.indexOf("\r\nCleanup:"));
     expect(afterWrite).not.toContain("Exit Function");
