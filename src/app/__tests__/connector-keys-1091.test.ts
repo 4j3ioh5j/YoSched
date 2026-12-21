@@ -77,8 +77,8 @@ describe("card #1091: the Connect dialog", () => {
     expect(src).not.toContain("<th className=\"p-1 text-left font-normal\">Person</th>");
     expect(src).toContain("{list.isAdmin && (list.settingsView");
     expect(src).toContain("Everyone&apos;s keys are in Settings › File Import.");
-    expect(src).toContain(": <AdminKeysToggle />)}");
-    expect(src).toMatch(/function AdminKeysToggle\(\)[\s\S]*\{open && <AdminKeysList \/>\}/);
+    expect(src).toContain(": <AdminKeysToggle refresh={ownChanged} onChanged={() => void load()} />)}");
+    expect(src).toMatch(/function AdminKeysToggle\(\{ refresh, onChanged \}[\s\S]*\{open && <AdminKeysList refresh=\{refresh\} onChanged=\{onChanged\} \/>\}/);
     expect(src).not.toContain("of ${k.owner}");
   });
 });
@@ -98,6 +98,17 @@ describe("card #1091: the all-keys list", () => {
     expect(src).toMatch(/async function revoke[\s\S]*await load\(\);/);
     // A refused revoke's reason is set after the reload (which clears old errors), so it stays on screen.
     expect(src).toMatch(/await load\(\);\s*\n\s*if \(mounted\.current && !r\.ok && r\.status !== 404\) setError/);
+  });
+  it("review #7894: the dialog's two lists reload each other, so they never disagree about one key", () => {
+    // everyone's keys reload when `refresh` changes, and tell the page after a revoke there
+    expect(src).toContain("useEffect(() => { void load(); }, [load, refresh]);");
+    expect(src).toMatch(/async function revoke[\s\S]*await load\(\);[\s\S]*if \(mounted\.current\) onChanged\?\.\(\);/);
+    // the dialog bumps `refresh` after its own make and revoke
+    const dialog = read("src/app/connector-dialog.tsx");
+    const create = dialog.slice(dialog.indexOf("async function create()"), dialog.indexOf("async function revoke("));
+    const revoke = dialog.slice(dialog.indexOf("async function revoke("), dialog.indexOf("function downloadMacro()"));
+    expect(create).toContain("void load(); setOwnChanged((n) => n + 1);");
+    expect(revoke).toContain("void load(); setOwnChanged((n) => n + 1);");
   });
   it("its heading shows only once keys or an error arrived (nothing for a non-admin)", () => {
     expect(src).toContain("{(keys || error) && header}");
@@ -134,6 +145,21 @@ describe("card #1091: Settings › File Import in panels", () => {
     const save = at("data-file-import-save");
     expect(save > starts[4] && save < starts[5]).toBe(true);
     expect(src).toContain("Saves the settings above.");
+  });
+  it("review #7894: every heading Settings search found before #1091 is still an element it indexes", () => {
+    const sel = read("src/app/settings/settings-search.tsx").match(/const CONTROL_SELECTOR = "([^"]+)"/)?.[1] ?? "";
+    const tags = new Set(sel.split(",").map((x) => x.trim()).filter((x) => /^h\d$/.test(x)));
+    expect(tags.size).toBeGreaterThan(0);
+    const headings = new Map<string, string>();
+    for (const m of src.matchAll(/<(h\d) className=\{[A-Z_0-9]+\}>([^<]+)<\/h\d>/g)) headings.set(m[2].replace(/&apos;/g, "'"), m[1]);
+    // the h3 headings of File Import before #1091 (src/app/settings/file-merge-section.tsx at 0.766.0)
+    for (const h of ["Date range", "What each difference starts as", "Reading the file", "Columns imported",
+      "Export in the original file's layout", "Rules and access", "Spreadsheet connector", "Limits and keeping",
+      "Files", "Saved column layouts", "Other names in a person's column header", "Other codes for a shift"]) {
+      expect(headings.get(h), h).toBeDefined();
+      expect(tags.has(headings.get(h)!), `${h} is a <${headings.get(h)}>`).toBe(true);
+    }
+    expect(src).not.toContain("<h4");
   });
   it("no tabs or folding: everything stays rendered, so Settings search still finds it", () => {
     expect(src).not.toMatch(/<details|hidden=|display:\s*none|className="hidden/);

@@ -133,6 +133,9 @@ export function ConnectorDialog({ onClose }: { onClose: () => void }) {
   }, []);
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void load(); }, [load]);
+  // Review #7894: the "everyone's keys" list (AdminKeysToggle) reloads when the person's own keys change here, and
+  // this list reloads when a key is revoked there, so the two never disagree about the same key.
+  const [ownChanged, setOwnChanged] = useState(0);
 
   async function create() {
     if (busy) return;
@@ -149,7 +152,7 @@ export function ConnectorDialog({ onClose }: { onClose: () => void }) {
       setPassword(""); setTotp("");
       if (r.status === 201 && typeof b?.token === "string") {
         setMade({ name: b.name, token: b.token, expiresAt: b.expiresAt }); setName(""); setNeedTotp(false); setAllowGet(false);
-        void load();
+        void load(); setOwnChanged((n) => n + 1);
       } else {
         if (b?.needTotp) setNeedTotp(true);
         setError(b?.error ?? `The server answered ${r.status}.`);
@@ -170,7 +173,7 @@ export function ConnectorDialog({ onClose }: { onClose: () => void }) {
       const b = await r.json().catch(() => null);
       if (!mounted.current) return;
       if (!r.ok) setError(b?.error ?? `The server answered ${r.status}.`);
-      void load();
+      void load(); setOwnChanged((n) => n + 1);
     } catch (e) {
       if (mounted.current) setError(e instanceof Error ? e.message : "Could not revoke the key.");
     } finally {
@@ -253,7 +256,7 @@ export function ConnectorDialog({ onClose }: { onClose: () => void }) {
             <KeysTable keys={list.keys} showPerson={false} busy={busy} onRevoke={(k) => void revoke(k)} />
             {list.isAdmin && (list.settingsView
               ? <p data-connector-admin-hint className="text-xs text-slate-500">Everyone&apos;s keys are in Settings › File Import.</p>
-              : <AdminKeysToggle />)}
+              : <AdminKeysToggle refresh={ownChanged} onChanged={() => void load()} />)}
           </>
         )}
         {groups && (groups.listed.length > 0 || groups.earlier.length > 0) && (
@@ -279,14 +282,14 @@ export function ConnectorDialog({ onClose }: { onClose: () => void }) {
 }
 
 /** Card #1091 (review #7890): an admin (users:edit) who cannot open Settings still reaches everyone's keys here. */
-function AdminKeysToggle() {
+function AdminKeysToggle({ refresh, onChanged }: { refresh: number; onChanged: () => void }) {
   const [open, setOpen] = useState(false);
   return (
     <div data-connector-admin-keys className="space-y-1">
       <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} onClick={() => setOpen((v) => !v)}>
         {open ? "Hide everyone's keys" : "Show everyone's keys"}
       </button>
-      {open && <AdminKeysList />}
+      {open && <AdminKeysList refresh={refresh} onChanged={onChanged} />}
     </div>
   );
 }

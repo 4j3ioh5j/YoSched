@@ -91,7 +91,13 @@ export function KeysTable({ keys, showPerson, busy, onRevoke }: {
 
 /** The all-keys list (users:edit): Settings › File Import, and the Connect dialog for an admin who cannot open Settings.
  *  Its own load; a late answer never lands after unmount or after a newer load. A 403 shows nothing. */
-export function AdminKeysList({ header }: { header?: React.ReactNode } = {}) {
+export function AdminKeysList({ header, refresh = 0, onChanged }: {
+  header?: React.ReactNode;
+  /** Review #7894: bump it to reload (the Connect dialog does, after the person's own list changed). */
+  refresh?: number;
+  /** Called after a revoke here, so a list beside it (the dialog's own keys) reloads too. */
+  onChanged?: () => void;
+} = {}) {
   const [keys, setKeys] = useState<KeyRowView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [forbidden, setForbidden] = useState(false);
@@ -114,7 +120,7 @@ export function AdminKeysList({ header }: { header?: React.ReactNode } = {}) {
     }
   }, []);
   // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void load(); }, [load, refresh]);
 
   async function revoke(k: KeyRowView) {
     if (!window.confirm(`Revoke the key "${k.name}" of ${k.owner}? A spreadsheet using it stops reaching YoSched.`)) return;
@@ -126,6 +132,7 @@ export function AdminKeysList({ header }: { header?: React.ReactNode } = {}) {
       // The reload clears an old error, so a refused revoke's reason is set after it (404: already gone, the reload shows it).
       await load();
       if (mounted.current && !r.ok && r.status !== 404) setError(typeof b?.error === "string" ? b.error : `The server answered ${r.status}.`);
+      if (mounted.current) onChanged?.();
     } catch (e) {
       if (mounted.current) setError(e instanceof Error ? e.message : "Could not revoke the key.");
     } finally {

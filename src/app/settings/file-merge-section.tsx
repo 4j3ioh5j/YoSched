@@ -30,6 +30,8 @@ const BTN_DANGER = "px-3 py-1.5 text-xs bg-red-700/80 hover:bg-red-600 disabled:
 // Priority, Staff Column Ordering): a bordered panel, a small uppercase title, then sub-headings inside it.
 const PANEL = "bg-slate-900/40 border border-slate-700/40 rounded-lg p-4";
 const PANEL_TITLE = "text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-2";
+// The sub-headings stay h3: Settings search indexes h3 (settings-search.tsx CONTROL_SELECTOR), so "Saved column
+// layouts" and the rest stay findable (review #7894). The panel titles are h3 too, so each panel is found by its title.
 const H3 = "text-sm font-semibold text-slate-200 mt-4 mb-1";
 const H3_FIRST = "text-sm font-semibold text-slate-200 mb-1";
 const HELP = "text-xs text-slate-500";
@@ -171,11 +173,11 @@ export function FileMergePanel({ canEdit, people, dedicated, shifts = [], onStat
     <div className="space-y-4">
       <section data-file-import-panel="Starting an import" className={PANEL}>
       <h3 className={PANEL_TITLE}>Starting an import</h3>
-      <h4 className={H3_FIRST}>Date range</h4>
+      <h3 className={H3_FIRST}>Date range</h3>
       {row("The range an import starts with", select("rangeRule", RANGE_LABELS), "The person importing can change it each time.")}
       {draft.rangeRule === "days" && number("rangeDays")}
 
-      <h4 className={H3}>What each difference starts as</h4>
+      <h3 className={H3}>What each difference starts as</h3>
       {PICK_FIELDS.map(([k, label]) => <div key={k}>{row(label, select(k, PICK_LABELS))}</div>)}
       <p className={HELP}>Show on the schedule leaves out the differences set to Keep YoSched&apos;s. Approve takes the file&apos;s value where it is set to Take the file&apos;s, and asks you cell by cell where it is set to Ask each time. A file that disagrees with itself always asks.</p>
       </section>
@@ -207,7 +209,7 @@ export function FileMergePanel({ canEdit, people, dedicated, shifts = [], onStat
         <input type="text" className={`${INPUT} w-24`} disabled={off} value={draft.nameSeparators} maxLength={8} placeholder="," aria-label="Characters between names in a list cell" onChange={(e) => set("nameSeparators", e.target.value)} />
       ), "The characters, besides spaces, that sit between names in a dedicated or list column. Add : to read \"AB:CD\" as AB and CD. Punctuation only, at most 8.")}
 
-      <h4 className={H3}>Columns imported</h4>
+      <h3 className={H3}>Columns imported</h3>
       <div className="space-y-1 text-sm text-slate-300">
         <label className="flex items-center gap-2">
           <input type="checkbox" className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" disabled={off} checked={draft.importStaffColumns} onChange={(e) => set("importStaffColumns", e.target.checked)} />
@@ -234,13 +236,13 @@ export function FileMergePanel({ canEdit, people, dedicated, shifts = [], onStat
       <section data-file-import-panel="Export and rules" className={PANEL}>
       <h3 className={PANEL_TITLE}>Export and rules</h3>
       {/* Card #1030 S2: the layout is chosen in Export itself (the stored outputFormat stays, for older tabs). */}
-      <h4 className={H3_FIRST}>Export in the original file&apos;s layout</h4>
+      <h3 className={H3_FIRST}>Export in the original file&apos;s layout</h3>
       {row("Blank cells in the file", select("exportBlankCells", BLANK_LABELS))}
       {row("New file name", (
         <input type="text" className={`${INPUT} w-64`} disabled={off} value={draft.fileNamePattern} onChange={(e) => set("fileNamePattern", e.target.value)} />
       ), "{original} is the imported file's name and {date} is today.")}
 
-      <h4 className={H3}>Rules and access</h4>
+      <h3 className={H3}>Rules and access</h3>
       {row("An import that breaks a hard rule", select("hardRuleMode", HARD_RULE_LABELS))}
       {row("File values on the schedule", (
         <select className={INPUT} disabled={off} value={draft.fileProposalMode} onChange={(e) => set("fileProposalMode", e.target.value as FileMergeDraft["fileProposalMode"])}>
@@ -274,7 +276,7 @@ export function FileMergePanel({ canEdit, people, dedicated, shifts = [], onStat
       {/* Card #1091: everyone's keys (users:edit; nothing for anyone else). Not part of the settings draft. */}
       <div data-file-import-keys>
         <AdminKeysList header={<>
-          <h4 className={H3}>Keys</h4>
+          <h3 className={H3}>Keys</h3>
           <p className={`${HELP} mb-1`}>Each person&apos;s connector keys in this schedule. Revoking one stops it at once, even while the connector is off.</p>
         </>} />
       </div>
@@ -329,7 +331,7 @@ function FilesBlock({ files, layouts, off, write, setFiles }: {
   );
   return (
     <>
-      <h4 className={H3}>Files</h4>
+      <h3 className={H3}>Files</h3>
       <p className={HELP}>Each file YoSched imports keeps the values both sides last agreed on, so a change made on one side is told apart from a conflict.</p>
       <div className="space-y-2 mt-2">
         {files.map((f) => {
@@ -391,7 +393,7 @@ function LayoutsBlock({ layouts, off, write, setLayouts, setFiles }: {
 }) {
   return (
     <>
-      <h4 className={H3}>Saved column layouts</h4>
+      <h3 className={H3}>Saved column layouts</h3>
       <p className={HELP}>A layout says what each column of a file is. Layouts are saved while importing, and used again for a file with the same headers.</p>
       <div className="space-y-2 mt-2">
         {layouts.map((l) => (
@@ -429,7 +431,7 @@ function AliasesBlock({ people, aliases, off, write, setAliases }: {
   const changed = text !== savedText;
   return (
     <>
-      <h4 className={H3}>Other names in a person&apos;s column header</h4>
+      <h3 className={H3}>Other names in a person&apos;s column header</h3>
       <p className={HELP}>A file may head a person&apos;s column with a name other than YoSched&apos;s (&quot;Dr Baker&quot;). A name can belong to one person only.</p>
       <div className="flex flex-wrap items-start gap-2 mt-2 text-sm">
         <select className={INPUT} disabled={off} value={staffId} onChange={(e) => setStaffId(e.target.value)}>
@@ -473,7 +475,7 @@ function CodeAliasesBlock({ shifts, aliases, off, write, setAliases }: {
   if (shifts.length === 0) return null;
   return (
     <>
-      <h4 className={H3}>Other codes for a shift</h4>
+      <h3 className={H3}>Other codes for a shift</h3>
       <p className={HELP}>A file may write a shift with a code other than YoSched&apos;s (&quot;PREOP&quot; for PRE). A code can mean one shift only, and a real shift code always means that shift.</p>
       <div className="flex flex-wrap items-start gap-2 mt-2 text-sm">
         <select className={INPUT} disabled={off} value={shiftTypeId} onChange={(e) => setShiftTypeId(e.target.value)}>
