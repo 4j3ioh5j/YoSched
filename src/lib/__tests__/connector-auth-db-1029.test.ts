@@ -47,6 +47,11 @@ async function keys(method: "GET" | "POST" | "DELETE", body?: unknown, o: { sche
   const req = new Request(url, { method, headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
   return inSchedule(o.sched ?? SA, () => r[method](req));
 }
+// Card #1091: everyone's keys moved to Settings › File Import (users:edit).
+async function adminKeys(method: "GET" | "DELETE", id?: string): Promise<Response> {
+  const r = await import("@/app/api/settings/connector-keys/route");
+  return inSchedule(SA, () => r[method](new Request(`http://x/yosched/a/b/api/settings/connector-keys${id ? `?id=${id}` : ""}`, { method })));
+}
 async function ping(auth: string | null, o: { sched?: string; cookie?: boolean } = {}): Promise<Response> {
   const { GET } = await import("@/app/api/connector/ping/route");
   const h: Record<string, string> = {};
@@ -191,7 +196,7 @@ describe("card #1029: making a key", () => {
 });
 
 describe("card #1029: lists and revokes", () => {
-  it("a person lists and revokes only their own keys; users:edit sees and revokes all", async () => {
+  it("a person lists and revokes only their own keys; users:edit sees and revokes all (card #1091: in Settings; the dialog's revoke still works)", async () => {
     as("L2");
     const k2 = (await q(`SELECT id FROM public.connector_keys WHERE "userId" = 'u2' AND "revokedAt" IS NULL LIMIT 1`)).rows[0].id as string;
     as("L1");
@@ -201,8 +206,10 @@ describe("card #1029: lists and revokes", () => {
     expect((await keys("DELETE", undefined, { id: k2 })).status).toBe(404);
     expect((await q(`SELECT "revokedAt" FROM public.connector_keys WHERE id = $1`, [k2])).rows[0].revokedAt).toBeNull();
     as("LADM");
-    const all = (await (await keys("GET")).json()) as { canManageAll: boolean; keys: { id: string; owner: string }[] };
-    expect(all.canManageAll).toBe(true);
+    const own = (await (await keys("GET")).json()) as { canManageAll: boolean; keys: { id: string; owner: string }[] };
+    expect(own.canManageAll).toBe(false);
+    expect(own.keys).toEqual([]);
+    const all = (await (await adminKeys("GET")).json()) as { keys: { id: string; owner: string }[] };
     expect(new Set(all.keys.map((x) => x.owner))).toEqual(new Set(["Person One", "Person Two", "Totp Four"]));
     expect((await keys("DELETE", undefined, { id: k2 })).status).toBe(200);
     expect((await q(`SELECT "revokedAt" FROM public.connector_keys WHERE id = $1`, [k2])).rows[0].revokedAt).not.toBeNull();
@@ -265,7 +272,7 @@ describe("card #1029: Test connection refuses every invalid key", () => {
     expect((await ping(bearer(k.token))).status).toBe(401);
     // Review #7358: an admin's list says it no longer works.
     as("LADM");
-    expect((await (await keys("GET")).json()).keys.find((x: { id: string }) => x.id === k.id).state).toBe("ended");
+    expect((await (await adminKeys("GET")).json()).keys.find((x: { id: string }) => x.id === k.id).state).toBe("ended");
     as("L1");
     await q(`UPDATE public.users SET "isActive" = true WHERE id = 'u1'`);
     expect((await ping(bearer(k.token))).status).toBe(200);

@@ -10,7 +10,8 @@ import { epochHash } from "@/lib/device-trust";
 import { decrypt } from "@/lib/crypto";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { logLogin } from "@/lib/login-log";
-import { cleanKeyName, keyState, newConnectorKey, KEYS_PER_PERSON_MAX } from "@/lib/connector-key";
+import { cleanKeyName, newConnectorKey, KEYS_PER_PERSON_MAX } from "@/lib/connector-key";
+import { keyRowsFor, pruneStoppedKeys } from "@/lib/connector-key-list";
 import { auditOf, SCOPE_GET, SCOPE_SEND } from "@/lib/connector-get";
 
 // Card #1029 S1: a person's spreadsheet connector keys in THIS schedule (the address names it). A
@@ -19,8 +20,6 @@ import { auditOf, SCOPE_GET, SCOPE_SEND } from "@/lib/connector-get";
 
 const NO_STORE = { "Cache-Control": "no-store" };
 const json = (body: unknown, status = 200) => NextResponse.json(body, { status, headers: NO_STORE });
-/** Revoked or expired keys of one's own are removed this long after they stopped working. */
-const PRUNE_AFTER_MS = 30 * 24 * 60 * 60 * 1000;
 const PASSWORD_MAX = 1024;
 
 type Ctx = { userId: string; loginId: string; sv: number | undefined; ep: string | undefined; permissions: string[]; settings: MergeSettings };
@@ -38,35 +37,28 @@ async function context(): Promise<{ ok: true; c: Ctx } | { ok: false; response: 
 
 const mayManageAll = (c: Ctx) => c.permissions.includes("users:edit");
 
+// Card #1091 (owner, 2026-12-21): this list is the person's OWN keys, for everyone (admins see everyone's in Settings
+// › File Import, /api/settings/connector-keys). Stopped keys older than STOPPED_KEEP_MS are deleted first.
 async function handleGET() {
   const g = await context();
   if (!g.ok) return g.response;
   const c = g.c;
-  const all = mayManageAll(c);
   const now = new Date();
-  const keys = await prisma.connectorKey.findMany({
-    where: all ? {} : { userId: c.userId, loginId: c.loginId },
-    orderBy: { createdAt: "desc" },
-    include: { user: { select: { id: true, name: true, loginId: true, isActive: true } } },
-  });
-  const loginIds = [...new Set(keys.map((k) => k.loginId))];
-  const logins = new Map((await Promise.all(loginIds.map((id) => getLogin(id)))).filter((l) => l).map((l) => [l!.id, l!]));
-  const eh = epochHash(await getEpoch());
+  await pruneStoppedKeys(prisma, now);
+  const keys = await keyRowsFor({ userId: c.userId, loginId: c.loginId }, c, c.settings, now);
   return json({
     maxDays: c.settings.connectorKeyDays,
     // Card #1029 S3: a key that may also Get lasts at most this long; its reads and confirms (the person's own,
     // listed from the audit itself, so a key a restore deleted still shows them).
     maxGetDays: c.settings.connectorGetKeyDays,
     audit: await auditOf(c.userId, c.loginId),
-    canManageAll: all,
-    keys: keys.map((k) => ({
-      id: k.id, name: k.name, createdAt: k.createdAt.toISOString(), expiresAt: k.expiresAt.toISOString(),
-      lastUsedAt: k.lastUsedAt?.toISOString() ?? null,
-      state: keyState(k, k.user, logins.get(k.loginId) ?? null, eh, now),
-      mine: k.userId === c.userId && k.loginId === c.loginId,
-      scope: k.scope === SCOPE_GET ? SCOPE_GET : SCOPE_SEND,
-      owner: k.user.name,
-    })),
+    // Card #1091: always false (an older dialog bundle reads it and then shows no Person column).
+    canManageAll: false,
+    // Card #1091: may see everyone's keys (users:edit), and whether Settings is open to them (review #7890: users:edit
+    // does not imply settings:view, so the dialog keeps the all-keys list for an admin who cannot open Settings).
+    isAdmin: mayManageAll(c),
+    settingsView: c.permissions.includes("settings:view"),
+    keys,
   });
 }
 
@@ -125,9 +117,7 @@ async function handlePOST(req: Request) {
   const result = await prisma.$transaction(async (tx) => {
     // One person's keys are made one at a time (the cap holds under parallel requests).
     await tx.$queryRaw`SELECT "id" FROM "users" WHERE "id" = ${c.userId} FOR UPDATE`;
-    await tx.connectorKey.deleteMany({
-      where: { userId: c.userId, OR: [{ revokedAt: { lt: new Date(now.getTime() - PRUNE_AFTER_MS) } }, { expiresAt: { lt: new Date(now.getTime() - PRUNE_AFTER_MS) } }] },
-    });
+    await pruneStoppedKeys(tx, now);
     const active = await tx.connectorKey.count({ where: { userId: c.userId, loginId: c.loginId, revokedAt: null, expiresAt: { gt: now } } });
     if (active >= KEYS_PER_PERSON_MAX) return null;
     return tx.connectorKey.create({
@@ -137,7 +127,8 @@ async function handlePOST(req: Request) {
       },
     });
   }, { timeout: 15_000, maxWait: 15_000 });
-  if (!result) return json({ error: `You already have ${KEYS_PER_PERSON_MAX} keys. Revoke one first.` }, 409);
+  // Review #7890: a key stopped by a password change or sign-out still counts until it is revoked or its end date passes.
+  if (!result) return json({ error: `You already have ${KEYS_PER_PERSON_MAX} keys that are not revoked or past their end date (stopped ones count too). Revoke one first, under Show stopped keys if it is not in the list.` }, 409);
   await logLogin({ email: login.email ?? "", loginId: login.id, success: true, reason: "connector_key_created" }).catch(() => {}); // advisory log: the key is made either way
   return json({ id: result.id, name: result.name, expiresAt: result.expiresAt.toISOString(), scope: result.scope, token: made.token }, 201);
 }

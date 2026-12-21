@@ -3,8 +3,9 @@
 /**
  * Card #1029 S1: the Spreadsheet connector dialog (Import/Export › Spreadsheet connector…). A person who
  * may merge makes their own connector keys for THIS schedule (the page's address names it), with their
- * password (and two-factor code); a key is shown once, here, and never again. Admins who can edit users
- * see and revoke every key of the schedule. "Get the Excel macro" builds the macro in the browser
+ * password (and two-factor code); a key is shown once, here, and never again. Card #1091: only the person's own
+ * keys are listed here (working ones; stopped ones behind a link); admins see everyone's in Settings › File Import
+ * (or here, under a link, when they cannot open Settings). "Get the Excel macro" builds the macro in the browser
  * from this page's address (src/lib/connector-macro.ts).
  */
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -12,19 +13,21 @@ import { useEscape } from "@/lib/use-escape";
 import { BASE_PATH } from "@/lib/base-path";
 import { connectorMacro, macroAddress, MACRO_FILE_NAME } from "@/lib/connector-macro";
 import { useScheduleInfo } from "./schedule-providers";
+import { AdminKeysList, KeysTable, type KeyRowView } from "./connector-keys-list";
 
-type KeyRowView = { id: string; name: string; createdAt: string; expiresAt: string; lastUsedAt: string | null; state: "active" | "revoked" | "expired" | "ended"; mine: boolean; owner: string; scope: "send" | "send-get" };
 export type AuditRow = { at: string; keyId: string; keyName: string; kind: string; cells: number; outcome: string };
-type ListBody = { maxDays: number; maxGetDays: number | null; canManageAll: boolean; keys: KeyRowView[]; audit: AuditRow[] };
+type ListBody = { maxDays: number; maxGetDays: number | null; canManageAll: boolean; isAdmin: boolean; settingsView: boolean; keys: KeyRowView[]; audit: AuditRow[] };
 
 /** Card #1029 S3: the keys route's reply, read defensively. A key without `scope` (a server from before S3) is
  *  "send" (a new page never claims a Get key an old server didn't make); no `maxGetDays` → no Get choice. */
 export function parseKeyList(b: unknown): ListBody | null {
   const o = b as Record<string, unknown> | null;
   if (!o || typeof o !== "object" || !Array.isArray(o.keys) || typeof o.maxDays !== "number") return null;
-  const keys = (o.keys as Record<string, unknown>[]).map((k) => ({ ...(k as unknown as KeyRowView), scope: k.scope === "send-get" ? "send-get" as const : "send" as const }));
+  // Card #1091: own keys only (a server from before #1091 still sends an admin everyone's, each with mine).
+  const keys = (o.keys as Record<string, unknown>[]).filter((k) => k && k.mine === true)
+    .map((k) => ({ ...(k as unknown as KeyRowView), scope: k.scope === "send-get" ? "send-get" as const : "send" as const }));
   const audit = Array.isArray(o.audit) ? (o.audit as AuditRow[]).filter((r) => r && typeof r.keyId === "string" && typeof r.at === "string") : [];
-  return { maxDays: o.maxDays, maxGetDays: typeof o.maxGetDays === "number" ? o.maxGetDays : null, canManageAll: o.canManageAll === true, keys, audit };
+  return { maxDays: o.maxDays, maxGetDays: typeof o.maxGetDays === "number" ? o.maxGetDays : null, canManageAll: o.canManageAll === true, isAdmin: o.isAdmin === true, settingsView: o.settingsView === true, keys, audit };
 }
 
 /** The audit rows by key (newest first, as served): keys still listed first, then "Earlier keys" (revoked and
@@ -84,10 +87,6 @@ export function ConnectorIntro({ mac }: { mac: boolean }) {
 
 const BTN = "px-3 py-1.5 text-xs rounded disabled:opacity-40";
 const INPUT = "bg-slate-800 border border-slate-600 rounded px-2 py-1 text-sm text-slate-100 disabled:opacity-50";
-const STATE_TEXT: Record<KeyRowView["state"], string> = {
-  active: "Works", revoked: "Revoked", expired: "Expired",
-  ended: "Stopped (password changed, signed out everywhere, or access changed or turned off)",
-};
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString(undefined, { hour12: false, dateStyle: "medium", timeStyle: "short" }) : "Never");
 const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { dateStyle: "medium" });
 
@@ -164,7 +163,7 @@ export function ConnectorDialog({ onClose }: { onClose: () => void }) {
 
   async function revoke(k: KeyRowView) {
     if (busy) return;
-    if (!window.confirm(`Revoke the key "${k.name}"${k.mine ? "" : ` of ${k.owner}`}? A spreadsheet using it stops reaching YoSched.`)) return;
+    if (!window.confirm(`Revoke the key "${k.name}"? A spreadsheet using it stops reaching YoSched.`)) return;
     setBusy(true); setError(null);
     try {
       const r = await fetch(`/api/schedule/merge/connector-keys?id=${encodeURIComponent(k.id)}`, { method: "DELETE" });
@@ -251,38 +250,10 @@ export function ConnectorDialog({ onClose }: { onClose: () => void }) {
               <button type="button" className={`${BTN} bg-slate-700 text-slate-200 ml-auto`} onClick={downloadMacro} title={`A macro for ${mac ? "desktop Excel for Mac" : "desktop Excel on Windows"}, made for this schedule's address. It holds no key.`}>Get the Excel macro</button>
             </div>
 
-            {list.keys.length === 0 ? <p className="text-xs text-slate-500">No keys yet.</p> : (
-              <table className="w-full text-xs">
-                <thead className="text-slate-400">
-                  <tr>
-                    <th className="p-1 text-left font-normal">Key</th>
-                    {list.canManageAll && <th className="p-1 text-left font-normal">Person</th>}
-                    <th className="p-1 text-left font-normal">Made</th>
-                    <th className="p-1 text-left font-normal">Works until</th>
-                    <th className="p-1 text-left font-normal">Last used</th>
-                    <th className="p-1 text-left font-normal">State</th>
-                    <th className="p-1 text-left font-normal">Can</th>
-                    <th className="p-1" />
-                  </tr>
-                </thead>
-                <tbody>
-                  {list.keys.map((k) => (
-                    <tr key={k.id} className="border-t border-slate-800">
-                      <td className="p-1">{k.name}</td>
-                      {list.canManageAll && <td className="p-1">{k.owner}</td>}
-                      <td className="p-1">{when(k.createdAt)}</td>
-                      <td className="p-1">{day(k.expiresAt)}</td>
-                      <td className="p-1">{when(k.lastUsedAt)}</td>
-                      <td className="p-1">{STATE_TEXT[k.state]}</td>
-                      <td className="p-1" data-connector-scope>{k.scope === "send-get" ? "Send and Get" : "Send only"}</td>
-                      <td className="p-1 text-right">{k.state !== "revoked" && (
-                        <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} disabled={busy} onClick={() => void revoke(k)}>Revoke</button>
-                      )}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
+            <KeysTable keys={list.keys} showPerson={false} busy={busy} onRevoke={(k) => void revoke(k)} />
+            {list.isAdmin && (list.settingsView
+              ? <p data-connector-admin-hint className="text-xs text-slate-500">Everyone&apos;s keys are in Settings › File Import.</p>
+              : <AdminKeysToggle />)}
           </>
         )}
         {groups && (groups.listed.length > 0 || groups.earlier.length > 0) && (
@@ -303,6 +274,19 @@ export function ConnectorDialog({ onClose }: { onClose: () => void }) {
         )}
         {!list && !error && <p className="text-xs text-slate-500">Loading…</p>}
       </div>
+    </div>
+  );
+}
+
+/** Card #1091 (review #7890): an admin (users:edit) who cannot open Settings still reaches everyone's keys here. */
+function AdminKeysToggle() {
+  const [open, setOpen] = useState(false);
+  return (
+    <div data-connector-admin-keys className="space-y-1">
+      <button type="button" className={`${BTN} bg-slate-700 text-slate-200`} onClick={() => setOpen((v) => !v)}>
+        {open ? "Hide everyone's keys" : "Show everyone's keys"}
+      </button>
+      {open && <AdminKeysList />}
     </div>
   );
 }

@@ -71,6 +71,13 @@ export function keyRefusal(a: {
   if (!a.login || a.login.id !== a.key.loginId) return "login-gone";
   if (a.login.sessionVersion !== a.key.sv) return "session-version";
   if (a.epochHash !== a.key.epochHash) return "epoch";
+  return keyPolicyBlock({ login: a.login, requireTotp: a.requireTotp, connectorEnabled: a.connectorEnabled, mayMerge: a.mayMerge });
+}
+
+/** Card #1091 (review #7890): the policy refusals alone, for a key that is otherwise valid (keyRefusal ends with
+ *  them, so the key lists say "Blocked" exactly when a call with the key would be refused for that reason). */
+export type PolicyBlock = "must-change-password" | "totp-setup" | "connector-off" | "no-permission";
+export function keyPolicyBlock(a: { login: NonNullable<KeyLogin>; requireTotp: boolean; connectorEnabled: boolean; mayMerge: boolean }): PolicyBlock | null {
   if (a.login.mustChangePassword) return "must-change-password";
   if (a.requireTotp && !a.login.totpEnabled) return "totp-setup";
   if (!a.connectorEnabled) return "connector-off";

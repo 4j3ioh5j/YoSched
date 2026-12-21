@@ -50,7 +50,8 @@ describe("card #1029 S3: the dialog's wiring", () => {
     expect(src).toContain("Number(days.trim()) <= dayCap");
     expect(src).toMatch(/\{list\.maxGetDays !== null && \(\s*<label data-connector-allow-get/);
     expect(src).toContain("Also allow Get from YoSched (your spreadsheet reads the cells YoSched would write");
-    expect(src).toContain(`{k.scope === "send-get" ? "Send and Get" : "Send only"}`);
+    // Card #1091: the key table moved to connector-keys-list.tsx (shared with Settings › File Import).
+    expect(readFileSync(join(__dirname, "../../..", "src/app/connector-keys-list.tsx"), "utf8")).toContain(`{k.scope === "send-get" ? "Send and Get" : "Send only"}`);
     expect(src).toContain("Earlier keys");
   });
 });
