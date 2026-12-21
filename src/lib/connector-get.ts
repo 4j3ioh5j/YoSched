@@ -15,6 +15,7 @@
  */
 import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "./prisma";
+import { advisoryXactLock } from "./advisory-lock";
 import type { ListRow } from "./connector-writes";
 import type { ConnectorSession } from "./connector-auth";
 
@@ -35,6 +36,14 @@ export class GetRefused extends Error {
 }
 
 /** The prepare's hook (inside recordExport's transaction): the person's list becomes this export's. */
+/** Card #1092: one person's prepares, one at a time. Without it, two prepares with NO list yet both found nothing to
+ *  lock, both stored a list, and the earlier export stayed "sent, not confirmed" with no list. Taken first in the
+ *  record's transaction (recordExport's `first`), before any row lock; nothing else takes this lock. */
+export const GET_LIST_LOCK_NS = "connector-get-list";
+export function lockGetList(userId: string) {
+  return (tx: Prisma.TransactionClient) => advisoryXactLock(tx, GET_LIST_LOCK_NS, userId);
+}
+
 export function storeListHook(a: {
   userId: string; loginId: string; sentSha256: string; fileName: string; stamp: string; rows: ListRow[]; cells: number; now: Date; minutes: number;
 }) {

@@ -14,10 +14,14 @@ import { chunks } from "./merge-keyed";
 /** Card #1029 S3: work that must commit with the record or not at all (the spreadsheet connector's Get list). */
 export type RecordHook = (tx: Prisma.TransactionClient, exportId: string) => Promise<void>;
 
-async function recordRow(sent: ExportSent, range: { start: string; end: string }, fileName: string, keepDays: number, after?: RecordHook): Promise<{ id: string; cells: number } | null> {
+/** Card #1092: a lock taken as the transaction's FIRST statement, before any row lock (so it can't deadlock). */
+export type RecordLock = (tx: Prisma.TransactionClient) => Promise<void>;
+
+async function recordRow(sent: ExportSent, range: { start: string; end: string }, fileName: string, keepDays: number, after?: RecordHook, first?: RecordLock): Promise<{ id: string; cells: number } | null> {
   const d = (s: string) => new Date(`${s}T00:00:00Z`);
   try {
     return await prisma.$transaction(async (tx) => {
+      if (first) await first(tx);
       // Retention (review #3659): this file's downloads older than "merged files are kept" days go.
       await tx.mergeExport.deleteMany({ where: { fileId: sent.fileId, exportedAt: { lt: new Date(Date.now() - keepDays * 86_400_000) } } });
       const e = await tx.mergeExport.create({
@@ -44,9 +48,9 @@ async function recordRow(sent: ExportSent, range: { start: string; end: string }
 /** Record a built export (when it names a file) and finish its bytes. Card #1030 S3: a stamped file
  *  whose record could not be made (the file was forgotten meanwhile) leaves WITHOUT its stamp, so
  *  no file ever names a record that does not exist. */
-export async function recordExport(r: Extract<ExportOut, { ok: true }>, range: { start: string; end: string }, keepDays: number, after?: RecordHook):
+export async function recordExport(r: Extract<ExportOut, { ok: true }>, range: { start: string; end: string }, keepDays: number, after?: RecordHook, first?: RecordLock):
   Promise<{ ok: true; bytes: Uint8Array; recorded: { id: string; cells: number } | null } | { ok: false; error: string }> {
-  const recorded = r.sent ? await recordRow(r.sent, range, r.name, keepDays, after) : null;
+  const recorded = r.sent ? await recordRow(r.sent, range, r.name, keepDays, after, first) : null;
   if (recorded || !r.sent?.stampId) return { ok: true, bytes: r.bytes, recorded };
   const w = writeStamp(r.bytes, null);
   if (!w.ok) return { ok: false, error: "The exported file could not be finished. Export again." };

@@ -6,7 +6,7 @@ import { runExport } from "@/lib/merge-export-run";
 import { recordExport } from "@/lib/merge-export-record";
 import { findOwnSentFile, sha256Hex, sweepSentFiles } from "@/lib/connector-file";
 import { buildList, refusalText } from "@/lib/connector-writes";
-import { GetRefused, hasGetKey, storeListHook, sweepLists } from "@/lib/connector-get";
+import { GetRefused, hasGetKey, lockGetList, storeListHook, sweepLists } from "@/lib/connector-get";
 import { stampValue } from "@/lib/xlsx-stamp";
 
 // Card #1029 S3: "Prepare for Get from YoSched" (Export dialog, the original file's layout). The sign-in cookie
@@ -51,7 +51,7 @@ async function handlePOST(req: NextRequest) {
     fin = await recordExport(r, v.range, v.settings.fileDays, storeListHook({
       userId: v.userId, loginId: v.loginId, sentSha256: sha, fileName: sent.name, stamp: stampValue(stampId),
       rows: list.rows, cells: list.writes, now, minutes: v.settings.connectorWritesMinutes,
-    }));
+    }), lockGetList(v.userId));
   } catch (err) {
     if (err instanceof GetRefused) return bad(err.message, err.status);
     throw err;

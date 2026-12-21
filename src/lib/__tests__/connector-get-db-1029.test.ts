@@ -472,13 +472,53 @@ describe("card #1029 S3: a newer prepare replaces the list", () => {
     expect(await exportRow(a.exportId)).toMatchObject({ confirmedAt: null });
   });
 
-  it("two prepares at once leave one list, and its export exists", async () => {
+  it("two prepares at once leave one list, and its export exists (card #1092: six rounds, from no list each time)", async () => {
     await send(kGet.token, BOOK);
-    const rs = await Promise.all([prepare(BOOK), prepare(BOOK)]);
-    expect(rs.map((r) => r.status).filter((s) => s === 200).length).toBeGreaterThanOrEqual(1);
-    const row = await listRow();
-    expect(await exportRow(row.exportId)).not.toBeNull();
-    expect(await count(`SELECT count(*) AS n FROM public.merge_exports WHERE "confirmedAt" IS NULL`)).toBe(1);
+    for (let round = 0; round < 6; round++) {
+      // Card #1092: the race was with NO list yet (nothing to lock): start each round from there.
+      await q(`DELETE FROM public.connector_writes`);
+      await q(`DELETE FROM public.merge_exports`);
+      const rs = await Promise.all([prepare(BOOK), prepare(BOOK)]);
+      expect(rs.map((r) => r.status).filter((s) => s === 200).length, `round ${round}`).toBeGreaterThanOrEqual(1);
+      const row = await listRow();
+      expect(await exportRow(row.exportId), `round ${round}`).not.toBeNull();
+      expect(await count(`SELECT count(*) AS n FROM public.merge_exports WHERE "confirmedAt" IS NULL`), `round ${round}`).toBe(1);
+    }
+  }, 120_000);
+
+  it("card #1092: a prepare waits for the person's Get-list lock before it records anything", async () => {
+    await send(kGet.token, BOOK);
+    // Hold the lock on another connection, exactly as advisoryXactLock takes it (namespace connector-get-list, key the user).
+    const c = pg.newClient();
+    await c.connect();
+    try {
+      await c.query(`SET search_path = public`);
+      await c.query("BEGIN");
+      await c.query(`SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || ':' || $1::text || ':' || $2::text, 0))`, ["connector-get-list", "u1"]);
+      const p = prepare(BOOK);
+      let settled = false;
+      void p.then(() => { settled = true; }, () => { settled = true; });
+      // Review #7902: proof from Postgres, not a timer. The prepare's backend is WAITING on an advisory lock (a
+      // lock not granted), and while it waits it holds no write lock on merge_exports, so it has recorded nothing.
+      let waiter: number | null = null;
+      for (let i = 0; i < 200 && waiter === null && !settled; i++) {
+        const w = (await q(`SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`)).rows[0];
+        if (w) waiter = Number(w.pid); else await new Promise((r) => setTimeout(r, 50));
+      }
+      expect(settled, "the prepare finished while the lock was held").toBe(false);
+      expect(waiter, "no backend waits on the advisory lock").not.toBeNull();
+      expect(Number((await q(`SELECT count(*) AS n FROM pg_locks l JOIN pg_class k ON k.oid = l.relation
+        WHERE l.pid = $1 AND k.relname IN ('merge_exports', 'merge_export_cells', 'connector_writes') AND l.mode <> 'AccessShareLock'`, [waiter])).rows[0].n)).toBe(0);
+      expect(await count(`SELECT count(*) AS n FROM public.merge_exports`)).toBe(0);
+      await c.query("COMMIT");
+      const r = await p;
+      expect(r.status).toBe(200);
+      expect((await listRow()).exportId).toBe((await r.json()).exportId);
+      expect(await count(`SELECT count(*) AS n FROM public.merge_exports WHERE "confirmedAt" IS NULL`)).toBe(1);
+    } finally {
+      await c.query("ROLLBACK").catch(() => {}); // already committed on the happy path
+      await c.end();
+    }
   }, 60_000);
 });
 
