@@ -41,6 +41,17 @@ describe("validatePayload (card #314)", () => {
     const q = good(); q.tables.staff[0].nickname = "A";
     expect(check(q)).toThrow(/column this YoSched doesn't know: nickname/);
   });
+  it("card #1095: accepts a column a migration dropped since, in its own table only; the file isn't changed", () => {
+    const withSettings: Catalog = [...catalog, { name: "merge_settings", columns: [{ name: "id", nullable: false, hasDefault: true }], fks: [], uniques: [] }];
+    const old = (extra: Record<string, unknown>) => { const p = good(); p.tables.merge_settings = [{ id: "default", ...extra }]; p.counts.merge_settings = 1; return p; };
+    const p = old({ connectorEnabled: true, connectorKeyDays: 90 });
+    const before = structuredClone(p);
+    expect(validatePayload(p, withSettings, MIG)).toMatchObject({ merge_settings: 1 });
+    expect(p).toEqual(before);
+    expect(() => validatePayload(old({ connectorEnabled: true, somethingElse: 1 }), withSettings, MIG)).toThrow(/merge_settings table has a column this YoSched doesn't know: somethingElse/);
+    const q = good(); q.tables.staff[0].connectorEnabled = true;
+    expect(check(q)).toThrow(/staff table has a column this YoSched doesn't know: connectorEnabled/);
+  });
   it("refuses a missing required value, and a null in a NOT NULL column", () => {
     const p = good(); delete p.tables.staff[0].name;
     expect(check(p)).toThrow(/missing name/);

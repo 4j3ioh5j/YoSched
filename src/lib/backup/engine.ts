@@ -3,7 +3,7 @@
 // Prisma transaction held under the write gate.
 
 import { BackupFileError } from "./format";
-import { EXCLUDED_TABLES, topoOrder, validatePayload, type BackupPayload, type Catalog, type TableInfo } from "./tables";
+import { droppedColumns, EXCLUDED_TABLES, topoOrder, validatePayload, type BackupPayload, type Catalog, type TableInfo } from "./tables";
 
 export type Db = {
   query<T = Record<string, unknown>>(sql: string, ...params: unknown[]): Promise<T[]>;
@@ -101,8 +101,13 @@ export async function replaceAll(db: Db, catalog: Catalog, payload: BackupPayloa
   const triggered = catalog.filter((t) => t.triggers?.any);
   for (const t of triggered) await db.exec(`ALTER TABLE ${q(t.name)} DISABLE TRIGGER USER`);
   for (const t of [...order].reverse()) await db.exec(`DELETE FROM ${q(t)}`);
+  const infos = new Map(catalog.map((t) => [t.name, t]));
   for (const t of order) {
-    const rows = (payload.tables[t] ?? []).map((r) => (t === "users" && typeof r.totpSecret === "string" && r.totpSecret ? { ...r, totpSecret: secrets.protect(r.totpSecret) } : r));
+    // Card #1095: an older file's columns that a migration has dropped since are left out (copies; the payload stays as read).
+    const dropped = droppedColumns(infos.get(t)!);
+    const source = payload.tables[t] ?? [];
+    const kept = dropped.size ? source.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => !dropped.has(k)))) : source;
+    const rows = kept.map((r) => (t === "users" && typeof r.totpSecret === "string" && r.totpSecret ? { ...r, totpSecret: secrets.protect(r.totpSecret) } : r));
     for (let i = 0; i < rows.length; i += INSERT_CHUNK) {
       const chunk = rows.slice(i, i + INSERT_CHUNK);
       const cols = Object.keys(chunk[0]).map(q).join(", ");

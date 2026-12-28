@@ -11,6 +11,10 @@ import { startTestPg, type TestPg } from "./pg-harness";
 const ROOT = join(__dirname, "../../..");
 const MIGRATION = "20270108000000_retire_connector_1094";
 const migrationSql = readFileSync(join(ROOT, "prisma/migrations", MIGRATION, "migration.sql"), "utf8");
+// Card #1095 dropped the tables and columns this migration works on; its rollback SQL gives them back.
+const oldShapeSql = readFileSync(join(ROOT, "prisma/rollback/20270109000000_restore_connector_1095.sql"), "utf8");
+const DROP = "20270109000000_drop_connector_1095";
+const dropSql = readFileSync(join(ROOT, "prisma/migrations", DROP, "migration.sql"), "utf8");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
 
 let pg: TestPg;
@@ -22,6 +26,8 @@ const migrate = async (schema: string) => { await q(`SET search_path = ${schema}
 describe("card #1094: the connector data migration (real Postgres)", () => {
   beforeAll(async () => {
     pg = await startTestPg(["public", "s_bare"]);
+    await q(`INSERT INTO yosched_dir.schedules (id, "companyId", slug, name, "schemaName", status, "updatedAt") SELECT 'bare', "companyId", 'bare', 'Bare', 's_bare', 'ready', now() FROM yosched_dir.schedules WHERE "schemaName" = 'public'`);
+    await q(oldShapeSql);
     SA = (await q(`SELECT id FROM yosched_dir.schedules WHERE "schemaName" = 'public'`)).rows[0].id;
     (await import("@/lib/directory/schedules")).setScheduleLoaderForTests(null);
     await q(`INSERT INTO yosched_dir.logins (id, email, name, "sessionVersion", "passwordHash", "updatedAt") VALUES ('L1', 'user-1@example.com', 'Person One', 0, 'x', now())`);
@@ -54,7 +60,7 @@ describe("card #1094: the connector data migration (real Postgres)", () => {
       ('u2', 'L2', 'e_read', repeat('c', 64), 'Rota.xlsx', 's', '[]', 1, now(), now() + interval '1 hour', now()),
       ('u3', 'L3', 'e_conf', repeat('c', 64), 'Rota.xlsx', 's', '[]', 1, now(), now() + interval '1 hour', NULL)`);
     await q(`INSERT INTO public.connector_audit (id, "keyId", "keyName", "userId", "loginId", "userName", kind, outcome) VALUES ('a1', 'k1', 'Office PC', 'u1', 'L1', 'Person One', 'get', 'ok')`);
-    // A schema without the connector tables (one never given them, or after the later drop): the migration still runs.
+    // A schema without the connector tables (one never given them): the migration still runs.
     for (const t of ["connector_audit", "connector_writes", "connector_files", "connector_keys"]) await q(`DROP TABLE s_bare.${t}`);
   }, 240_000);
 
@@ -84,6 +90,9 @@ describe("card #1094: the connector data migration (real Postgres)", () => {
   });
 
   it("Import's stamp still confirms an export a spreadsheet had read (it was kept)", async () => {
+    // The rest of an upgrade from before this card: card #1095's drop. Without its ledger row the app refuses the schedule.
+    await pg.inSchema("public", dropSql);
+    await q(`INSERT INTO public._prisma_migrations (id, checksum, finished_at, migration_name) VALUES ('m1095', 'x', now(), $1)`, [DROP]);
     const { runInScheduleId } = await import("@/lib/schedule-context");
     const { settleStamp } = await import("@/lib/merge-stamp");
     const { writeGate } = await import("@/lib/write-gate");
@@ -91,11 +100,6 @@ describe("card #1094: the connector data migration (real Postgres)", () => {
     const out = await runInScheduleId(SA, () => writeGate.shared(() => settleStamp(fake, "mf", { id: "u2", name: "Person Two" })));
     expect(out?.state).toBe("confirmed");
     expect((await q(`SELECT "confirmedAt" FROM public.merge_exports WHERE id = 'e_read'`)).rows[0].confirmedAt).not.toBeNull();
-  });
-
-  it("the build requires this migration (a schedule not yet migrated is refused, never served with keys left)", async () => {
-    const { REQUIRED_MIGRATION } = await import("@/lib/schema-version");
-    expect(REQUIRED_MIGRATION).toBe(MIGRATION);
   });
 });
 
@@ -117,7 +121,8 @@ describe("card #1094: a macro still installed gets a plain 410", () => {
 
 describe("card #1094: a Settings tab from before the removal still saves", () => {
   it("the five retired keys are dropped unread; any other unknown key is still refused", async () => {
-    const { parseMergeSettings, MERGE_SETTINGS_DEFAULTS, RETIRED_KEYS } = await import("@/lib/merge-settings");
+    const { parseMergeSettings, MERGE_SETTINGS_DEFAULTS } = await import("@/lib/merge-settings");
+    const { RETIRED_KEYS } = await import("@/lib/retired-settings");
     const old = { ...MERGE_SETTINGS_DEFAULTS, connectorEnabled: true, connectorKeyDays: 90, connectorFileHours: 24, connectorGetKeyDays: 7, connectorWritesMinutes: 60 };
     const r = parseMergeSettings(old);
     expect(r.ok).toBe(true);
@@ -133,10 +138,9 @@ describe("card #1094: nothing of the connector is left in the app", () => {
     if (n === "__tests__" || n === "generated" || n.endsWith(".generated.ts")) return [];
     return statSync(join(ROOT, p)).isDirectory() ? tree(p) : /\.(ts|tsx)$/.test(n) ? [p] : [];
   });
-  // What may still name it: the 410 route and the middleware's pass to it (with its Bearer test), the retired keys a
-  // stale Settings tab sends, the backup's excluded tables (the emptied tables still exist until a later card), and
-  // the name of this card's migration, which the build requires.
-  const ALLOWED = new Set(["src/app/api/connector/[[...rest]]/route.ts", "src/lib/connector-gone.ts", "src/middleware.ts", "src/lib/connector-bearer.ts", "src/lib/merge-settings.ts", "src/lib/backup/tables.ts", "src/lib/schema-version.ts"]);
+  // What may still name it: the 410 route and the middleware's pass to it (with its Bearer test), the retired settings
+  // a stale Settings tab sends and an older backup holds, and the name of card #1095's drop, which the build requires.
+  const ALLOWED = new Set(["src/app/api/connector/[[...rest]]/route.ts", "src/lib/connector-gone.ts", "src/middleware.ts", "src/lib/connector-bearer.ts", "src/lib/retired-settings.ts", "src/lib/schema-version.ts"]);
 
   it("no source file outside those names the connector", () => {
     const left = tree("src").map((p) => relative(ROOT, join(ROOT, p))).filter((p) => !ALLOWED.has(p) && /connector|Get from YoSched|Send to YoSched|sent-file/i.test(read(p)));
@@ -157,10 +161,5 @@ describe("card #1094: nothing of the connector is left in the app", () => {
     expect(read("src/app/export-dialog.tsx")).not.toMatch(/data-export-sent|data-export-prepare-get|data-export-get-ready/);
     expect(read("src/app/merge-file-dialog.tsx")).not.toMatch(/data-merge-sent/);
     expect(read("src/app/settings/file-merge-section.tsx")).not.toMatch(/Spreadsheet connector|AdminKeysList/);
-  });
-
-  it("the emptied tables stay out of every backup while they exist", async () => {
-    const { EXCLUDED_TABLES } = await import("@/lib/backup/tables");
-    for (const t of ["connector_keys", "connector_files", "connector_writes", "connector_audit"]) expect(EXCLUDED_TABLES as readonly string[]).toContain(t);
   });
 });

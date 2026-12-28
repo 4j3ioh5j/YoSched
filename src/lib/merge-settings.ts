@@ -10,6 +10,7 @@ import { DEFAULT_READ_LIMITS, type ReadLimits } from "./merge-file-read";
 import { defaultMatchSettings, type MatchSettings } from "./merge-file-match";
 import { exportFileNameError } from "./export-filename";
 import type { DiffClass } from "./merge-file-diff";
+import { RETIRED_KEYS } from "./retired-settings";
 
 export const MERGE_RANGE_RULES = ["this-month", "next-month", "next-pay-period", "days"] as const;
 export type MergeRangeRule = (typeof MERGE_RANGE_RULES)[number];
@@ -230,12 +231,8 @@ function checkField(k: keyof MergeSettings, v: unknown): { ok: true; value: unkn
   }
 }
 
-/** Card #1094: the spreadsheet connector's settings, removed with it. A Settings page loaded before the removal still
- *  sends them; they are dropped unread (never written), so its save of the other settings works. Nothing else unknown
- *  is accepted. */
-export const RETIRED_KEYS: readonly string[] = ["connectorEnabled", "connectorKeyDays", "connectorFileHours", "connectorGetKeyDays", "connectorWritesMinutes"];
-
-/** A save: the whole set, every field present and valid, nothing unknown (retired keys are dropped). */
+/** A save: the whole set, every field present and valid, nothing unknown (retired keys, which a page loaded before their
+ *  removal still sends, are dropped unread). */
 export function parseMergeSettings(body: unknown): { ok: true; value: MergeSettings } | { ok: false; error: string } {
   if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "Send the File import settings." };
   const b = body as Record<string, unknown>;

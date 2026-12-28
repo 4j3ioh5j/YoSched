@@ -32,9 +32,6 @@ model User {
   savedGraphViews SavedGraphView[]
   savedQuestions  SavedQuestion[]
   autoGenPriorityProfiles AutoGenPriorityProfile[]
-  connectorKeys   ConnectorKey[]
-  connectorFile   ConnectorFile?
-  connectorWrites ConnectorWrites?
 
   @@map("users")
 }
@@ -1070,104 +1067,9 @@ model MergeSettings {
   askListNames       Boolean  @default(false)
   // Card #648 slice 6: what a waiting file value does to the auto-scheduler: ignore | prefer.
   fileProposalMode   String   @default("ignore")
-  // Card #1029: the spreadsheet connector (a desktop spreadsheet macro reaching the merge with a key). Off by default.
-  // RETIRED (card #1094): the connector was removed; no code reads or writes these five columns. A later card drops them.
-  connectorEnabled   Boolean  @default(false)
-  connectorKeyDays   Int      @default(90)
-  // Card #1029 S2: the hours a workbook sent from a spreadsheet is kept.
-  connectorFileHours Int      @default(24)
-  /// Card #1029 S3: the longest a key that may also Get lasts, in days; the minutes a prepared Get list is readable.
-  connectorGetKeyDays    Int @default(7)
-  connectorWritesMinutes Int @default(60)
   updatedAt        DateTime @updatedAt
 
   @@map("merge_settings")
-}
-
-// RETIRED (card #1094): the connector was removed and these four tables emptied; no code reads or writes them. They
-// stay only so a rollback to 0.767.2 needs no SQL; a later card drops them.
-// Card #1029: a spreadsheet connector key. Shown once as ysk_<id>_<secret>; only sha256(secret) is kept.
-// Valid only while its users row is still linked to the login that made it (loginId, never updated) and
-// that login's sessionVersion and the server's auth epoch are the ones it was made under. Never in a
-// backup (EXCLUDED_TABLES); a restore deletes it with its users row (cascade).
-model ConnectorKey {
-  id         String    @id
-  userId     String
-  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  loginId    String
-  name       String    @db.VarChar(60)
-  secretHash String    @db.Char(64)
-  sv         Int
-  epochHash  String    @db.Char(16)
-  createdAt  DateTime  @default(now())
-  expiresAt  DateTime
-  lastUsedAt DateTime?
-  revokedAt  DateTime?
-  /// Card #1029 S3: 'send' (default; every older key) or 'send-get' (may also read and confirm a prepared Get list).
-  scope      String    @default("send")
-  files      ConnectorFile[]
-
-  @@index([userId])
-  @@map("connector_keys")
-}
-
-// Card #1029 S2: the one workbook a person last sent from their spreadsheet ("Send to YoSched"), waiting for
-// their Merge with a file dialog. Read only by the login that sent it (the sending key's loginId, never the
-// users row alone: a row keeps its id when it is reset and given to another login), only while that key is
-// not revoked, and only for connectorFileHours. Transient input: never in a backup (EXCLUDED_TABLES).
-model ConnectorFile {
-  userId   String       @id
-  user     User         @relation(fields: [userId], references: [id], onDelete: Cascade)
-  keyId    String
-  key      ConnectorKey @relation(fields: [keyId], references: [id], onDelete: Cascade)
-  fileName String       @db.VarChar(160)
-  bytes    Bytes
-  size     Int
-  sha256   String       @db.Char(64)
-  sentAt   DateTime
-
-  @@index([keyId])
-  @@map("connector_files")
-}
-
-// Card #1029 S3: a person's one prepared "Get from YoSched" list: the cells their spreadsheet's macro writes into the
-// workbook it sent (sentSha256), with each target's old value and the anchor cells that place it; bound to the
-// login that prepared it. Transient: never in a backup (EXCLUDED_TABLES); deleted with its users row or its export.
-model ConnectorWrites {
-  userId     String      @id
-  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
-  loginId    String
-  exportId   String      @unique
-  export     MergeExport @relation(fields: [exportId], references: [id], onDelete: Cascade)
-  sentSha256 String      @db.Char(64)
-  fileName   String      @db.VarChar(200)
-  stamp      String      @db.VarChar(80)
-  rows       Json
-  cells      Int
-  preparedAt DateTime
-  expiresAt  DateTime
-  readAt     DateTime?
-
-  @@map("connector_writes")
-}
-
-// Card #1029 S3: every Get and confirm through a connector key, refusals included. No foreign keys: the record of
-// what left the server outlives the key and a restore. Never in a backup (EXCLUDED_TABLES), like login_logs.
-model ConnectorAudit {
-  id       String   @id @default(cuid())
-  at       DateTime @default(now())
-  keyId    String
-  keyName  String   @db.VarChar(60)
-  userId   String
-  loginId  String
-  userName String   @db.VarChar(120)
-  kind     String   @db.VarChar(16)
-  exportId String?
-  cells    Int      @default(0)
-  outcome  String   @db.VarChar(60)
-
-  @@index([userId, at])
-  @@map("connector_audit")
 }
 
 // Card #611: a saved column layout. `columns` maps a normalized header to a target by id
@@ -1384,7 +1286,6 @@ model MergeExport {
   /// confirmation was undone: never confirmed by itself again, listed for Mark as saved).
   confirmMode    String             @default("manual")
   cells          MergeExportCell[]
-  connectorWrites ConnectorWrites?
 
   @@index([fileId])
   @@map("merge_exports")

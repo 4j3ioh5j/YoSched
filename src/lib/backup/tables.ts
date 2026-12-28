@@ -3,13 +3,25 @@
 // changes and an older file's missing columns take their database defaults.
 
 import { BackupFileError } from "./format";
+import { RETIRED_KEYS } from "../retired-settings";
 
 /** Never backed up: sign-in history, who's online, the backup bookkeeping itself, Prisma's
  *  migration ledger (the file records migration names separately) and the install's auth
  *  epoch (card #319: a restore rotates it instead). A file that holds one of these anyway
  *  (an older exporter) has that table ignored. */
-export const EXCLUDED_TABLES = ["login_logs", "user_activity", "backup_status", "_prisma_migrations", "auth_state", "connector_keys", "connector_files", "connector_writes", "connector_audit"] as const; // card #1029: the spreadsheet connector's tables never travel in a backup; card #1094 removed the connector and emptied them, and they stay listed until a later card drops them (the backup reader finds tables by itself)
+export const EXCLUDED_TABLES = ["login_logs", "user_activity", "backup_status", "_prisma_migrations", "auth_state"] as const;
 const IGNORED = new Set<string>(EXCLUDED_TABLES);
+
+/** Card #1095: columns a migration dropped that older backups still carry, by table. Such a file is accepted and the
+ *  column left out of the restore (its setting no longer exists); any other column this database lacks is refused.
+ *  Add a dropped column here in the same change as its migration, or every older backup stops restoring. */
+export const RETIRED_COLUMNS: Readonly<Record<string, readonly string[]>> = { merge_settings: RETIRED_KEYS };
+
+/** The retired columns of `t` that this database no longer has. */
+export function droppedColumns(t: TableInfo): Set<string> {
+  const have = new Set(t.columns.map((c) => c.name));
+  return new Set((Object.hasOwn(RETIRED_COLUMNS, t.name) ? RETIRED_COLUMNS[t.name] : []).filter((c) => !have.has(c)));
+}
 
 export type Column = { name: string; nullable: boolean; hasDefault: boolean };
 export type ForeignKey = { columns: string[]; refTable: string; refColumns: string[] };
@@ -89,13 +101,14 @@ export function validatePayload(raw: unknown, catalog: Catalog, appliedMigration
   for (const t of catalog) {
     const cols = new Map(t.columns.map((c) => [c.name, c]));
     const required = t.columns.filter((c) => !c.nullable && !c.hasDefault).map((c) => c.name);
+    const dropped = droppedColumns(t);
     let shape: string | null = null;
     for (const row of rows(t.name)) {
       if (!row || typeof row !== "object" || Array.isArray(row)) fail(`The backup's ${t.name} table is damaged`);
       // Every row carries the same columns (a missing one would be inserted as NULL, not its default).
       const keys = Object.keys(row).sort().join(",");
       if (shape === null) shape = keys; else if (keys !== shape) fail(`The backup's ${t.name} table is damaged (rows differ in their columns)`);
-      for (const k of Object.keys(row)) if (!cols.has(k)) fail(`The backup's ${t.name} table has a column this YoSched doesn't know: ${k}. Nothing was changed.`);
+      for (const k of Object.keys(row)) if (!cols.has(k) && !dropped.has(k)) fail(`The backup's ${t.name} table has a column this YoSched doesn't know: ${k}. Nothing was changed.`);
       for (const k of required) if (row[k] === null || row[k] === undefined) fail(`A row in the backup's ${t.name} table is missing ${k}`);
       for (const [k, v] of Object.entries(row)) if (v === null && cols.get(k) && !cols.get(k)!.nullable) fail(`A row in the backup's ${t.name} table has no ${k}`);
     }
