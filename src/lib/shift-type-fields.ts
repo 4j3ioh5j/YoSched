@@ -11,6 +11,7 @@ export const SHIFT_TYPE_EDITABLE_FIELDS = [
   "isLeave", "isPaid", "category", "color", "printBackgroundColor", "sortOrder",
   "schedulePriority", "isOffShift", "isFillShift", "weekendPaired", "holidayWeekendPaired", "spreadOverMonth", "spreadGroup", "evenAcrossMonths",
   "shareLimit", "shareWithShiftId", "shareRequestsOver", "pairedWeekendCount", // card #1261
+  "shareAllDays", "sharePreferredFirst", "shareFewDaysFirst", "shareExtraRequestsTie", "singleForHours", // card #1266
   "minGapDays", "minGapStrength",
   "ignoresWorkingDays", "autoSchedulable", "hotkey", "dedicatedColumn",
   "boldOnSchedule",

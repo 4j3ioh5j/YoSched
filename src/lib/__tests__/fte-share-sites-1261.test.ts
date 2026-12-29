@@ -20,6 +20,7 @@ const SITES: Record<string, [text: string, count?: number][]> = {
     ["assign(chosen.id, sat, st, `Weekend"], ["assign(chosen.id, sun, st, `Weekend"],
     ["assign(chosen.id, date, st, `Holiday ${st.code}"],
     ["assign(chosen.id, date, st, `${st.code} (paired dist"], ["assign(chosen.id, date, st, `${st.code} (unpaired remainder"],
+    ["assign(s.p.id, date, st, `${st.code} (single, makes the hours exact)"], // card #1266: over the share only on days no group could use
     ["assign( chosen.id, date, st, `${st.code} (even dist"], ["assign(chosen.id, date, st, `${st.code} (day of a holiday rule"],
     ["assign(p.id, date, st, reason, step, confidence)"],
     ["assign(chosen.id, sat, st, reason(chosen)"], ["placeSecondDay(chosen.id, st,"], // the closing weekend: judged as one pair

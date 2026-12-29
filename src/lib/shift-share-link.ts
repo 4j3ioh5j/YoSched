@@ -4,12 +4,23 @@
 //                       to another in either direction, so the link is set on one of them only.
 //   shareRequestsOver   "Requests can go over the share"
 //   pairedWeekendCount  "Count a paired weekend as": 1 or 2
+//   Card #1266, all off by default:
+//   shareAllDays           "Share over the whole month"
+//   sharePreferredFirst    "Preferred numbers come before the share"
+//   shareFewDaysFirst      "People with few possible days go first"
+//   shareExtraRequestsTie  "Extra requested shifts don't count later"
+//   singleForHours         "Allow a single one to fix hours" (a shift that comes in groups, shared by FTE or not)
 // The link is an id with no foreign key: writes check it here, and readers ignore one that is gone.
 import type { Prisma } from "@/generated/prisma/client";
 
 /** The error to answer 400 with, or null. Only checks the keys that are present. */
 export function shareFieldsError(data: Record<string, unknown>): string | null {
-  for (const [key, label] of [["shareLimit", "Share by FTE"], ["shareRequestsOver", "Requests can go over the share"]] as const) {
+  for (const [key, label] of [
+    ["shareLimit", "Share by FTE"], ["shareRequestsOver", "Requests can go over the share"],
+    ["shareAllDays", "Share over the whole month"], ["sharePreferredFirst", "Preferred numbers come before the share"],
+    ["shareFewDaysFirst", "People with few possible days go first"], ["shareExtraRequestsTie", "Extra requested shifts don't count later"],
+    ["singleForHours", "Allow a single one to fix hours"],
+  ] as const) {
     if (key in data && typeof data[key] !== "boolean") return `${label} must be on or off`;
   }
   if ("shareWithShiftId" in data && data.shareWithShiftId !== null && (typeof data.shareWithShiftId !== "string" || data.shareWithShiftId === "")) {
@@ -42,6 +53,16 @@ export async function shareLinkedCode(tx: Prisma.TransactionClient, shiftId: str
   await tx.$queryRaw`SELECT "id" FROM "shift_types" WHERE "id" = ${shiftId} FOR UPDATE`;
   const linked = await tx.shiftType.findFirst({ where: { shareWithShiftId: shiftId, id: { not: shiftId } }, orderBy: { code: "asc" }, select: { code: true } });
   return linked?.code ?? null;
+}
+
+/**
+ * A shift whose length only fits whole fill days in groups: how many make a group (1 = any number fits).
+ * Two 12 h shifts are three 8 h days, and one alone fits no number of them: 12 h shifts come in pairs.
+ */
+export function shiftGroupSize(hours: number, fillHours: number): number {
+  const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+  const extra = fillHours > 0 ? hours - fillHours : 0;
+  return extra > 0 ? fillHours / gcd(extra, fillHours) : 1;
 }
 
 type ShareShift = { id: string; shareWithShiftId?: string | null };

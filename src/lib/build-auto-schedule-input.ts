@@ -508,6 +508,11 @@ export async function buildAutoScheduleInput(
       shareWithShiftId: st.shareWithShiftId,
       shareRequestsOver: st.shareRequestsOver,
       pairedWeekendCount: st.pairedWeekendCount,
+      shareAllDays: st.shareAllDays, // card #1266
+      sharePreferredFirst: st.sharePreferredFirst,
+      shareFewDaysFirst: st.shareFewDaysFirst,
+      shareExtraRequestsTie: st.shareExtraRequestsTie,
+      singleForHours: st.singleForHours,
       minGapDays: st.minGapDays ?? null,
       minGapStrength: st.minGapStrength,
       ignoresWorkingDays: st.ignoresWorkingDays,

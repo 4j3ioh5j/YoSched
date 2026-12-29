@@ -12,7 +12,7 @@ import { couldWorkOn, excessLeaveDays, type LeavePolicy } from "./leave-policy";
 import { parseHoursPolicy, type HoursPolicy } from "./autogen-hours-policy";
 import { tallyBalances, sharesOf, spacingLoad, spacingChange, addDays, targetPayPeriods, type BalanceTally } from "./shift-balance";
 import { isOverShare, raisesExcess, ShareLedger, type CellChange } from "./fte-share";
-import { shareGroupIds } from "./shift-share-link";
+import { shareGroupIds, shiftGroupSize } from "./shift-share-link";
 import { spreadGroupKey } from "./spread-groups";
 import { closingPairBlock, secondDayHolders, type ClosingCell, type ClosingInput, type ClosingWorld } from "./closing-weekend";
 import { gapBreaks, gapList, gapListShrank, gapTrialBeats, type GapTrialOutcome } from "./shift-gap";
@@ -74,6 +74,12 @@ export type ScheduleShiftType = {
   shareLimit?: boolean; // "Share by FTE"
   shareWithShiftId?: string | null; // "Count together with" (see shareGroupIds)
   shareRequestsOver?: boolean; // a request may go over the share (missing = yes)
+  // Card #1266: how the share works, each a department setting of the shift (missing = off).
+  shareAllDays?: boolean; // the share follows FTE over the whole month, not only the weekdays a person can take the shift
+  sharePreferredFirst?: boolean; // a person's preferred minimum or maximum comes before the share
+  shareFewDaysFirst?: boolean; // someone due a shift with no more possible days than shifts due goes first
+  shareExtraRequestsTie?: boolean; // requested shifts above the number due only break ties in later months
+  singleForHours?: boolean; // a shift that comes in groups may be given alone when that makes a person's hours exact
   pairedWeekendCount?: number; // a paired weekend is 1 (default) or 2 of the share
   // Card #260: for one person, at least this many days between two of this shift (days in a
   // row are one stretch). null/absent = off. "rule" = Hard (never closer), else Prefer.
@@ -1714,7 +1720,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
   // Deficit toward minCount targets. `onlyStrength` restricts to hard ("rule") or
   // soft ("preference") targets; omit to count all. Soft and hard deficits are
   // weighed separately in pickStaff so a soft preference never outranks a hard min.
-  function getMinimumDeficit(staff: ScheduleStaff, st: ScheduleShiftType, date: string, onlyStrength?: "rule" | "preference"): number {
+  function getMinimumDeficit(staff: ScheduleStaff, st: ScheduleShiftType, date: string, onlyStrength?: "rule" | "preference", also: readonly string[] = []): number {
     if (!staff.shiftMinimumTargets || staff.shiftMinimumTargets.length === 0) return 0;
     const targets = staff.shiftMinimumTargets.filter(
       (t) => t.shiftTypeId === st.id && (onlyStrength == null || (t.strength ?? "rule") === onlyStrength),
@@ -1726,7 +1732,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       const bounds = targetBounds(target, date); // card #339
       if (!bounds) continue;
 
-      const assigned = countingDates(staff.id, st).filter((d) => d >= bounds.start && d <= bounds.end); // card #339
+      const assigned = [...countingDates(staff.id, st), ...also].filter((d) => d >= bounds.start && d <= bounds.end); // card #339; `also`: days about to be given
       const { met, needed, current } = checkMinimumTargetMet(target, assigned);
       if (!met) maxDeficit = Math.max(maxDeficit, needed - current);
     }
@@ -1743,6 +1749,10 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
   // HARD minimums only — a soft preference must not override hour protection.
   function hasUnmetMinimum(staff: ScheduleStaff, st: ScheduleShiftType, date: string): boolean {
     return getMinimumDeficit(staff, st, date, "rule") > 0;
+  }
+  /** Does a minimum of the person's own come before the share of `st` that day? A preferred one only where the shift says so (card #1266). */
+  function minimumBeatsShare(staff: ScheduleStaff, st: ScheduleShiftType, date: string): boolean {
+    return hasUnmetMinimum(staff, st, date) || (st.sharePreferredFirst === true && getMinimumDeficit(staff, st, date, "preference") > 0);
   }
 
   // MAX caps use a ROLLING window (isAtRollingMaximum): a placement is blocked if
@@ -1927,7 +1937,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     const cur = new Date(pp.startDate + "T12:00:00");
     const end = new Date(pp.endDate + "T12:00:00");
     while (cur <= end) {
-      if (isAvailable(p, toDateStr(cur), fillShift)) availDays++;
+      if (openForHours(p, toDateStr(cur))) availDays++;
       cur.setDate(cur.getDate() + 1);
     }
     return current + availDays * perDayHrs >= target;
@@ -1999,7 +2009,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     const end = new Date(pp.endDate + "T12:00:00");
     while (cur <= end) {
       const d = toDateStr(cur);
-      if (isAvailable(staff, d, fillShift)) {
+      if (openForHours(staff, d)) {
         availDays++;
       }
       cur.setDate(cur.getDate() + 1);
@@ -2022,6 +2032,13 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
   }
 
   const fillShift = shiftTypes.find((st) => st.isFillShift) ?? null;
+  /** Card #1266: a day that could still bring the person hours: with the fill shift, or with another shift they take that day. */
+  const hourShifts = shiftTypes.filter((st) => st.countsTowardFte && st.autoSchedulable && !st.isOffShift && !st.isLeave && st.id !== fillShift?.id);
+  function openForHours(p: ScheduleStaff, d: string): boolean {
+    if (fillShift && isAvailable(p, d, fillShift)) return true;
+    if (isAssigned(p.id, d)) return false;
+    return hourShifts.some((st) => eligibleShiftSets.get(p.id)?.has(st.id) && isAvailable(p, d, st));
+  }
 
   // ── Flag contradictory requests (advisory) ──
   // Surface logically impossible request combinations on a (staff, date) — e.g. a
@@ -2127,6 +2144,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     for (const [m, c] of n) if (c > bestN || (c === bestN && m > best)) { best = m; bestN = c; }
     return best;
   })();
+  const monthOf = (d: string): string => d.slice(0, 7);
   const monthStart = `${balanceMonth}-01`;
   const monthDays: string[] = [];
   for (let d = monthStart; d.slice(0, 7) === balanceMonth; d = addDays(d, 1)) monthDays.push(d);
@@ -2161,19 +2179,20 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     if (p.tempEndDate && d > p.tempEndDate) return false;
     return true;
   }
-  /** Could `p` have taken `st` on `d`? STATIC gates only, so a run and next month's replay agree. */
-  function ableFor(p: ScheduleStaff, st: ScheduleShiftType, d: string): boolean {
-    if (!(eligibleShiftSets.get(p.id)?.has(st.id) ?? false)) return false;
-    if (!joinedFor(p, st.id, d)) return false;
+  /** Do the person's own weekday rules let them take `st` on `d`? */
+  function weekdayFits(p: ScheduleStaff, st: ScheduleShiftType, d: string): boolean {
     if (p.shiftEligibilityRules && p.shiftEligibilityRules.length > 0) {
       const r = evaluateShiftEligibility(p.shiftEligibilityRules, st.id, d, ablePPs);
       if (r !== null && !r.eligible) return false;
     }
-    if (!st.ignoresWorkingDays) {
-      // "When X is / isn't working" rules depend on other cells, so they don't move credit.
-      if (!staticAvail.has(p.id)) staticAvail.set(p.id, p.availabilityRules.filter((r) => !r.conditionStaffId));
-      if (!evaluateAvailability(staticAvail.get(p.id)!, d, ablePPs).available) return false;
-    }
+    if (st.ignoresWorkingDays) return true;
+    // "When X is / isn't working" rules depend on other cells, so they don't move credit.
+    if (!staticAvail.has(p.id)) staticAvail.set(p.id, p.availabilityRules.filter((r) => !r.conditionStaffId));
+    return evaluateAvailability(staticAvail.get(p.id)!, d, ablePPs).available;
+  }
+  /** Nothing takes the person off `st` that day: their time for the shift, leave, requests, the roster of a past pay period. */
+  function dayOpen(p: ScheduleStaff, st: ScheduleShiftType, d: string): boolean {
+    if (!joinedFor(p, st.id, d)) return false;
     const c = cellShiftAt(p.id, d);
     if (c && stById.get(c)?.isLeave) return false;
     if (balanceReqs.length > 0) {
@@ -2187,6 +2206,23 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       if (!pp || !rosterPPs.has(`${p.id}|${pp}`)) return false;
     }
     return true;
+  }
+  /** Card #1266: a day of the month on which they could really take it. With none, they are owed nothing. */
+  const monthAble = new Map<string, boolean>();
+  function ableInMonth(p: ScheduleStaff, st: ScheduleShiftType, month: string): boolean {
+    const key = `${p.id}|${st.id}|${month}`;
+    let ok = monthAble.get(key);
+    if (ok === undefined) {
+      ok = false;
+      for (let d = `${month}-01`; !ok && monthOf(d) === month; d = addDays(d, 1)) ok = weekdayFits(p, st, d) && dayOpen(p, st, d);
+      monthAble.set(key, ok);
+    }
+    return ok;
+  }
+  /** Could `p` have taken `st` on `d`? STATIC gates only, so a run and next month's replay agree. */
+  function ableFor(p: ScheduleStaff, st: ScheduleShiftType, d: string): boolean {
+    if (!(eligibleShiftSets.get(p.id)?.has(st.id) ?? false)) return false;
+    return dayOpen(p, st, d) && (st.shareLimit && st.shareAllDays ? ableInMonth(p, st, monthOf(d)) : weekdayFits(p, st, d));
   }
   const shareCache = new Map<string, Map<string, number>>();
   function shareOn(st: ScheduleShiftType, d: string): Map<string, number> {
@@ -2251,7 +2287,6 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
   // days of the next month that come along with a whole pay period never add to this month's share.
   type ShareLoad = { ids: ReadonlySet<string>; months: ReadonlyMap<string, ShareLedger> };
   let shareLoads: Map<string, ShareLoad> | null = null; // by limited shift; one load for linked shifts
-  const monthOf = (d: string): string => d.slice(0, 7);
   function buildShareLoads(): Map<string, ShareLoad> {
     const out = new Map<string, ShareLoad>();
     const spans = [...new Set(dates.filter((d) => !isFrozen(d)).map(monthOf))].map((month) => {
@@ -2271,10 +2306,60 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
         requiredOn: (d: string) => ((runDateSet.has(d) && !isFrozen(d)) || (d === closing?.second && st.weekendPaired) ? getRequiredCount(st, d) : 0),
       }));
       const cal = { weekendStartDow: weekendStart, isHoliday: (d: string) => allHolidayDates.has(d) };
-      const months = new Map(spans.map(({ month, fixed, days }) => [month, new ShareLedger({ shifts, staffIds: activeIds, cal, fixed, days })] as const));
+      const tie = new Set(shifts.filter((s) => stById.get(s.id)!.shareExtraRequestsTie).map((s) => s.id));
+      const extra = tie.size === 0 ? undefined : {
+        requested: (staffId: string, date: string, stId: string) => tie.has(stId) && requestedShift(staffId, date, stId),
+        ownNumber: (staffId: string, month: string) => ownMinimumIn(staffId, ids, month),
+      };
+      const months = new Map(spans.map(({ month, fixed, days }) => [month, new ShareLedger({ shifts, staffIds: activeIds, cal, fixed, days, month, extra })] as const));
       for (const x of ids) if (limitedIds.has(x)) out.set(x, { ids, months });
     }
     return out;
+  }
+  /** Card #1266: an approved request of the person's that asked for this shift on this day. */
+  function requestedShift(staffId: string, date: string, stId: string): boolean {
+    return balanceReqs.some((r) => r.staffId === staffId && r.status === "approved" && r.kind === "REQUEST_SHIFT" && date >= r.startDate && date <= r.endDate && r.shiftTypeIds.includes(stId));
+  }
+  /** Card #1266: how many of these shifts the person's own minimums give them in a month: each window's number, by the days of it in the month. */
+  function ownMinimumIn(staffId: string, ids: ReadonlySet<string>, month: string): number {
+    let sum = 0;
+    for (const t of staffById.get(staffId)?.shiftMinimumTargets ?? []) {
+      const st = stById.get(t.shiftTypeId);
+      if (!st || !ids.has(st.id) || !(t.minCount > 0) || t.window === "days" || (!targetIsHard(t) && !st.sharePreferredFirst)) continue;
+      const each = st.weekendPaired && st.pairedWeekendCount !== 2 ? 2 : 1; // days of a paired weekend that count once
+      for (let d = `${month}-01`; monthOf(d) === month; d = addDays(d, 1)) {
+        const b = targetBounds(t, d);
+        if (b) sum += t.minCount / each / (daysBetween(b.start, b.end) + 1);
+      }
+    }
+    return sum;
+  }
+  /** Card #1266: due a shift this month, with no more days left to take it than shifts due. */
+  function lastChance(p: ScheduleStaff, st: ScheduleShiftType, date: string): boolean {
+    const month = monthOf(date), due = Math.round(-(shareLoadOf(st.id)?.months.get(month)?.balance(p.id) ?? 0));
+    if (due < 1) return false;
+    let open = 0;
+    for (const d of dates) {
+      if (monthOf(d) !== month || (d !== date && (d < date || countCoverage(st.code, d) >= getRequiredCount(st, d)))) continue;
+      if (isAvailable(p, d, st, { overShare: true }) && ppHoursBlock(p.id, d, st) === null && ++open > due) return false;
+    }
+    return open > 0;
+  }
+  /** The share's place in every ranking, lowest first. In brackets only where the shift says so (card #1266):
+   *  [own preferred minimum, own preferred maximum], [few days left], owed, [extra requests of earlier months]. */
+  function shareKeys(p: ScheduleStaff, st: ScheduleShiftType, date: string): number[] {
+    if (!limitedIds.has(st.id)) return [0, 0, 0, 0, 0];
+    return [
+      st.sharePreferredFirst ? -getMinimumDeficit(p, st, date, "preference") : 0,
+      st.sharePreferredFirst && isOverSoftMaximum(p, st, date) ? 1 : 0,
+      st.shareFewDaysFirst && lastChance(p, st, date) ? -1 : 0,
+      shareBehind(p.id, st.id, date),
+      st.shareExtraRequestsTie ? shareLoadOf(st.id)?.months.get(monthOf(date))?.setAside(p.id) ?? 0 : 0,
+    ];
+  }
+  function cmpShareKeys(a: readonly number[], b: readonly number[]): number {
+    for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > EPS) return a[i] - b[i];
+    return 0;
   }
   function shareLoadOf(stId: string): ShareLoad | undefined {
     if (!limitedIds.has(stId)) return undefined;
@@ -2310,16 +2395,14 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
    * their hours (needsForHours) unless the caller only follows a wish (`forWish`: a preferred minimum).
    */
   function shareRefuses(p: ScheduleStaff, st: ScheduleShiftType, on: readonly string[], forWish = false): boolean {
-    return limitedIds.size > 0 && !shareWaived && overShare(p.id, shareChanges(p.id, st, on)) && !on.some((d) => hasUnmetMinimum(p, st, d))
+    return limitedIds.size > 0 && !shareWaived && overShare(p.id, shareChanges(p.id, st, on)) && !on.some((d) => minimumBeatsShare(p, st, d))
       && (forWish || !needsForHours(p, st, on));
   }
   // Card #1264: true only while the hours repairs run again with the share left out.
   let shareWaived = false;
   /** A shift whose length only fits whole fill days in groups: how many make a group (1 = any number fits). */
   function groupSizeOf(st: ScheduleShiftType): number {
-    const fillHrs = fillShift ? fillShift.defaultHours : 0;
-    const extra = fillHrs > 0 ? st.defaultHours - fillHrs : 0;
-    return extra > 0 ? fillHrs / gcd(extra, fillHrs) : 1;
+    return shiftGroupSize(st.defaultHours, fillShift?.defaultHours ?? 0);
   }
   /**
    * Card #1264: does the person need `st` on these days for their hours? Only for a shift that comes in groups, and
@@ -2505,6 +2588,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
 
   // Card #1261: STEP 0b may have placed days away, which nobody is owed a share of.
   shareCache.clear();
+  monthAble.clear();
   shareLoads = null;
   grid.onChange = null; // hooked again when the balances are next read
 
@@ -2739,7 +2823,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     const ids = [...new Set(open.map((s) => s.shiftTypeId))];
     const all = ids.flatMap((id) => shareChanges(p.id, stById.get(id)!, open.filter((s) => s.shiftTypeId === id).map((s) => s.date)));
     // The group's own days last: a day it fills is never a follower's.
-    return overShare(p.id, [...all, ...open.map((s) => [p.id, s.date, s.shiftTypeId] as const)]) && !open.some((s) => hasUnmetMinimum(p, stById.get(s.shiftTypeId)!, s.date));
+    return overShare(p.id, [...all, ...open.map((s) => [p.id, s.date, s.shiftTypeId] as const)]) && !open.some((s) => minimumBeatsShare(p, stById.get(s.shiftTypeId)!, s.date));
   }
   /** Why `p` can't take all the open days, or null. */
   function groupBlock(p: ScheduleStaff, open: readonly HolidayGroupSlot[], tier: GroupTier): string | null {
@@ -2814,8 +2898,14 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       }
       // Card #1261: for limited shifts, who is owed most comes right after hard minimums and requests.
       const loads = new Map(open.filter((s) => limitedIds.has(s.shiftTypeId)).map((s) => [shareLoadOf(s.shiftTypeId)!, s] as const));
-      const owed = [...loads.values()].reduce((n, s) => n + shareBehind(p.id, s.shiftTypeId, s.date), 0);
-      return [-hard, loads.size > 0 ? -bias : 0, owed, -soft, over, av, -bias, -pref, share, mix, spread, carried, hist, seedTie(p.id)];
+      // Owed and set aside once per load; the person's own numbers and few days left for every day of the group.
+      const own = [0, 0, 0, 0, 0];
+      for (const s of open) {
+        if (!limitedIds.has(s.shiftTypeId)) continue;
+        const once = loads.get(shareLoadOf(s.shiftTypeId)!) === s;
+        shareKeys(p, stById.get(s.shiftTypeId)!, s.date).forEach((n, i) => { if (i < 3 || once) own[i] += n; });
+      }
+      return [-hard, loads.size > 0 ? -bias : 0, ...own, -soft, over, av, -bias, -pref, share, mix, spread, carried, hist, seedTie(p.id)];
     };
     const keys = new Map(pool.map((p) => [p.id, keyOf(p)] as const));
     return [...pool].sort((a, b) => cmpTuple(keys.get(a.id)!, keys.get(b.id)!));
@@ -2988,7 +3078,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
         for (const p of pool) avoidOf.set(p.id, (datesFor(p) ?? [date]).reduce((n, d) => n + avoidedPairs(p.id, d, st.id), 0));
       }
       // Card #1261: a limited shift goes to whoever is owed most of its load (got − owed, lowest first).
-      const owedOf = limitedIds.has(st.id) ? new Map(pool.map((p) => [p.id, date ? shareBehind(p.id, st.id, date) : shareBalance(p.id, st.id)] as const)) : null;
+      const owedOf = limitedIds.has(st.id) ? new Map(pool.map((p) => [p.id, date ? shareKeys(p, st, date) : [shareBalance(p.id, st.id)]] as const)) : null;
       pool.sort((a, b) => {
         if (date) {
           // Hard minimum deficit first — a staff who MUST reach a required minimum
@@ -2999,8 +3089,8 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
           if (owedOf) { // below hard minimums and requests, above everything soft
             const bias = requestBias(b.id, date, st) - requestBias(a.id, date, st);
             if (bias !== 0) return bias;
-            const owed = owedOf.get(a.id)! - owedOf.get(b.id)!;
-            if (Math.abs(owed) > EPS) return owed;
+            const owed = cmpShareKeys(owedOf.get(a.id)!, owedOf.get(b.id)!);
+            if (owed !== 0) return owed;
           }
           // Soft (preference) minimum deficit — Pay-period preferences — biases the
           // mix toward the target but ranks strictly below any hard minimum.
@@ -3635,6 +3725,77 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
             }
           }
 
+          // Card #1266: someone whose hours come out with fewer of this shift than a group (another long shift made them odd).
+          type Single = { p: ScheduleStaff; k: number; group: string[] };
+          // How many of these days count for the person's hard minimums, each in its own window.
+          const minimumDays = (p: ScheduleStaff, on: readonly string[]): number => on.filter((d, i) => getMinimumDeficit(p, st, d, "rule", on.slice(0, i)) > 0).length;
+          const singlesFor = (remainDates: string[], maxK: number): Single[] => {
+            if (!st.singleForHours) return [];
+            const out: Single[] = [];
+            for (const p of eligible) {
+              const h = holderOf(p);
+              if (!h || h.lone || h.k > maxK) continue;
+              // Of the days they could get, first those that count for their own hard minimums (each in its own window).
+              let group: string[] | null = null;
+              for (let n = remainDates.some((d) => hasUnmetMinimum(p, st, d)) ? h.k : 0; n >= 0 && !group; n--) {
+                group = completeGroupFor(p, remainDates, h.k, n > 0 ? (combo) => minimumDays(p, combo) >= n : undefined);
+              }
+              if (!group) continue;
+              const after = h.left - group.reduce((n, d) => n + finishHrs(p, d), 0);
+              if (after >= 0 && after % h.grain === 0) out.push({ p, k: h.k, group });
+            }
+            return out;
+          };
+          // What of a person's own comes before exact hours on a day, lowest first: a hard minimum, a request, and a preferred
+          // minimum where the shift says so. Each day in its own window; `also`: days the person is about to get.
+          const ownNeeds = (p: ScheduleStaff, d: string, also: readonly string[]): number[] => [
+            -getMinimumDeficit(p, st, d, "rule", also),
+            requestBias(p.id, d, st) > 0 ? -1 : 0,
+            st.sharePreferredFirst ? -getMinimumDeficit(p, st, d, "preference", also) : 0,
+          ];
+          // Would this single take a day that someone else who can work it needs more? `batch`: the singles chosen with it.
+          const takesNeededDay = (s: Single, batch: readonly Single[]): boolean => s.group.some((d, i) => {
+            const own = ownNeeds(s.p, d, s.group.slice(0, i));
+            return eligible.some((q) => q.id !== s.p.id && cmpShareKeys(ownNeeds(q, d, batch.find((b) => b.p.id === q.id)?.group ?? []), own) < 0
+              && isAvailable(q, d, st, { overShare: true }) && hoursOkOrHardMin(q, d, st));
+          });
+          const placeSingle = (s: Single): void => {
+            warnOverShare(s.p, st, s.group);
+            for (const date of s.group) {
+              assign(s.p.id, date, st, `${st.code} (single, makes the hours exact)`, stepName, 0.7);
+              usedDates.add(date);
+              recordAssignment(s.p.id, date);
+              placeEachDayFollower(s.p.id, date, st);
+            }
+          };
+          // A whole group's days shared out as singles, when each of these people is due the shift before anyone in `hosts`
+          // who wants the group whole (a host whose own hours come out with a single is no rival) and takes no day someone else needs.
+          // Never when `holder`, who would get the whole `group`, would lose a day that counts for a hard minimum.
+          const placeSingles = (hosts: readonly ScheduleStaff[], waive: boolean, holder: ScheduleStaff, whole: readonly string[]): boolean => {
+            const batch: Single[] = [];
+            let left = pairingFactor, remainDates = ppNeedDates.filter((d) => !usedDates.has(d));
+            const singles = new Set(singlesFor(remainDates, left).map((s) => s.p.id));
+            if (singles.size === 0) return false;
+            waiveShare = waive;
+            const rivals = hosts.filter((p) => !singles.has(p.id) && completeGroupFor(p, remainDates) !== null);
+            waiveShare = false;
+            const rival = rivals.length > 0 ? pickStaff([...rivals], remainDates[0]) : null;
+            while (left > 0) {
+              const list = singlesFor(remainDates, left).filter((s) => !batch.some((b) => b.p.id === s.p.id) && !takesNeededDay(s, batch));
+              if (list.length === 0) return false;
+              const groupOf = (p: ScheduleStaff) => list.find((s) => s.p.id === p.id)?.group ?? null;
+              const chosen = pickStaff(list.map((s) => s.p), remainDates[0], groupOf);
+              if (rival && pickStaff([rival, chosen], remainDates[0]).id === rival.id) return false;
+              const s = list.find((x) => x.p.id === chosen.id)!;
+              batch.push(s);
+              remainDates = remainDates.filter((d) => !s.group.includes(d));
+              left -= s.k;
+            }
+            if (minimumDays(holder, whole) > minimumDays(holder, batch.find((b) => b.p.id === holder.id)?.group ?? [])) return false;
+            batch.forEach(placeSingle);
+            return true;
+          };
+
           // Place COMPLETE groups only — never a partial. This keeps every staffer's
           // count of this shift a multiple of pairingFactor per PP (e.g. ORL is only
           // ever assigned in PAIRS), so a 12h ORL can't strand a full-timer at +4 over
@@ -3683,6 +3844,11 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
                   : pickStaff(poolList, remainDates[0]);
                 const group = groups ? groups.get(chosen.id)! : completeGroupFor(chosen, remainDates);
                 if (group) {
+                  const were = waiveShare;
+                  waiveShare = false;
+                  const shared = st.singleForHours && placeSingles(poolList, tier.waive, chosen, group);
+                  waiveShare = were;
+                  if (shared) { placed = true; break; }
                   warnOverShare(chosen, st, group);
                   for (const date of group) {
                     const desirability = dwMap.get(`${st.id}:${getDow(date)}`) ?? 0;
@@ -3700,6 +3866,18 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
             }
             waiveShare = false;
             if (!placed) break;
+          }
+
+          // Card #1266: the days no group could use go first to someone whose hours come out with them. After the groups,
+          // so a single never takes a day someone's group needed.
+          for (;;) {
+            const remainDates = ppNeedDates.filter((d) => !usedDates.has(d));
+            waiveShare = true;
+            const list = remainDates.length > 0 ? singlesFor(remainDates, remainDates.length).filter((s) => !takesNeededDay(s, [])) : [];
+            waiveShare = false;
+            if (list.length === 0) break;
+            const chosen = pickStaff(list.map((s) => s.p), remainDates[0], (p) => list.find((s) => s.p.id === p.id)?.group ?? null);
+            placeSingle(list.find((s) => s.p.id === chosen.id)!);
           }
 
           // Genuinely unpairable remainder — an odd required day, or no one can host
@@ -4601,7 +4779,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
 
   /** Would these changes take someone who gets `st` on `date` (further) over a share, with nothing that asks for it? */
   function swapOverShare(p: ScheduleStaff, st: ScheduleShiftType, date: string, changes: readonly CellChange[]): boolean {
-    return !shareWaived && overShare(p.id, changes) && !hasUnmetMinimum(p, st, date) && !needsForHours(p, st, [date]);
+    return !shareWaived && overShare(p.id, changes) && !minimumBeatsShare(p, st, date) && !needsForHours(p, st, [date]);
   }
 
   /** Card #1261: would A and B exchanging their shifts on `date` leave either (further) over a share? */
@@ -6284,13 +6462,14 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       }
       const pp = findPPForDate(date);
       const cands = eligibleStaff(st, date).filter((p) => p.id !== excludeId && canTake(p, date, st));
+      const shares = new Map(cands.map((p) => [p.id, shareKeys(p, st, date)] as const));
       cands.sort((a, b) => {
         const ra = recvByStaff.get(a.id);
         const rb = recvByStaff.get(b.id);
         if (!!ra !== !!rb) return ra ? -1 : 1; // claimants before non-claimants
         if (ra && rb && ra !== rb) return ra < rb ? -1 : 1; // earlier receivedAt wins
-        const owed = shareBehind(a.id, st.id, date) - shareBehind(b.id, st.id, date); // card #1261: 0 without a limit
-        if (Math.abs(owed) > EPS) return owed;
+        const owed = cmpShareKeys(shares.get(a.id)!, shares.get(b.id)!); // card #1261: 0 without a limit
+        if (owed !== 0) return owed;
         const defA = pp ? targetFor(a, pp) - ppHoursForStaff(a.id, pp) : 0;
         const defB = pp ? targetFor(b, pp) - ppHoursForStaff(b.id, pp) : 0;
         if (defA !== defB) return defB - defA; // neediest hours first

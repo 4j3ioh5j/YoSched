@@ -86,25 +86,49 @@ describe("shares of a load (card #1261)", () => {
     expect(tallyLoad({ shifts: [s], staffIds: ["full"], days: daysOf("2027-03-06", 2), cal: cal() }).get("full")).toEqual({ got: 1, expected: 1 });
   });
 
-  it("keeps a run's balances equal to a fresh count after any change, and tells a change's effect beforehand", () => {
+  // Card #1266: with extra requests set aside, a change in the ledger's earlier month settles that month again.
+  it.each([["2027-03", false], ["2027-04", true]] as const)("keeps a run's balances equal to a fresh count after any change, and tells a change's effect beforehand (month %s, extra requests aside: %s)", (month, aside) => {
     const cells: Cells = { "full:2027-02-27": "a", "half:2027-02-28": "b" };
+    const from = aside ? "2027-04-01" : "2027-03-01"; // without a requirement in March, requests can be more than the number due
     const load = [
-      shift("a", cells, { weights, paired: true, holidayPaired: true, required: (d) => (d >= "2027-03-01" && [0, 6].includes(new Date(d + "T12:00:00").getDay()) ? 1 : 0) }),
-      shift("b", cells, { weights, away: ["half:2027-03-10"], required: (d) => (d >= "2027-03-01" ? 1 : 0) }),
+      shift("a", cells, { weights, paired: true, holidayPaired: true, required: (d) => (d >= from && [0, 6].includes(new Date(d + "T12:00:00").getDay()) ? 1 : 0) }),
+      shift("b", cells, { weights, away: ["half:2027-03-10"], required: (d) => (d >= from ? 1 : 0) }),
     ];
     const staffIds = ["full", "half"], c = cal(["2027-03-05", "2027-03-15"]);
-    const fixed = daysOf("2027-02-20", 9), days = daysOf("2027-03-01", 21);
-    const ledger = new ShareLedger({ shifts: load, staffIds, cal: c, fixed, days });
-    let n = 7;
-    const next = (m: number) => (n = (n * 1103515245 + 12345) % 2147483648) % m; // a fixed sequence
+    const fixed = daysOf("2027-02-20", 9), days = daysOf("2027-03-01", aside ? 38 : 21);
+    const extra = aside ? { requested: (id: string, d: string) => (id + d).charCodeAt((id + d).length - 1) % 2 === 0, ownNumber: () => 0 } : undefined;
+    const ledger = new ShareLedger({ shifts: load, staffIds, cal: c, fixed, days, month, extra });
+    let n = 7, moved = 0;
+    const next = (m: number) => Math.floor((n = (n * 48271) % 2147483647) / 65536) % m; // a fixed sequence (its low bits repeat, so the high ones)
     for (let i = 0; i < 300; i++) {
-      const who = staffIds[next(2)], date = days[next(days.length)], to = [null, "a", "b", "other"][next(4)];
+      const who = staffIds[next(2)], date = days[next(days.length)], to = [null, "a", "b", "other"][next(4)], was = ledger.setAside(who);
       const told = ledger.balanceWith(who, [[who, date, to]]);
       if (to) cells[`${who}:${date}`] = to; else delete cells[`${who}:${date}`];
       ledger.touch(date);
       const fresh = tallyLoad({ shifts: load, staffIds, cal: c, days: [...fixed, ...days] });
-      for (const id of staffIds) expect(ledger.balance(id)).toBeCloseTo(fresh.get(id)!.got - fresh.get(id)!.expected, 8);
+      const settled = new ShareLedger({ shifts: load, staffIds, cal: c, fixed: [...fixed, ...days.filter((d) => d < month)], days: days.filter((d) => d >= month), month, extra });
+      for (const id of staffIds) {
+        expect(ledger.setAside(id)).toBeCloseTo(settled.setAside(id), 8);
+        expect(ledger.balance(id)).toBeCloseTo(fresh.get(id)!.got - fresh.get(id)!.expected - settled.setAside(id), 8);
+      }
       expect(told).toBeCloseTo(ledger.balance(who), 8);
+      if (ledger.setAside(who) !== was) moved++;
     }
+    expect(moved > 0).toBe(aside);
+  });
+
+  it("sets aside the requested shifts above the number due, not the chosen dates and not other extra (card #1266)", () => {
+    // Four February shifts for two equal people: two each were due.
+    const after = (aGot: number, asked: boolean) => {
+      const cells: Cells = Object.fromEntries([1, 2, 3, 4].map((d) => [`${d <= aGot ? "a" : "b"}:2027-02-0${d}`, "s"]));
+      const l = new ShareLedger({
+        shifts: [shift("s", cells, { weights: { a: 1, b: 1 } })], staffIds: ["a", "b"], cal: cal(), fixed: daysOf("2027-02-01", 5), days: daysOf("2027-03-01", 5), month: "2027-03",
+        extra: { requested: (id) => asked && id === "a", ownNumber: () => 0 },
+      });
+      return [l.setAside("a"), l.balance("a")];
+    };
+    expect(after(4, true)).toEqual([2, 0]);
+    expect(after(2, true)).toEqual([0, 0]);
+    expect(after(4, false)).toEqual([0, 2]);
   });
 });

@@ -117,6 +117,15 @@ export function raisesExcess(before: number, after: number): boolean {
   return isOverShare(after) && after > before + EPS;
 }
 
+/** Card #1266: what decides which requested shifts of earlier months stop counting. */
+export type ExtraRequests = {
+  requested: (staffId: string, date: string, shiftId: string) => boolean;
+  /** The number the person's own minimums give them in that month (0 = none). */
+  ownNumber: (staffId: string, month: string) => number;
+};
+
+type EarlierCount = { got: number; expected: number; asked: number };
+
 export type CellChange = readonly [staffId: string, date: string, shiftId: string | null];
 
 /**
@@ -132,11 +141,61 @@ export class ShareLedger {
   /** How far a cell reaches: a weekend's first day decides the day after it and an attached holiday. */
   private readonly reach: number;
 
-  constructor(private readonly o: { shifts: readonly LoadShift[]; staffIds: readonly string[]; cal: LoadCalendar; fixed: Iterable<string>; days: readonly string[] }) {
-    this.totals = tallyLoad({ shifts: o.shifts, staffIds: o.staffIds, days: o.fixed, cal: o.cal });
+  constructor(private readonly o: { shifts: readonly LoadShift[]; staffIds: readonly string[]; cal: LoadCalendar; fixed: Iterable<string>; days: readonly string[]; month?: string; extra?: ExtraRequests }) {
+    const fixed = [...o.fixed];
+    this.totals = tallyLoad({ shifts: o.shifts, staffIds: o.staffIds, days: fixed, cal: o.cal });
+    if (o.extra && o.month) {
+      for (const d of fixed) this.addEarlier(d, 1);
+      this.settle();
+    }
     this.days = new Set(o.days);
     this.dirty = new Set(o.days);
     this.reach = o.shifts.some((s) => s.weekendPaired) ? 2 : 0;
+  }
+
+  // Card #1266, per earlier month and person: got, expected, and how many of the got were asked for.
+  private readonly earlier = new Map<string, Map<string, EarlierCount>>();
+  private readonly aside = new Map<string, number>();
+
+  private addEarlier(date: string, sign: 1 | -1, records?: { units: Map<string, number>; demand: number; asked?: Map<string, number> }[]): void {
+    const m = date.slice(0, 7);
+    if (!this.o.extra || m >= this.o.month!) return;
+    if (!this.earlier.has(m)) this.earlier.set(m, new Map(this.o.staffIds.map((id) => [id, { got: 0, expected: 0, asked: 0 }])));
+    const rows = this.earlier.get(m)!;
+    this.o.shifts.forEach((s, i) => {
+      const r = records?.[i] ?? dayOf(s, this.o.staffIds, date, this.o.cal);
+      for (const [id, n] of r.units) {
+        const t = rows.get(id)!;
+        t.got += sign * n;
+        if (this.o.extra!.requested(id, date, s.id)) t.asked += sign * n;
+      }
+      if (r.demand > 0) for (const [id, share] of s.shareOn(date)) { const t = rows.get(id); if (t) t.expected += sign * r.demand * share; }
+    });
+  }
+
+  /** Month by month: the shifts a person asked for above the number they were due then are set aside. */
+  private settle(): void {
+    for (const id of this.o.staffIds) this.aside.set(id, this.asideOf(id));
+  }
+
+  /** What `settle` sets aside for one person. `more`: a what-if, added per month. */
+  private asideOf(id: string, more?: ReadonlyMap<string, EarlierCount>): number {
+    let balance = 0, aside = 0;
+    for (const m of [...this.earlier.keys()].sort()) {
+      const t = this.earlier.get(m)!.get(id)!, x = more?.get(m);
+      const got = t.got + (x?.got ?? 0), expected = t.expected + (x?.expected ?? 0), asked = t.asked + (x?.asked ?? 0);
+      const number = Math.max(0, Math.ceil(Math.max(expected - balance, this.o.extra!.ownNumber(id, m)) - EPS));
+      const over = Math.min(asked, Math.max(0, got - number));
+      balance += got - expected - over;
+      aside += over;
+    }
+    return aside;
+  }
+
+  /** Requested shifts of earlier months that no longer count against the person: only a tie-break. */
+  setAside(staffId: string): number {
+    this.refresh();
+    return this.aside.get(staffId) ?? 0;
   }
 
   touch(date: string): void {
@@ -148,6 +207,7 @@ export class ShareLedger {
 
   private refresh(): void {
     if (this.dirty.size === 0) return;
+    let resettle = false;
     for (const date of this.dirty) {
       const was = this.records.get(date);
       const now = this.o.shifts.map((s) => dayOf(s, this.o.staffIds, date, this.o.cal));
@@ -157,16 +217,22 @@ export class ShareLedger {
         const more = now[i].demand - (was?.[i].demand ?? 0);
         if (more !== 0) for (const [id, share] of shift.shareOn(date)) { const t = this.totals.get(id); if (t) t.expected += more * share; }
       });
+      if (this.o.extra && date.slice(0, 7) < this.o.month!) {
+        if (was) this.addEarlier(date, -1, was);
+        this.addEarlier(date, 1, now);
+        resettle = true;
+      }
       this.records.set(date, now);
     }
     this.dirty.clear();
+    if (resettle) this.settle();
   }
 
   /** got − expected for a person (0 for someone the load doesn't track). */
   balance(staffId: string): number {
     this.refresh();
     const t = this.totals.get(staffId);
-    return t ? t.got - t.expected : 0;
+    return t ? t.got - t.expected - (this.aside.get(staffId) ?? 0) : 0;
   }
 
   /**
@@ -190,14 +256,22 @@ export class ShareLedger {
     const over = new Map<string, string | undefined>(changes.map(([id, d, to]) => [`${id}:${d}`, to ?? undefined]));
     const days = new Set<string>();
     for (const [, d] of changes) for (let n = -this.reach; n <= this.reach; n++) { const x = addDays(d, n); if (this.days.has(x)) days.add(x); }
+    // Card #1266: a change in an earlier month of the run also changes what is set aside of that month.
+    const earlier = new Map<string, EarlierCount>();
     this.o.shifts.forEach((shift, i) => {
       const after: LoadShift = { ...shift, cellAt: (id, d) => { const k = `${id}:${d}`; return over.has(k) ? over.get(k) : shift.cellAt(id, d); } };
       for (const d of days) {
         const was = this.records.get(d)![i], now = dayOf(after, this.o.staffIds, d, this.o.cal);
-        out += (now.units.get(staffId) ?? 0) - (was.units.get(staffId) ?? 0);
-        if (now.demand !== was.demand) out -= (now.demand - was.demand) * (shift.shareOn(d).get(staffId) ?? 0);
+        const got = (now.units.get(staffId) ?? 0) - (was.units.get(staffId) ?? 0);
+        const expected = now.demand !== was.demand ? (now.demand - was.demand) * (shift.shareOn(d).get(staffId) ?? 0) : 0;
+        out += got - expected;
+        const m = d.slice(0, 7);
+        if (this.o.extra && m < this.o.month! && (got !== 0 || expected !== 0)) {
+          const e = earlier.get(m) ?? { got: 0, expected: 0, asked: 0 };
+          earlier.set(m, { got: e.got + got, expected: e.expected + expected, asked: e.asked + (this.o.extra.requested(staffId, d, shift.id) ? got : 0) });
+        }
       }
     });
-    return out;
+    return earlier.size > 0 ? out + (this.aside.get(staffId) ?? 0) - this.asideOf(staffId, earlier) : out;
   }
 }

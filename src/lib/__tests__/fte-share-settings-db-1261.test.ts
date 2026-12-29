@@ -25,8 +25,9 @@ async function call(route: "shift-types" | "scheduling-preferences" | "shift-typ
   const res = await inSchedule(() => mod[method]({ json: async () => body } as unknown as NextRequest));
   return { status: res.status, body: await res.json() };
 }
-const row = async (id: string) => (await q(`SELECT code, "shareLimit", "shareWithShiftId", "shareRequestsOver", "pairedWeekendCount" FROM public.shift_types WHERE id = $1`, [id])).rows[0];
-const OFF = { shareLimit: false, shareWithShiftId: null, shareRequestsOver: true, pairedWeekendCount: 1 };
+const row = async (id: string) => (await q(`SELECT code, "shareLimit", "shareWithShiftId", "shareRequestsOver", "pairedWeekendCount", "shareAllDays", "sharePreferredFirst", "shareFewDaysFirst", "shareExtraRequestsTie", "singleForHours" FROM public.shift_types WHERE id = $1`, [id])).rows[0];
+const HOW = { shareAllDays: true, sharePreferredFirst: true, shareFewDaysFirst: true, shareExtraRequestsTie: true, singleForHours: true }; // card #1266
+const OFF = { shareLimit: false, shareWithShiftId: null, shareRequestsOver: true, pairedWeekendCount: 1, shareAllDays: false, sharePreferredFirst: false, shareFewDaysFirst: false, shareExtraRequestsTie: false, singleForHours: false };
 
 beforeAll(async () => {
   pg = await startTestPg(["public"]);
@@ -49,7 +50,7 @@ beforeEach(async () => {
 describe("sharing by FTE: the settings (card #1261)", () => {
   it("start off, are saved, and reach the auto-scheduler's input", async () => {
     expect(await row("a")).toEqual({ code: "AAA", ...OFF });
-    const on = { shareLimit: true, shareWithShiftId: "b", shareRequestsOver: false, pairedWeekendCount: 2 };
+    const on = { shareLimit: true, shareWithShiftId: "b", shareRequestsOver: false, pairedWeekendCount: 2, ...HOW };
     expect((await call("shift-types", "PUT", { id: "a", ...on })).status).toBe(200);
     expect(await row("a")).toEqual({ code: "AAA", ...on });
     expect((await call("scheduling-preferences", "PUT", { requestsBeatWeekdays: true })).body).toMatchObject({ requestsBeatWeekdays: true });
@@ -69,7 +70,7 @@ describe("sharing by FTE: the settings (card #1261)", () => {
   });
 
   it("refuses a link to the shift itself or to a missing shift, and bad values, and writes nothing", async () => {
-    for (const bad of [{ shareWithShiftId: "a" }, { shareWithShiftId: "gone" }, { shareWithShiftId: "" }, { shareWithShiftId: 3 }, { shareLimit: "yes" }, { shareRequestsOver: null }, { pairedWeekendCount: 3 }]) {
+    for (const bad of [{ shareWithShiftId: "a" }, { shareWithShiftId: "gone" }, { shareWithShiftId: "" }, { shareWithShiftId: 3 }, { shareLimit: "yes" }, { shareRequestsOver: null }, { pairedWeekendCount: 3 }, ...Object.keys(HOW).map((k) => ({ [k]: 1 }))]) {
       expect((await call("shift-types", "PUT", { id: "a", name: "Changed", ...bad })).status, JSON.stringify(bad)).toBe(400);
     }
     const { readActivationState } = await import("@/lib/shift-activation");
@@ -93,7 +94,7 @@ describe("sharing by FTE: the settings (card #1261)", () => {
   });
 
   it("undoing a delete brings the settings back, without a link to a shift that is gone by then", async () => {
-    const old = { code: "AAA", name: "Late", shareLimit: true, shareRequestsOver: false, pairedWeekendCount: 2 };
+    const old = { code: "AAA", name: "Late", shareLimit: true, shareRequestsOver: false, pairedWeekendCount: 2, ...HOW };
     expect((await call("shift-types", "DELETE", { id: "a" })).status).toBe(200);
     const back = await call("shift-types", "POST", { ...old, shareWithShiftId: "b" });
     expect(back.body).toMatchObject({ ...old, shareWithShiftId: "b" });

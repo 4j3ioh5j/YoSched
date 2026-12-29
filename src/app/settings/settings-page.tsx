@@ -28,6 +28,7 @@ import { holidayRulesVersion } from "@/lib/holiday-rules-db";
 import { buildHolidayGroups, RULE_OFFSET_MIN, RULE_OFFSET_MAX, RULE_NAME_MAX, type HolidayRuleSpec } from "@/lib/holiday-rules";
 import { createLatestWriter, type LatestWriter } from "@/lib/latest-writer";
 import { PairedWeekendCountField, ShareWithField, pairedWeekendText } from "./fte-share-fields";
+import { shiftGroupSize } from "@/lib/shift-share-link";
 import { SpacingGroupField } from "./spacing-group-field";
 import { TUNING_DEFAULTS, WEEKDAY_NAMES, isWeekendDow, readTuning, tuningError, tuningNeedsSave, weekendLabel, weekendSecondDow, type SchedulerTuning, type TuningKey } from "@/lib/scheduler-tuning";
 import { LEAVE_POLICIES, type LeavePolicy } from "@/lib/leave-policy";
@@ -118,6 +119,11 @@ type ShiftType = {
   shareWithShiftId?: string | null;
   shareRequestsOver?: boolean;
   pairedWeekendCount?: number;
+  shareAllDays?: boolean; // card #1266
+  sharePreferredFirst?: boolean;
+  shareFewDaysFirst?: boolean;
+  shareExtraRequestsTie?: boolean;
+  singleForHours?: boolean;
   minGapDays?: number | null; // card #260
   minGapStrength?: string; // "rule" | "preference"
   ignoresWorkingDays: boolean;
@@ -1324,6 +1330,11 @@ function ShiftTypesSection({ shifts, onShiftsChange: setShifts, pushUndo, initia
         shareWithShiftId: created.shareWithShiftId ?? null,
         shareRequestsOver: created.shareRequestsOver ?? true,
         pairedWeekendCount: created.pairedWeekendCount ?? 1,
+        shareAllDays: created.shareAllDays ?? false,
+        sharePreferredFirst: created.sharePreferredFirst ?? false,
+        shareFewDaysFirst: created.shareFewDaysFirst ?? false,
+        shareExtraRequestsTie: created.shareExtraRequestsTie ?? false,
+        singleForHours: created.singleForHours ?? false,
         minGapDays: created.minGapDays ?? null,
         minGapStrength: created.minGapStrength ?? "preference",
         ignoresWorkingDays: created.ignoresWorkingDays ?? false,
@@ -1619,7 +1630,7 @@ function ShiftTypesSection({ shifts, onShiftsChange: setShifts, pushUndo, initia
               <FieldRow label="Keep counts even across months" description={`Each month this shift is shared out evenly first, as usual. Among people within ${tuning.evenBandCalls} shift${tuning.evenBandCalls === 1 ? "" : "s"} of each other this month (Settings › Scheduler tuning), whoever is owed most from earlier months (since the date under Settings › Scheduling › Scheduled shift share) goes first: a tie-break only. People are owed a share only of days they could have worked it, and new staff start level.`}>
                 <input disabled={!canEdit} type="checkbox" checked={!!editingShift.evenAcrossMonths} onChange={(e) => updateField(editingShift.id, "evenAcrossMonths", e.target.checked)} className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" />
               </FieldRow>
-              <FieldRow label="Share by FTE" description="A goal: whoever is owed most goes first, and shares follow FTE among the people who can work the shift, adjusted for leave. Someone goes over their share only to reach their hours, to finish a pair of long shifts, to cover a day nobody else can, or for a request. The rest carries over to the next month. Approved requests and hand-entered shifts always stand, and count.">
+              <FieldRow label="Share by FTE" description="A goal: whoever is owed most goes first, and shares follow FTE, adjusted for leave. Someone goes over their share only to reach their hours, to finish a pair of long shifts, to cover a day nobody else can, or for a request. The rest carries over to the next month. Approved requests and hand-entered shifts always stand, and count.">
                 <input disabled={!canEdit} type="checkbox" checked={!!editingShift.shareLimit} onChange={(e) => updateField(editingShift.id, "shareLimit", e.target.checked)} className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" />
               </FieldRow>
               {(editingShift.shareLimit || editingShift.shareWithShiftId) && (
@@ -1630,6 +1641,27 @@ function ShiftTypesSection({ shifts, onShiftsChange: setShifts, pushUndo, initia
               {editingShift.shareLimit && (
                 <FieldRow label="Requests can go over the share" description="On: a pending request for this shift is placed even when it takes the person over their share. Off: it stays pending, with a note that says why. Requests count toward the share either way.">
                   <input disabled={!canEdit} type="checkbox" checked={editingShift.shareRequestsOver ?? true} onChange={(e) => updateField(editingShift.id, "shareRequestsOver", e.target.checked)} className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" />
+                </FieldRow>
+              )}
+              {editingShift.shareLimit && (
+                <>
+                  <FieldRow label="Share over the whole month" description="On: the share follows FTE over every day of the month, also for someone who can take this shift on only a few weekdays. With no possible day in a month they are owed nothing for it. Off: their share grows only on the days they can take it. Leave and days off count less either way.">
+                    <input disabled={!canEdit} type="checkbox" checked={!!editingShift.shareAllDays} onChange={(e) => updateField(editingShift.id, "shareAllDays", e.target.checked)} className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" />
+                  </FieldRow>
+                  <FieldRow label="Preferred numbers come before the share" description="On: a person’s own preferred minimum for this shift is met first, even over their share, and someone at their preferred maximum goes last. Off: the share comes first. Hard minimums and maximums always do.">
+                    <input disabled={!canEdit} type="checkbox" checked={!!editingShift.sharePreferredFirst} onChange={(e) => updateField(editingShift.id, "sharePreferredFirst", e.target.checked)} className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" />
+                  </FieldRow>
+                  <FieldRow label="People with few possible days go first" description="On: someone who is due this shift and has no more possible days left in the month than shifts due goes before people who are owed more.">
+                    <input disabled={!canEdit} type="checkbox" checked={!!editingShift.shareFewDaysFirst} onChange={(e) => updateField(editingShift.id, "shareFewDaysFirst", e.target.checked)} className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" />
+                  </FieldRow>
+                  <FieldRow label="Extra requested shifts don’t count later" description="On: approved requests above the number a person was due in a month don’t lower their share in later months. They only decide between people who are owed the same. Off: every extra shift counts later.">
+                    <input disabled={!canEdit} type="checkbox" checked={!!editingShift.shareExtraRequestsTie} onChange={(e) => updateField(editingShift.id, "shareExtraRequestsTie", e.target.checked)} className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" />
+                  </FieldRow>
+                </>
+              )}
+              {!editingShift.weekendPaired && shiftGroupSize(editingShift.defaultHours, shifts.find((s) => s.isFillShift)?.defaultHours ?? 0) > 1 && (
+                <FieldRow label="Allow a single one to fix hours" description="This shift is longer than the default shift for filling hours, so each person normally gets it in a group (usually a pair) within a pay period. On: someone whose hours come out exact with fewer may get just that many. It never takes a day from the group of someone who is ahead in line.">
+                  <input disabled={!canEdit} type="checkbox" checked={!!editingShift.singleForHours} onChange={(e) => updateField(editingShift.id, "singleForHours", e.target.checked)} className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" />
                 </FieldRow>
               )}
               <FieldRow label="Can be assigned on days off" description="Allow this shift to be assigned even on a staff's non-working days (e.g., weekend call)">
