@@ -2,11 +2,13 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/auth-guard";
 import { autoSchedule } from "@/lib/auto-scheduler";
-import { buildAutoScheduleInput, writableFromOf } from "@/lib/build-auto-schedule-input";
+import { buildAutoScheduleInput, writableFromOf, type InputReadClient } from "@/lib/build-auto-schedule-input";
 import { syncRequestApprovalsAfterCommit, visibleRequestChanges } from "@/lib/request-sync";
 import { owningMonthKey, isValidDateRange } from "@/lib/auto-clear";
 import { loadDayCaps, lockDayCaps, DAY_CAP_TX, DayCapRefused, refusalResponse, isTxTimeout, busyResponse } from "@/lib/day-cap-db";
 import { dayCapViolations } from "@/lib/max-per-day";
+import { checkClosingPairs, closingCellsIn, closingLockDates } from "@/lib/closing-weekend-save";
+import { getPayPeriods } from "@/lib/pay-periods-server";
 import { gated } from "@/lib/write-gate";
 
 type AppliedRow = { id: string; staffId: string; date: string; shiftTypeId: string; isLocked: boolean; code: string; color: string; source: string; autoMonth: string | null; autoShiftTypeId: string | null };
@@ -95,23 +97,49 @@ async function handlePUT(req: NextRequest) {
   const shiftTypes = await prisma.shiftType.findMany();
   const stMap = new Map(shiftTypes.map((st) => [st.id, st]));
 
+  // Card #1261: a run that ends on the first day of a paired weekend also sends the second day, past its
+  // range. Both days are checked again under the locks of every date the rule reads.
+  const runMonth = autoMonth !== null && startDate && endDate && writable.some((s) => s.date > endDate) ? autoMonth : undefined;
+  const payPeriods = runMonth ? await getPayPeriods() : undefined;
+  const readRun = (client?: InputReadClient) =>
+    buildAutoScheduleInput(startDate!, endDate!, { client, payPeriods, runMonth });
+  const preview = runMonth ? await readRun() : null;
+  const closingRun = preview && closingCellsIn(preview, writable).length > 0 ? preview : null;
+  const lockDates = closingRun ? [...dates, ...closingLockDates(closingRun)] : dates;
+
   // The cap check and every upsert run in ONE transaction under the touched dates'
   // advisory locks (src/lib/day-cap-db.ts): a manual edit on one of those dates
   // waits for the accept to commit instead of slipping in between the check and the
   // writes. The batch is now atomic — a failure part-way rolls every cell back,
   // which is what the grid assumes (a non-2xx keeps the Live sandbox, nothing saved).
   // A whole month can be hundreds of upserts, hence DAY_CAP_TX's 60 s budget.
-  let outcome: { applied: AppliedRow[]; skipped: { staffId: string; date: string; reason: string }[] };
+  type Skip = { staffId: string; date: string; reason: string; shiftTypeId?: string; why?: string };
+  let outcome: { applied: AppliedRow[]; skipped: Skip[] };
   try {
     outcome = await prisma.$transaction(async (tx) => {
-      await lockDayCaps(tx, dates);
+      await lockDayCaps(tx, lockDates);
       const onDates = await tx.assignment.findMany({
         where: { date: { in: dates.map((d) => new Date(d + "T00:00:00Z")) } },
         select: { staffId: true, date: true, shiftTypeId: true, isLocked: true },
       });
       const current = onDates.map((a) => ({ staffId: a.staffId, date: dateKey(a.date), shiftTypeId: a.shiftTypeId }));
       const lockedKeys = new Set(onDates.filter((a) => a.isLocked).map((a) => `${a.staffId}:${dateKey(a.date)}`));
-      const proposed = writable
+      const pairSkips: Skip[] = [];
+      let settled = new Set<string>();
+      if (closingRun) {
+        const now = await readRun(tx);
+        // Settings changed since the locks were chosen: the days read now aren't all held, so save neither day.
+        const moved = now.closing?.second !== closingRun.closing!.second || now.closing.through > closingRun.closing!.through || now.closing.from < closingRun.closing!.from;
+        const check = moved ? null : checkClosingPairs(now, writable, lockedKeys);
+        const refused = check?.refused ?? closingCellsIn(closingRun, writable).map((s) => ({ staffId: s.staffId, shiftTypeId: s.shiftTypeId, first: closingRun.dates[closingRun.dates.length - 1], second: s.date, why: "the settings changed meanwhile" }));
+        settled = check?.settled ?? settled;
+        for (const r of refused) for (const date of [r.first, r.second]) {
+          if (writable.some((s) => s.staffId === r.staffId && s.date === date && s.shiftTypeId === r.shiftTypeId)) pairSkips.push({ staffId: r.staffId, date, reason: "closing-weekend", shiftTypeId: r.shiftTypeId, why: r.why });
+        }
+      }
+      const leftOut = new Set([...settled, ...pairSkips.map((s) => `${s.staffId}:${s.date}`)]);
+      const toWrite = writable.filter((s) => !leftOut.has(`${s.staffId}:${s.date}`));
+      const proposed = toWrite
         .filter((s) => !lockedKeys.has(`${s.staffId}:${s.date}`))
         .map((s) => ({ staffId: s.staffId, date: s.date, shiftTypeId: s.shiftTypeId }));
       const violations = dayCapViolations(proposed, current, caps.capOf);
@@ -121,8 +149,8 @@ async function handlePUT(req: NextRequest) {
       }
 
       const applied: AppliedRow[] = [];
-      const skipped: { staffId: string; date: string; reason: string }[] = [...earlierSkips];
-      for (const s of writable) {
+      const skipped: Skip[] = [...earlierSkips, ...pairSkips];
+      for (const s of toWrite) {
         if (lockedKeys.has(`${s.staffId}:${s.date}`)) {
           skipped.push({ staffId: s.staffId, date: s.date, reason: "locked" });
           continue;

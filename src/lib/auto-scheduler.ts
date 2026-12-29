@@ -14,6 +14,7 @@ import { tallyBalances, sharesOf, spacingLoad, spacingChange, addDays, targetPay
 import { raisesExcess, ShareLedger, type CellChange } from "./fte-share";
 import { shareGroupIds } from "./shift-share-link";
 import { spreadGroupKey } from "./spread-groups";
+import { closingPairBlock, secondDayHolders, type ClosingCell, type ClosingInput, type ClosingWorld } from "./closing-weekend";
 import { gapBreaks, gapList, gapListShrank, gapTrialBeats, type GapTrialOutcome } from "./shift-gap";
 import { readTuning, isWeekendDate, weekendSecondDow, type SchedulerTuning } from "./scheduler-tuning";
 import { LATER_FACTOR_KEYS, RETIRED_SPACING_KEY } from "./autogen-factor-order";
@@ -745,7 +746,43 @@ export type AutoScheduleInput = {
   // the run (a hand-entered day of a group that reaches past the end); never written.
   holidayRules?: HolidayRuleSpec[];
   holidayRuleContext?: ScheduleAssignment[];
+  // Card #1261: set when the run ends on the first day of a weekend that some shift works as a pair. The
+  // run then gives both days to one person; the second is the only date it writes past its end.
+  closing?: ClosingInput;
 };
+
+/**
+ * Card #1261: what the closing-weekend rule reads, from an engine input. The engine passes readers over its
+ * own grid; the save passes the saved cells with the batch laid over them.
+ */
+export function closingWorldOf(input: AutoScheduleInput, closing: ClosingInput, read: {
+  cellAt: (staffId: string, date: string) => ClosingCell | undefined;
+  datesOf: (staffId: string, shiftId: string) => string[];
+}): ClosingWorld {
+  const targets = input.staff.flatMap((p) => p.shiftMinimumTargets ?? []);
+  const outside = [...input.historicalAssignments, ...closing.cells, ...(input.targetContext ?? [])].map((a) => a.date);
+  const followers = new Map((input.requiredFollowers ?? []).map((r) => [r.sourceShiftId, { followerShiftId: r.followerShiftId, counts: r.countsTowardTargets }]));
+  const holidays = new Set(input.holidays.map((h) => h.date));
+  const people = new Map(input.staff.map((p) => [p.id, p]));
+  const requests = new Map([...(input.scheduleRequests ?? []), ...closing.requests].map((r) => [r.id, r]));
+  return {
+    second: closing.second,
+    shifts: new Map(input.shiftTypes.map((s) => [s.id, s])),
+    payPeriods: input.payPeriods,
+    targetPeriods: targetPayPeriods(input.payPeriods, targets, outside).periods,
+    followRules: buildFollowRuleMap(input.followRules ?? []),
+    followerOf: (id) => followers.get(id),
+    isHoliday: (d) => holidays.has(d),
+    requests: [...requests.values()],
+    pendingMode: input.schedulingPreferences.pendingRequestMode ?? "off",
+    requestsBeatWeekdays: input.schedulingPreferences.requestsBeatWeekdays === true,
+    capOf: buildDayCapLookup(input.staffingRequirements, input.holidays.map((h) => h.date)),
+    staffIds: input.staff.map((p) => p.id),
+    hours: countedHoursFn(input),
+    targetHours: (p, pp) => { const who = people.get(p.id); return who ? targetFor(who, pp) : 0; },
+    ...read,
+  };
+}
 
 function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
   const {
@@ -786,6 +823,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
   targetContext,
   holidayRules,
   holidayRuleContext,
+  closing,
 } = input;
   // Card #215: the tuning numbers and the weekend, from Settings.
   const tuning = readTuning(schedulingPreferences);
@@ -1251,6 +1289,15 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     if (!m) outsideCells.set(a.staffId, (m = new Map()));
     m.set(a.date, a.shiftTypeId);
   }
+  // Card #1261: the closing weekend's second day and the days after it. A paired shift already saved on the
+  // second day counts for spacing and shares like any cell outside the run.
+  const closingCells = new Map<string, ClosingCell>((closing?.cells ?? []).map((a) => [`${a.staffId}:${a.date}`, a]));
+  function holdOutside(staffId: string, date: string, stId: string): void {
+    let m = outsideCells.get(staffId);
+    if (!m) outsideCells.set(staffId, (m = new Map()));
+    m.set(date, stId);
+  }
+  for (const a of closing?.cells ?? []) if (a.date === closing!.second && stById.get(a.shiftTypeId)?.weekendPaired) holdOutside(a.staffId, a.date, a.shiftTypeId);
   // Card #339: count targets read the person's cells outside the run too (history and the cells
   // after it), so "2 CALL per 12 months" sees a June CALL while February is built. The grid
   // always wins its own dates; outside cells are fixed (never placed, removed or swapped).
@@ -2161,6 +2208,33 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       return p && !joinedFor(p, st.id, d) ? undefined : cellAt(id, d);
     };
 
+  // Card #1261: the closing weekend. What the rule reads, and the second days this run has given out. A second
+  // day never enters the grid, so no step can fill, repair, move or score it.
+  const closingWorld = closing ? closingWorldOf(input, closing, {
+    cellAt: (id, d) => {
+      const g = grid.cellAt(id, d);
+      if (g) return { shiftTypeId: g.shiftTypeId, isLocked: g.locked, source: g.source };
+      const c = closingCells.get(`${id}:${d}`);
+      if (c) return c;
+      const o = outsideCells.get(id)?.get(d);
+      return o === undefined ? undefined : { shiftTypeId: o, isLocked: true };
+    },
+    datesOf: (id, stId) => [...new Set([...countingDates(id, stById.get(stId)!), ...(closing.cells.filter((a) => a.staffId === id && a.shiftTypeId === stId).map((a) => a.date))])],
+  }) : null;
+  const closingClaims = new Set(closing ? buildHolidayGroups(holidays, holidayRules ?? [], closing.second, closing.second)
+    .flatMap((g) => g.slots.filter((x) => x.date === closing.second && capOf(x.shiftTypeId, x.date) !== 0).map((x) => x.shiftTypeId)) : []);
+  const closingPlaced: { staffId: string; st: ScheduleShiftType; first: string }[] = [];
+  function placeSecondDay(staffId: string, st: ScheduleShiftType, step: string, reason: string): void {
+    const date = closing!.second, key = `${staffId}:${date}`;
+    closingPlaced.push({ staffId, st, first: prevDate(date) });
+    closingCells.set(key, { shiftTypeId: st.id, isLocked: false, source: "auto" });
+    holdOutside(staffId, date, st.id);
+    outsideTargetDates.get(`${staffId}|${st.id}`)?.push(date);
+    suggestions.push({ staffId, date, shiftTypeId: st.id, code: st.code, reason, step, confidence: 0.8 });
+    byStep[step] = (byStep[step] || 0) + 1;
+    grid.onChange?.(date);
+  }
+
   // ── Card #1261: "Limit to FTE share" ──
   // One balance per load (a limited shift and the shifts counted together with it): got − expected
   // since shiftBalanceFrom. The run's days count what is required, so a share is known before the
@@ -2178,7 +2252,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       for (let d = balanceFrom && balanceFrom < first ? balanceFrom : first; monthOf(d) <= month; d = addDays(d, 1)) {
         if (d >= first || ppStartFor(d) !== null) all.push(d); // an earlier day no pay period covers can't be judged
       }
-      return { month, fixed: all.filter((d) => !runDateSet.has(d)), days: all.filter((d) => runDateSet.has(d)) };
+      return { month, fixed: all.filter((d) => !runDateSet.has(d) && d !== closing?.second), days: all.filter((d) => runDateSet.has(d) || d === closing?.second) };
     });
     for (const id of limitedIds) {
       if (out.has(id)) continue;
@@ -2187,7 +2261,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
         id: st.id, weekendPaired: st.weekendPaired, holidayWeekendPaired: st.holidayWeekendPaired, pairedWeekendCount: st.pairedWeekendCount,
         cellAt: slotCell(st, cellShiftAt),
         shareOn: (d: string) => shareOn(st, d),
-        requiredOn: (d: string) => (runDateSet.has(d) && !isFrozen(d) ? getRequiredCount(st, d) : 0),
+        requiredOn: (d: string) => ((runDateSet.has(d) && !isFrozen(d)) || (d === closing?.second && st.weekendPaired) ? getRequiredCount(st, d) : 0),
       }));
       const cal = { weekendStartDow: weekendStart, isHoliday: (d: string) => allHolidayDates.has(d) };
       const months = new Map(spans.map(({ month, fixed, days }) => [month, new ShareLedger({ shifts, staffIds: activeIds, cal, fixed, days })] as const));
@@ -2945,6 +3019,83 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     if (st.weekendPaired) {
       const saturdayDates = dates.filter((d) => getDow(d) === weekendStart); // card #215: the weekend's first day
 
+      const attachHolidays = (chosen: ScheduleStaff, sat: string, sun: string): void => {
+        // Pair with a leading/following holiday: if the Friday before Saturday
+        // or the Monday after Sunday is a holiday needing coverage, extend the
+        // same staff member across it for a 3-day holiday weekend. If the chosen
+        // staff can't take it, warn and leave it for the holiday pass below to
+        // fill independently (the 3-day invariant couldn't be met).
+        if (st.holidayWeekendPaired) {
+          for (const bridge of [prevDate(sat), nextDate(sun)]) {
+            if (!dateSet.has(bridge) || !holidaySet.has(bridge)) continue;
+            if (isClaimed(bridge)) continue; // card #210: a rule's day; the group / residual fill owns it
+            const bridgeRequired = getRequiredCount(st, bridge);
+            if (bridgeRequired <= 0) continue;
+            if (countCoverage(st.code, bridge) >= bridgeRequired) continue;
+            if (isAssigned(chosen.id, bridge)) continue;
+            if (!isAvailable(chosen, bridge, st)) {
+              warnings.push(`${chosen.initials}: cannot extend ${st.code} weekend to adjacent holiday ${bridge} — ${limitedIds.has(st.id) && isAvailable(chosen, bridge, st, { overShare: true }) ? "it would take them over their FTE share" : "unavailable"}`);
+              continue;
+            }
+            if (isAtMaximum(chosen, st, bridge)) {
+              warnings.push(`${chosen.initials}: skipped ${st.code} on holiday ${bridge} — capped by max shift limit`);
+              continue;
+            }
+            assign(chosen.id, bridge, st, `Holiday weekend ${st.code} (${chosen.initials})`, `holiday-weekend-${stepName}`, 0.8);
+            recordAssignment(chosen.id, bridge);
+          }
+        }
+      };
+
+      /**
+       * Card #1261: the closing weekend, both days for one person, chosen as for any weekend among those who
+       * can also take the second day (closing-weekend.ts). Returns who got the first day, if anyone did.
+       */
+      const pickClosing = (sat: string, sun: string, covered: boolean, sunRequired: number): ScheduleStaff | null => {
+        const world = closingWorld!, reason = (p: ScheduleStaff) => `Weekend ${st.code} (even dist — ${p.initials})`, step = `weekend-${stepName}`;
+        const holders = secondDayHolders(world, st.id);
+        const has = (p: ScheduleStaff): boolean => world.cellAt(p.id, sun)?.shiftTypeId === st.id;
+        if (covered) {
+          // Live gave the first day to someone else: the second goes with it where it can.
+          if (!closing!.reserve || holders.length >= Math.max(1, sunRequired)) return null;
+          for (const p of eligible) {
+            if (grid.get(`${p.id}:${sat}`)?.shiftTypeId !== st.id) continue;
+            const why = closingPairBlock(world, p, st);
+            if (why === null) { if (!has(p)) placeSecondDay(p.id, st, step, reason(p)); return null; }
+            warnings.push(`${p.initials}: ${st.code} on ${sat} without ${sun} — ${why}`);
+          }
+          return null;
+        }
+        const taken = holders.length > 0 && holders.length >= sunRequired;
+        const refused = new Map<string, string>();
+        const able = eligible.filter((p) => {
+          if (isAssigned(p.id, sat)) return false;
+          const why = taken && !holders.includes(p.id) ? `${st.code} on ${sun} is someone else's` : closingPairBlock(world, p, st);
+          if (why !== null) refused.set(p.id, why);
+          return why === null;
+        });
+        const both = [sat, sun];
+        const pairOk = (p: ScheduleStaff) => coverageBeatsOverHours || !pairWouldExceed(p, [sat], st);
+        let pool = able.filter((p) => isAvailable(p, sat, st, { gapGroup: both }) && !wouldBreakPPHours(p.id, sat, st) && pairOk(p));
+        if (pool.length === 0 && limitedIds.has(st.id)) pool = able.filter((p) => isAvailable(p, sat, st, { gapGroup: both, overShare: true }) && !wouldBreakPPHours(p.id, sat, st) && pairOk(p));
+        if (pool.length === 0) {
+          pool = able.filter((p) => canFillCoverageOverLimits(p, sat, st, both) && pairOk(p));
+          if (pool.length > 0) warnings.push(`${st.code} ${sat}/${sun}: all eligible staff would exceed PP hours`);
+        }
+        if (pool.length === 0) {
+          // Name what stopped the people who could have worked the first day.
+          const names = eligible.filter((p) => refused.has(p.id) && isAvailable(p, sat, st, { gapGroup: both, overShare: true })).map((p) => `${p.initials}: ${refused.get(p.id)}`);
+          warnings.push(`No eligible ${st.code} staff for ${sat}/${sun}${names.length > 0 ? ` — ${sun}: ${names.join("; ")}` : gapCause(st, both, eligible)}`);
+          return null;
+        }
+        const chosen = pool.some((p) => preferRuleKeys.has(`${p.id}:${st.id}`)) ? pickStaff(pool, sat, () => both) : pickStaff(pool, sat);
+        warnOverShare(chosen, st, both);
+        assign(chosen.id, sat, st, reason(chosen), step, 0.8);
+        if (!has(chosen)) placeSecondDay(chosen.id, st, step, reason(chosen));
+        recordAssignment(chosen.id, sat);
+        return chosen;
+      };
+
       for (const sat of saturdayDates) {
         const sun = nextDate(sat);
         const satRequired = getRequiredCount(st, sat);
@@ -2956,9 +3107,17 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
           for (const d of [sat, sun]) if (dateSet.has(d)) residualDays.add(d);
           continue;
         }
-        if (!dateSet.has(sun)) continue;
+        // Card #1261: the run ends on this weekend's first day.
+        const atEnd = !dateSet.has(sun);
+        if (atEnd && (!closingWorld || closing?.second !== sun)) continue;
+        if (atEnd && closingClaims.has(st.id)) { residualDays.add(sat); continue; } // a holiday rule's day: the Saturday stands alone, as above
 
         const satCount = countCoverage(st.code, sat);
+        if (atEnd) {
+          const chosen = pickClosing(sat, sun, satCount >= satRequired, sunRequired);
+          if (chosen) attachHolidays(chosen, sat, sun);
+          continue;
+        }
         const sunCount = countCoverage(st.code, sun);
         if (satCount >= satRequired && sunCount >= sunRequired) continue;
 
@@ -3019,31 +3178,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
         }
         recordAssignment(chosen.id, sat);
 
-        // Pair with a leading/following holiday: if the Friday before Saturday
-        // or the Monday after Sunday is a holiday needing coverage, extend the
-        // same staff member across it for a 3-day holiday weekend. If the chosen
-        // staff can't take it, warn and leave it for the holiday pass below to
-        // fill independently (the 3-day invariant couldn't be met).
-        if (st.holidayWeekendPaired) {
-          for (const bridge of [prevDate(sat), nextDate(sun)]) {
-            if (!dateSet.has(bridge) || !holidaySet.has(bridge)) continue;
-            if (isClaimed(bridge)) continue; // card #210: a rule's day; the group / residual fill owns it
-            const bridgeRequired = getRequiredCount(st, bridge);
-            if (bridgeRequired <= 0) continue;
-            if (countCoverage(st.code, bridge) >= bridgeRequired) continue;
-            if (isAssigned(chosen.id, bridge)) continue;
-            if (!isAvailable(chosen, bridge, st)) {
-              warnings.push(`${chosen.initials}: cannot extend ${st.code} weekend to adjacent holiday ${bridge} — ${limitedIds.has(st.id) && isAvailable(chosen, bridge, st, { overShare: true }) ? "it would take them over their FTE share" : "unavailable"}`);
-              continue;
-            }
-            if (isAtMaximum(chosen, st, bridge)) {
-              warnings.push(`${chosen.initials}: skipped ${st.code} on holiday ${bridge} — capped by max shift limit`);
-              continue;
-            }
-            assign(chosen.id, bridge, st, `Holiday weekend ${st.code} (${chosen.initials})`, `holiday-weekend-${stepName}`, 0.8);
-            recordAssignment(chosen.id, bridge);
-          }
-        }
+        attachHolidays(chosen, sat, sun);
       }
 
       for (const date of dates) {
@@ -6421,6 +6556,14 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
   // Card #467: the two lowest factors, on the finished grid (STEP 4's X cells are in it now).
   const qLongWeekends = longWeekendsNow();
   const qDayBalance = dayBalanceNow();
+
+  // Card #1261: a second day stands only with its first. Should a later step have moved the first, both go.
+  for (const c of closingPlaced) {
+    if (grid.get(`${c.staffId}:${c.first}`)?.shiftTypeId === c.st.id) continue;
+    const second = nextDate(c.first), i = suggestions.findIndex((x) => x.staffId === c.staffId && x.date === second);
+    if (i >= 0) byStep[suggestions.splice(i, 1)[0].step]--;
+    warnings.push(`${staffById.get(c.staffId)?.initials ?? "?"}: ${c.st.code} on ${second} dropped — its weekend's first day was moved`);
+  }
 
   const quality: ScheduleQuality = {
     breakdown: {

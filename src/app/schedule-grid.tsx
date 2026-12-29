@@ -16,7 +16,7 @@ import { staffPpTarget, ppDiffCell } from "@/lib/fte";
 import { buildAlerts, buildPPHoursAlerts, buildRequestAlerts, buildAlertSections, groupAlertsByDate, countCellTip, ALERT_CATEGORIES, type PPHoursEntry, type RequestAlertEntry } from "@/lib/alerts";
 import { fairnessColor, fairnessLabel } from "@/lib/fairness";
 import { type FollowRuleRow, buildFollowRuleMap } from "@/lib/follow-rules";
-import { applyScenario, applyScenarioExpanding, cellsToCommitOnAccept, freesForScopeWithExplicit, type ScenarioOutcome, type ScenarioPin, type ScenarioFree, type ScenarioPinRejection } from "@/lib/scenario";
+import { applyScenario, applyScenarioExpanding, cellsToCommitOnAccept, closingReservations, freesForScopeWithExplicit, type ScenarioOutcome, type ScenarioPin, type ScenarioFree, type ScenarioPinRejection } from "@/lib/scenario";
 import { LIVE_SCOPES, LIVE_SCOPE_LABELS, LIVE_SCOPE_HINTS, DEFAULT_LIVE_SCOPE, type LiveScope } from "@/lib/live-scope";
 import { rowPrintShade, screenHolidayTint, DEFAULT_DAY_SHADING, type DayShading } from "@/lib/day-shading";
 import { type AutoScheduleInput, DEFAULT_FACTOR_ORDER } from "@/lib/auto-scheduler";
@@ -4487,6 +4487,12 @@ export function ScheduleGrid({
       });
       applyRequestDelta({ requests: data.requestChanges });
       pushUndo(undoOps);
+      // Card #1261: a closing weekend the server could no longer give out is left open; say so.
+      const left = ((data.skipped ?? []) as { staffId: string; date: string; reason: string; shiftTypeId?: string; why?: string }[]).filter((s) => s.reason === "closing-weekend");
+      if (left.length > 0) {
+        const s = left[0], days = [...new Set(left.filter((x) => x.staffId === s.staffId).map((x) => formatDateCompact(parseDate(x.date), dateFormat)))];
+        setPasteToast(`Not saved: ${staffMap.get(s.staffId)?.initials ?? "?"}'s ${shiftTypeMap.get(s.shiftTypeId ?? "")?.code ?? "shift"} on ${days.join(" and ")} (${s.why}). The rest was saved.`);
+      }
     } catch (e) {
       console.error("Live: accept failed", e);
     } finally {
@@ -5246,6 +5252,11 @@ export function ScheduleGrid({
                   ? "matches the current grid (no changes yet)"
                   : `${liveRippleSet.size} cell${liveRippleSet.size !== 1 ? "s" : ""} changed`}
               </span>
+              {closingReservations(liveOutcome.grid, dates[dates.length - 1]).map((c) => (
+                <span key={`${c.staffId}:${c.date}`} className="text-xs text-gray-300" title="This weekend's second day falls after the days shown. Accept saves both days together.">
+                  Also {staffMap.get(c.staffId)?.initials ?? "?"} {c.code} {formatDateCompact(parseDate(c.date), dateFormat)}
+                </span>
+              ))}
               {liveOutcome.softWarnings.length > 0 && (
                 <span className="text-xs text-amber-400" title={liveOutcome.softWarnings.join("\n")}>
                   {liveOutcome.softWarnings.length} warning{liveOutcome.softWarnings.length !== 1 ? "s" : ""}

@@ -141,6 +141,38 @@ export function pinHardLegality(
 }
 
 /**
+ * Card #1261: the engine keeps the closing weekend's second day apart from its grid, while Live's baseline
+ * holds it like any cell. Moves it over for a re-solve, and only while its first day is still the same
+ * person's: once an edit gave that day away, whoever has it now is offered the second (`reserve`).
+ */
+function closingApart(input: AutoScheduleInput, cells: ScheduleAssignment[]): { input: AutoScheduleInput; kept: ScheduleAssignment[] } {
+  const closing = input.closing;
+  if (!closing) return { input: { ...input, existingAssignments: cells }, kept: cells };
+  const inRun = cells.filter((a) => a.date < closing.second);
+  const held = new Set(inRun.filter((a) => a.date === input.dates[input.dates.length - 1]).map((a) => `${a.staffId}:${a.shiftTypeId}`));
+  const seconds = cells.filter((a) => a.date === closing.second && held.has(`${a.staffId}:${a.shiftTypeId}`));
+  const had = input.existingAssignments.filter((a) => a.date === closing.second).length;
+  const over = new Set(seconds.map((a) => a.staffId));
+  return {
+    input: {
+      ...input,
+      existingAssignments: inRun,
+      closing: {
+        ...closing,
+        cells: [...closing.cells.filter((a) => a.date !== closing.second || !over.has(a.staffId)), ...seconds.map((a) => ({ ...a, isLocked: false, source: "auto" }))],
+        ...(seconds.length < had ? { reserve: true } : {}),
+      },
+    },
+    kept: [...inRun, ...seconds],
+  };
+}
+
+/** Card #1261: the cells a Live result would save past the run's last day, which the grid on screen doesn't show. */
+export function closingReservations(grid: readonly ScenarioGridCell[], lastShown: string): ScenarioGridCell[] {
+  return grid.filter((c) => c.date > lastShown);
+}
+
+/**
  * Constrained re-solve for one Live-mode edit.
  *
  * @param input  the full engine input bundle (its `existingAssignments` is the
@@ -176,10 +208,7 @@ export function applyScenario(
   };
 
   // Grade the untouched, fully-locked baseline once — the quality-delta reference.
-  const baselineRun = autoSchedule({
-    ...input,
-    existingAssignments: input.existingAssignments.map((a) => ({ ...a, isLocked: true })),
-  });
+  const baselineRun = autoSchedule(closingApart(input, input.existingAssignments.map((a) => ({ ...a, isLocked: true }))).input);
 
   // Validate every pin's HARD legality BEFORE applying. Any rejection snaps the
   // whole edit back (an edit is atomic — a half-applied move is never shown).
@@ -261,13 +290,14 @@ export function applyScenario(
   // (The engine's existingAssignments type has no `away`; pins reach it only as the
   // locked cells above, so the flag never leaks into the engine input.)
 
-  const result = autoSchedule({ ...input, existingAssignments: survivors });
+  const { input: solve, kept } = closingApart(input, survivors);
+  const result = autoSchedule(solve);
 
   // Result grid = locked survivors ∪ new suggestions. The engine never re-emits a
   // locked cell, and freed keys were removed from `survivors`, so suggestions
   // never collide with survivors.
   const resultMap = new Map<string, { shiftTypeId: string; code: string }>();
-  for (const a of survivors) resultMap.set(keyOf(a.staffId, a.date), { shiftTypeId: a.shiftTypeId, code: a.code });
+  for (const a of kept) resultMap.set(keyOf(a.staffId, a.date), { shiftTypeId: a.shiftTypeId, code: a.code });
   for (const s of result.suggestions) resultMap.set(keyOf(s.staffId, s.date), { shiftTypeId: s.shiftTypeId, code: s.code });
 
   // Diff vs baseline → the ripple.

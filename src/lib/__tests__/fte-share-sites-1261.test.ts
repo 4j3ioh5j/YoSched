@@ -22,7 +22,9 @@ const SITES: Record<string, [text: string, count?: number][]> = {
     ["assign(chosen.id, date, st, `${st.code} (paired dist"], ["assign(chosen.id, date, st, `${st.code} (unpaired remainder"],
     ["assign( chosen.id, date, st, `${st.code} (even dist"], ["assign(chosen.id, date, st, `${st.code} (day of a holiday rule"],
     ["assign(p.id, date, st, reason, step, confidence)"],
+    ["assign(chosen.id, sat, st, reason(chosen)"], ["placeSecondDay(chosen.id, st,"], // the closing weekend: judged as one pair
   ],
+  "goes with a first day a Live edit gave out, which stands": [["placeSecondDay(p.id, st,"]],
   "judged after the write, on the end state (endStateOk), and undone": [
     ["repairSet(A.id, d, bSt,"], ["repairSet(B.id, d, aSt,"], ["repairSet(A.id, d, S,"], ["repairSet(A.id, d, W,"],
     ["repairSet(A.id, d, fill,"], ["repairSet(B.id, d, fill,", 2], ["repairSet(p.id, L, fill,"],
@@ -54,7 +56,7 @@ const SITES: Record<string, [text: string, count?: number][]> = {
 
 it("every place the engine writes a cell is classified for the share limit", () => {
   const src = readFileSync(path.join(__dirname, "../auto-scheduler.ts"), "utf8");
-  const found = [...src.matchAll(/(?<!Object\.|function )\b(?:assign|repairSet|applyRepairCell)\((?!\))|\bgrid\.set\(/g)]
+  const found = [...src.matchAll(/(?<!Object\.|function )\b(?:assign|repairSet|applyRepairCell|placeSecondDay)\((?!\))|\bgrid\.set\(/g)]
     .map((m) => ({ line: src.slice(0, m.index).split("\n").length, text: src.slice(m.index, m.index + 300).replace(/\s+/g, " ") }));
   expect(found.length).toBeGreaterThan(50);
   const listed = Object.values(SITES).flat();

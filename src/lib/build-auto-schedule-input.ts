@@ -5,7 +5,7 @@
 // Live mode's client-side what-if re-solves. Server-only (imports prisma); the
 // returned value is plain JSON-serializable data (dates are "YYYY-MM-DD").
 
-import { readTuning } from "./scheduler-tuning";
+import { readTuning, weekendSecondDow } from "./scheduler-tuning";
 import { spreadGroupKey } from "./spread-groups";
 import { prisma } from "@/lib/prisma";
 import { ruleReach, ruleSpan } from "./holiday-rules";
@@ -83,6 +83,49 @@ export function isPriorRunSpill(
     row.autoMonth < runMonth &&
     row.date >= writableFromOf(runMonth)
   );
+}
+
+const isoOf = (d: Date): string => d.toISOString().split("T")[0];
+/** A saved request as the engine reads it. */
+function requestData(r: Awaited<ReturnType<InputReadClient["scheduleRequest"]["findMany"]>>[number]): ScheduleRequestData {
+  return {
+    id: r.id,
+    staffId: r.staffId,
+    startDate: r.startDate.toISOString().split("T")[0],
+    endDate: r.endDate.toISOString().split("T")[0],
+    kind: r.kind as ScheduleRequestData["kind"],
+    shiftTypeIds: r.shiftTypeIds,
+    leaveShiftTypeId: r.leaveShiftTypeId,
+    strength: r.strength as ScheduleRequestData["strength"],
+    status: r.status as ScheduleRequestData["status"],
+    autoApproved: r.autoApproved,
+    receivedAt: r.receivedAt ? r.receivedAt.toISOString() : null,
+    // Lenient parse: drops unknown/dup tokens (stale leave shifts can't be re-checked
+    // here without the eligibility set, but the engine only acts on known tokens).
+    offStrategyOrder: parseOffStrategyOrder(r.offStrategyOrder),
+  };
+}
+const dowOf = (iso: string): number => new Date(iso + "T12:00:00Z").getUTCDay();
+
+/**
+ * Card #1261: the cells ("staffId:date") of a paired weekend an earlier month's run gave one person across the
+ * end of its last pay period (see AutoScheduleInput.closing). The next run keeps them: both days are the
+ * scheduler's, from the same earlier run, and the second opens a pay period.
+ */
+export function closingPairKeys(
+  rows: readonly { staffId: string; date: string; shiftTypeId: string; source: string | null; autoMonth: string | null }[],
+  opts: { runMonth: string; pairedShiftIds: ReadonlySet<string>; periodStarts: ReadonlySet<string>; weekendStartDow: number },
+): Set<string> {
+  const byKey = new Map(rows.map((r) => [`${r.staffId}:${r.date}`, r]));
+  const out = new Set<string>();
+  for (const r of rows) {
+    if (!opts.periodStarts.has(r.date) || dowOf(r.date) !== weekendSecondDow(opts.weekendStartDow)) continue;
+    if (!opts.pairedShiftIds.has(r.shiftTypeId) || r.source !== "auto" || r.autoMonth === null || r.autoMonth >= opts.runMonth) continue;
+    const key = `${r.staffId}:${isoOf(addDaysUtc(r.date, -1))}`, first = byKey.get(key);
+    if (first?.shiftTypeId !== r.shiftTypeId || first.source !== "auto" || first.autoMonth !== r.autoMonth) continue;
+    out.add(key).add(`${r.staffId}:${r.date}`);
+  }
+  return out;
 }
 
 export async function buildAutoScheduleInput(
@@ -313,6 +356,53 @@ export async function buildAutoScheduleInput(
       })
     : [];
 
+  // Card #1261: a month's run that ends on the first day of a weekend some shift works as a pair also gives
+  // out the second day. Everything that day touches is read as context: every cell to the end of its pay period
+  // (or as far as a minimum gap or holiday rule reaches), the shifts with a count target as far as the longest
+  // target, and the requests for those days. Approvals and the file review pass no runMonth and never do this.
+  const second = isoOf(addDaysUtc(effectiveEnd, 1));
+  const atWeekendStart = dowOf(effectiveEnd) === tuning.weekendStartDow && shiftTypes.some((st) => st.weekendPaired);
+  let closing: AutoScheduleInput["closing"];
+  if (opts.runMonth && atWeekendStart) {
+    const nextPeriod = payPeriods.find((pp) => isoOf(pp.startDate) <= second && isoOf(pp.endDate) >= second);
+    const near = [nextPeriod ? isoOf(nextPeriod.endDate) : second, isoOf(addDaysUtc(second, Math.max(1, maxMinGap, span)))].sort().at(-1)!;
+    const through = [near, isoOf(addDaysUtc(second, reach))].sort().at(-1)!;
+    const [cells, requests] = await Promise.all([
+      db.assignment.findMany({
+        where: {
+          date: { gte: new Date(second + "T00:00:00Z"), lte: new Date(through + "T00:00:00Z") },
+          OR: [{ date: { lte: new Date(near + "T00:00:00Z") } }, { shiftTypeId: { in: targetShiftIds } }],
+        },
+      }),
+      db.scheduleRequest.findMany({
+        where: {
+          status: { in: ["approved", "pending"] },
+          startDate: { lte: new Date(near + "T00:00:00Z") },
+          endDate: { gte: new Date(second + "T00:00:00Z") },
+        },
+      }),
+    ]);
+    closing = {
+      second,
+      through,
+      from: isoOf(addDaysUtc(effectiveEnd, -Math.max(1, maxMinGap, reach))),
+      cells: cells.map((a) => ({ staffId: a.staffId, date: isoDay(a.date), shiftTypeId: a.shiftTypeId, code: shiftCodeMap.get(a.shiftTypeId) ?? "?", isLocked: a.isLocked, source: a.source })),
+      requests: requests.map(requestData),
+    };
+  }
+  // …and the next month's run keeps the pair such a run gave out, instead of redoing it with the rest of its spill.
+  const keptPairs = opts.runMonth
+    ? closingPairKeys(
+        [...historicalAssignments.filter((a) => isoOf(a.date) >= isoOf(addDaysUtc(effectiveStart, -1))), ...existingAssignments].map((a) => ({ ...a, date: isoDay(a.date) })),
+        {
+          runMonth: opts.runMonth,
+          pairedShiftIds: new Set(shiftTypes.filter((st) => st.weekendPaired).map((st) => st.id)),
+          periodStarts: new Set(payPeriods.map((pp) => isoOf(pp.startDate))),
+          weekendStartDow: tuning.weekendStartDow,
+        },
+      )
+    : new Set<string>();
+
   // Card #648 slice 6: the file values waiting on the schedule, as soft preferences (own field).
   const filePrefs = opts.fileProposals
     ? await loadFilePreferences(db, { start: effectiveStart, end: effectiveEnd }, shiftTypes)
@@ -425,7 +515,7 @@ export async function buildAutoScheduleInput(
       autoSchedulable: st.autoSchedulable,
     })),
     existingAssignments: existingAssignments
-      .filter((a) => !opts.runMonth || !isPriorRunSpill(
+      .filter((a) => !opts.runMonth || keptPairs.has(`${a.staffId}:${isoDay(a.date)}`) || !isPriorRunSpill(
         { date: a.date.toISOString().split("T")[0], isLocked: a.isLocked, source: a.source, autoMonth: a.autoMonth },
         opts.runMonth,
         scheduledStaffIds.has(a.staffId),
@@ -537,22 +627,7 @@ export async function buildAutoScheduleInput(
       mode: r.mode,
     })),
     followAvoids: followAvoids.map((r) => ({ sourceShiftId: r.sourceShiftId, avoidShiftId: r.avoidShiftId })),
-    scheduleRequests: scheduleRequests.map((r) => ({
-      id: r.id,
-      staffId: r.staffId,
-      startDate: r.startDate.toISOString().split("T")[0],
-      endDate: r.endDate.toISOString().split("T")[0],
-      kind: r.kind as ScheduleRequestData["kind"],
-      shiftTypeIds: r.shiftTypeIds,
-      leaveShiftTypeId: r.leaveShiftTypeId,
-      strength: r.strength as ScheduleRequestData["strength"],
-      status: r.status as ScheduleRequestData["status"],
-      autoApproved: r.autoApproved,
-      receivedAt: r.receivedAt ? r.receivedAt.toISOString() : null,
-      // Lenient parse: drops unknown/dup tokens (stale leave shifts can't be re-checked
-      // here without the eligibility set, but the engine only acts on known tokens).
-      offStrategyOrder: parseOffStrategyOrder(r.offStrategyOrder),
-    })),
+    scheduleRequests: scheduleRequests.map(requestData),
     requiredFollowers: requiredFollowers.map((r) => ({
       sourceShiftId: r.sourceShiftId,
       followerShiftId: r.followerShiftId,
@@ -567,6 +642,7 @@ export async function buildAutoScheduleInput(
     })),
     ...(opts.runMonth ? { writableFrom: writableFromOf(opts.runMonth) } : {}),
     ...filePrefs,
+    ...(closing ? { closing } : {}),
     ...(evenOn
       ? {
           balanceRequests: balanceRequestRows.map((r) => ({
