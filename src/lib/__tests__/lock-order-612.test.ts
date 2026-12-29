@@ -132,6 +132,11 @@ let realReplaceLocks: Step[] = [];
 let realFirstRunMetaLocks: Step[] = [];
 const topo: Record<string, string[]> = {};
 const conns: Client[] = [];
+/** One private copy of the database with its own three connections. The sweeps share their pairs out over the lanes
+ *  (locks, advisory ones included, never cross databases); a single scenario runs on the first. */
+type Lane = { admin: Client; a: Client; b: Client; bPid: number };
+const LANES = 4;
+const lanes: Lane[] = [];
 let bPid = 0;
 
 const s = (label: string, sql: string): Step => ({ label, sql });
@@ -626,16 +631,16 @@ async function runTx(c: Client, steps: Step[], from: number, to: number, begin: 
 }
 
 /** A to k, then B, then the rest of A. */
-async function runPair(A: Actor, B: Actor, k: number): Promise<Finding[]> {
-  await pg.admin.query(resetSql());
-  const [ca, cb] = conns;
+async function runPair(A: Actor, B: Actor, k: number, lane: Lane = lanes[0]): Promise<Finding[]> {
+  const { admin, a: ca, b: cb } = lane;
+  await admin.query(resetSql());
   const out: Finding[] = [];
   const first = await runTx(ca, A.steps, 0, k, true, false);
   if (first) return [{ a: A.name, k, at: first.at, b: B.name, code: first.code, who: "A", message: first.message }];
   let bDone = false;
   const bRun = runTx(cb, B.steps, 0, B.steps.length, true, true).then((r) => { bDone = true; return r; });
   for (let t = 0; t < 400 && !bDone; t++) {
-    const { rows } = await pg.admin.query(`SELECT wait_event_type FROM pg_stat_activity WHERE pid = $1`, [bPid]);
+    const { rows } = await admin.query(`SELECT wait_event_type FROM pg_stat_activity WHERE pid = $1`, [lane.bPid]);
     if (rows[0]?.wait_event_type === "Lock") break;
     await sleep(2);
   }
@@ -644,6 +649,22 @@ async function runPair(A: Actor, B: Actor, k: number): Promise<Finding[]> {
   if (rest) out.push({ a: A.name, k, at: rest.at, b: B.name, code: rest.code, who: "A", message: rest.message });
   if (bRes) out.push({ a: A.name, k, at: bRes.at, b: B.name, code: bRes.code, who: "B", message: bRes.message });
   return out;
+}
+
+type Run = { A: Actor; B: Actor; k: number };
+/** Every pause point of A, its end included. */
+const everyPause = (A: Actor, B: Actor): Run[] => Array.from({ length: A.steps.length + 1 }, (_, k) => ({ A, B, k }));
+/** Runs them all, each lane taking the next one; the findings per run, in the order given. */
+async function runAll(runs: Run[]): Promise<Finding[][]> {
+  const found: Finding[][] = new Array(runs.length);
+  let next = 0;
+  await Promise.all(lanes.map(async (lane) => {
+    while (next < runs.length) {
+      const i = next++;
+      found[i] = await runPair(runs[i].A, runs[i].B, runs[i].k, lane);
+    }
+  }));
+  return found;
 }
 
 /** Pairs the database order alone can't make safe, which the restore fence (layer 1) keeps apart:
@@ -656,17 +677,17 @@ async function sweep(v: Variant, only?: (a: Actor, b: Actor) => boolean): Promis
   const list = actors(v);
   const findings: Finding[] = [], fencedFindings: Finding[] = [];
   let runs = 0, fencedRuns = 0;
+  const all: Run[] = [];
   for (const A of list) {
     for (const B of list) {
       if (A.restore && B.restore) continue; // never run: the fence runs one restore at a time, server-wide
       if (only && !only(A, B)) continue;
-      const f = fenced(A, B);
-      for (let k = 0; k <= A.steps.length; k++) {
-        const r = await runPair(A, B, k);
-        if (f) { fencedRuns++; fencedFindings.push(...r); } else { runs++; findings.push(...r); }
-      }
+      all.push(...everyPause(A, B));
     }
   }
+  (await runAll(all)).forEach((r, i) => {
+    if (fenced(all[i].A, all[i].B)) { fencedRuns++; fencedFindings.push(...r); } else { runs++; findings.push(...r); }
+  });
   return { runs, findings, fencedRuns, fencedFindings };
 }
 
@@ -720,13 +741,19 @@ beforeAll(async () => {
   await lockDirectoryMeta(recorder);
   await lockAddresses(recorder);
   realFirstRunMetaLocks = meta;
-  for (let i = 0; i < 2; i++) {
-    const c = new Client({ connectionString: process.env.DATABASE_URL });
-    await c.connect();
-    await c.query(`SET deadlock_timeout = '20ms'; SET lock_timeout = '4s'; SET statement_timeout = '10s'`);
-    conns.push(c);
+  const urls = [pg.url, ...await pg.copies(LANES - 1)];
+  for (const [i, connectionString] of urls.entries()) {
+    const open = async () => {
+      const c = new Client({ connectionString });
+      await c.connect();
+      conns.push(c);
+      return c;
+    };
+    const a = await open(), b = await open();
+    for (const c of [a, b]) await c.query(`SET deadlock_timeout = '20ms'; SET lock_timeout = '4s'; SET statement_timeout = '10s'`);
+    lanes.push({ admin: i === 0 ? pg.admin : await open(), a, b, bPid: (await b.query(`SELECT pg_backend_pid() AS p`)).rows[0].p });
   }
-  bPid = (await conns[1].query(`SELECT pg_backend_pid() AS p`)).rows[0].p;
+  bPid = lanes[0].bPid;
 }, 180_000);
 
 afterAll(async () => {
@@ -829,14 +856,8 @@ describe("card #612 S3a: lock order, every pair at every pause point", () => {
 
 describe("card #753 slice C (card #760): the ready flip and a directory migration lock in one order", () => {
   async function pairs(A: Actor, Bs: Actor[]): Promise<{ runs: number; findings: Finding[] }> {
-    const findings: Finding[] = [];
-    let runs = 0;
-    for (const B of Bs) {
-      for (const [x, y] of [[A, B], [B, A]]) {
-        for (let k = 0; k <= x.steps.length; k++) { runs++; findings.push(...await runPair(x, y, k)); }
-      }
-    }
-    return { runs, findings };
+    const all = Bs.flatMap((B) => [...everyPause(A, B), ...everyPause(B, A)]);
+    return { runs: all.length, findings: (await runAll(all)).flat() };
   }
   it("the harness finds the 0.688.0 deadlock: the old flip against the migration", async () => {
     const { findings } = await pairs(dirMigrationActor(), [oldFlipActor()]);
@@ -895,14 +916,9 @@ describe("card #753 slice D2: a company restore's directory transaction and eras
     for (const st of restore.steps) expect(st.sql).not.toMatch(/\$\d/); // every parameter filled
     const erases = actors("r5").filter((a) => a.name.startsWith("erase"));
     expect(erases.length).toBeGreaterThanOrEqual(3);
-    const findings: Finding[] = [];
-    let runs = 0;
-    for (const B of erases) {
-      for (const [x, y] of [[restore, B], [B, restore]]) {
-        for (let k = 0; k <= x.steps.length; k++) { runs++; findings.push(...await runPair(x, y, k)); }
-      }
-    }
-    expect(runs).toBeGreaterThan(60);
+    const all = erases.flatMap((B) => [...everyPause(restore, B), ...everyPause(B, restore)]);
+    const findings = (await runAll(all)).flat();
+    expect(all.length).toBeGreaterThan(60);
     expect(findings.map(describeFinding)).toEqual([]);
   }, 600_000);
 });
@@ -945,16 +961,12 @@ function firstRunDirectoryWithList(): Actor {
 
 describe("card #613 slice 2: the other servers' writes and the logins restores", () => {
   it("an add and an edit against both logins restores and against each other, both start orders, every pause point: no finding", async () => {
-    await pg.admin.query(`INSERT INTO yosched_dir."other_servers" ("id", "name", "address", "updatedAt") VALUES ('os-harness', 'H', 'https://harness.example.com', now()) ON CONFLICT DO NOTHING`);
+    for (const { admin } of lanes) await admin.query(`INSERT INTO yosched_dir."other_servers" ("id", "name", "address", "updatedAt") VALUES ('os-harness', 'H', 'https://harness.example.com', now()) ON CONFLICT DO NOTHING`);
     const add = otherServerWriter("add"), edit = otherServerWriter("edit");
-    const findings: Finding[] = [];
-    let runs = 0;
-    for (const [A, B] of [[add, replaceDirectoryWithList()], [edit, replaceDirectoryWithList()], [add, firstRunDirectoryWithList()], [edit, firstRunDirectoryWithList()], [add, add], [add, edit]] as const) {
-      for (const [x, y] of [[A, B], [B, A]]) {
-        for (let k = 0; k <= x.steps.length; k++) { runs++; findings.push(...await runPair(x, y, k)); }
-      }
-    }
-    expect(runs).toBeGreaterThan(100);
+    const all: Run[] = [];
+    for (const [A, B] of [[add, replaceDirectoryWithList()], [edit, replaceDirectoryWithList()], [add, firstRunDirectoryWithList()], [edit, firstRunDirectoryWithList()], [add, add], [add, edit]] as const) all.push(...everyPause(A, B), ...everyPause(B, A));
+    const findings = (await runAll(all)).flat();
+    expect(all.length).toBeGreaterThan(100);
     expect(findings.map(describeFinding)).toEqual([]);
   }, 600_000);
 });
@@ -1002,21 +1014,17 @@ describe("card #613 slice 3a: freezing a company for its move", () => {
   }, 60_000);
 
   it("freeze and unfreeze against every writer and both logins restores, both start orders, every pause point: no finding outside the fence", async () => {
-    await pg.admin.query(`INSERT INTO yosched_dir."other_servers" ("id", "name", "address", "updatedAt") VALUES ('os-harness', 'H', 'https://harness.example.com', now()) ON CONFLICT DO NOTHING`);
+    for (const { admin } of lanes) await admin.query(`INSERT INTO yosched_dir."other_servers" ("id", "name", "address", "updatedAt") VALUES ('os-harness', 'H', 'https://harness.example.com', now()) ON CONFLICT DO NOTHING`);
     expect(realFirstRunMetaLocks.map((x) => x.label)).toEqual(expect.arrayContaining(['yosched_dir."schedules" IN EXCLUSIVE', 'yosched_dir."companies" IN EXCLUSIVE']));
     const started = Date.now();
     const moving = (x: Actor) => x.name === "freezeCompany" || x.name === "unfreezeCompany" || x.name === "new schedule flip";
     const { runs, findings, fencedRuns, fencedFindings } = await sweep("r5", (a, b) => moving(a) || moving(b));
-    const extra: Finding[] = [];
-    let extraRuns = 0;
+    const more: Run[] = [];
     for (const A of [freezeActor("r5"), unfreezeActor("r5")]) {
-      for (const B of [replaceDirectoryWithList(), firstRunDirectoryWithList()]) {
-        for (const [x, y] of [[A, B], [B, A]]) {
-          for (let k = 0; k <= x.steps.length; k++) { extraRuns++; extra.push(...await runPair(x, y, k)); }
-        }
-      }
+      for (const B of [replaceDirectoryWithList(), firstRunDirectoryWithList()]) more.push(...everyPause(A, B), ...everyPause(B, A));
     }
-    console.log(`card #613 3a: ${runs + extraRuns} runs in ${Math.round((Date.now() - started) / 1000)} s; fenced only: ${fencedRuns} runs, ${fencedFindings.length} findings`);
+    const extra = (await runAll(more)).flat();
+    console.log(`card #613 3a: ${runs + more.length} runs in ${Math.round((Date.now() - started) / 1000)} s; fenced only: ${fencedRuns} runs, ${fencedFindings.length} findings`);
     expect(runs).toBeGreaterThan(500);
     expect([...findings.filter((f) => !secondErase(f)), ...extra].map(describeFinding)).toEqual([]);
   }, 900_000);

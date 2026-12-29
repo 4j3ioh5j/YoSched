@@ -31,6 +31,10 @@ export type TestPg = {
   newClient(): Client;
   /** Run SQL with search_path set to one schema. */
   inSchema(schema: string, sql: string, params?: unknown[]): Promise<import("pg").QueryResult>;
+  /** Copies of the database as it is now, on the same private server, for work that can run side by side.
+   *  Returns their connection strings. `admin` reconnects: a database is copied with nobody in it, so any
+   *  client a test opened itself must be closed first. */
+  copies(n: number): Promise<string[]>;
   stop(): Promise<void>;
   /** Card #785: the server's data folder (yosched-pg-<owner pid>-XXXXXX), removed by stop(). */
   dataDir: string;
@@ -63,7 +67,7 @@ export async function startTestPg(schemas: string[], migrated: string[] = schema
     .replace(/^CREATE SCHEMA IF NOT EXISTS "public";$/m, "");
   const { REQUIRED_MIGRATION } = await import("@/lib/schema-version");
 
-  const admin = pg.getPgClient("ys");
+  let admin = pg.getPgClient("ys");
   await admin.connect();
   await admin.query(`CREATE SCHEMA yosched_dir; SET search_path = yosched_dir;`);
   const dirMigrations = path.join(ROOT, "prisma/dir/migrations");
@@ -82,13 +86,27 @@ export async function startTestPg(schemas: string[], migrated: string[] = schema
 
   const url = `postgresql://t612:t612@127.0.0.1:${port}/ys`;
   return {
-    admin,
+    get admin() { return admin; },
     url,
     dataDir,
     newClient: () => pg.getPgClient("ys"),
     async inSchema(schema, sql, params = []) {
       await admin.query(`SET search_path = ${schema}`);
       try { return await admin.query(sql, params); } finally { await admin.query(`SET search_path = public`); }
+    },
+    async copies(n) {
+      await admin.end();
+      const maintenance = pg.getPgClient("postgres");
+      await maintenance.connect();
+      const names = Array.from({ length: n }, (_, i) => `ys_${i + 1}`);
+      try {
+        for (const name of names) await maintenance.query(`CREATE DATABASE ${name} TEMPLATE ys`);
+      } finally {
+        await maintenance.end();
+        admin = pg.getPgClient("ys");
+        await admin.connect();
+      }
+      return names.map((name) => `postgresql://t612:t612@127.0.0.1:${port}/${name}`);
     },
     async stop() {
       await admin.end().catch(() => {});
