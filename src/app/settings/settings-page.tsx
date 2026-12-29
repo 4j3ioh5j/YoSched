@@ -1592,7 +1592,7 @@ function ShiftTypesSection({ shifts, onShiftsChange: setShifts, pushUndo, initia
                 <input disabled={!canEdit} type="checkbox" checked={editingShift.weekendPaired} onChange={(e) => updateField(editingShift.id, "weekendPaired", e.target.checked)} className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" />
               </FieldRow>
               {editingShift.weekendPaired && (
-                <FieldRow label="Count a paired weekend as" description={`${pairedWeekendText(editingShift.id, shifts)} An attached holiday is part of the one shift; under Two shifts it adds a third. Not in use yet: the auto-scheduler follows this from a coming update.`}>
+                <FieldRow label="Count a paired weekend as" description={`${pairedWeekendText(editingShift.id, shifts)} An attached holiday is part of the one shift; under Two shifts it adds a third.`}>
                   <PairedWeekendCountField value={editingShift.pairedWeekendCount ?? 1} disabled={!canEdit} onChange={(n) => updateField(editingShift.id, "pairedWeekendCount", n)} />
                 </FieldRow>
               )}
@@ -1619,16 +1619,16 @@ function ShiftTypesSection({ shifts, onShiftsChange: setShifts, pushUndo, initia
               <FieldRow label="Keep counts even across months" description={`Each month this shift is shared out evenly first, as usual. Among people within ${tuning.evenBandCalls} shift${tuning.evenBandCalls === 1 ? "" : "s"} of each other this month (Settings › Scheduler tuning), whoever is owed most from earlier months (since the date under Settings › Scheduling › Scheduled shift share) goes first: a tie-break only. People are owed a share only of days they could have worked it, and new staff start level.`}>
                 <input disabled={!canEdit} type="checkbox" checked={!!editingShift.evenAcrossMonths} onChange={(e) => updateField(editingShift.id, "evenAcrossMonths", e.target.checked)} className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" />
               </FieldRow>
-              <FieldRow label="Limit to FTE share" description="Nobody is given more than their share of this shift. Shares follow FTE among the people who can work it, adjusted for leave, and part shares carry over to the next month. Only a day nobody else can cover goes over it. Approved requests and hand-entered shifts always stand, and count. Not in use yet: the auto-scheduler follows this from a coming update.">
+              <FieldRow label="Limit to FTE share" description="Nobody is given more than their share of this shift. Shares follow FTE among the people who can work it, adjusted for leave, and part shares carry over to the next month. Only a day nobody else can cover goes over it. Approved requests and hand-entered shifts always stand, and count.">
                 <input disabled={!canEdit} type="checkbox" checked={!!editingShift.shareLimit} onChange={(e) => updateField(editingShift.id, "shareLimit", e.target.checked)} className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" />
               </FieldRow>
               {(editingShift.shareLimit || editingShift.shareWithShiftId) && (
-                <FieldRow label="Count together with" description="The two shifts are shared out as one load: working one leaves less of the other. Set it on one of the two. Not in use yet: the auto-scheduler follows this from a coming update.">
+                <FieldRow label="Count together with" description="The two shifts are shared out as one load: working one leaves less of the other. Set it on one of the two.">
                   <ShareWithField shiftId={editingShift.id} shifts={shifts} disabled={!canEdit} onChange={(v) => updateField(editingShift.id, "shareWithShiftId", v)} />
                 </FieldRow>
               )}
               {editingShift.shareLimit && (
-                <FieldRow label="Requests can go over the share" description="On: a pending request for this shift is placed even when it takes the person over their share. Off: it stays pending, with a note that says why. Requests count toward the share either way. Not in use yet: the auto-scheduler follows this from a coming update.">
+                <FieldRow label="Requests can go over the share" description="On: a pending request for this shift is placed even when it takes the person over their share. Off: it stays pending, with a note that says why. Requests count toward the share either way.">
                   <input disabled={!canEdit} type="checkbox" checked={editingShift.shareRequestsOver ?? true} onChange={(e) => updateField(editingShift.id, "shareRequestsOver", e.target.checked)} className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" />
                 </FieldRow>
               )}
@@ -4196,7 +4196,7 @@ function SchedulingPrefsSection({ initial, shiftTypes }: { initial: SchedulingPr
           <label className="flex items-start gap-3">
             <input
               type="checkbox"
-              disabled={!canEdit}
+              disabled={!canEdit || beatStatus === "saving"}
               checked={prefs.requestsBeatWeekdays}
               onChange={(e) => canEdit && saveRequestsBeatWeekdays(e.target.checked)}
               className="mt-0.5 rounded border-slate-600 w-4 h-4 disabled:opacity-50"

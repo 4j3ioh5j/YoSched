@@ -60,13 +60,11 @@ async function handlePOST(req: NextRequest) {
   if (gapErr) return NextResponse.json({ error: gapErr }, { status: 400 });
 
   // Card #1261: undoing a delete re-creates the old row; a shift it was counted together with may be gone by now.
-  const shareWith = data.shareWithShiftId
-    ? await prisma.shiftType.findUnique({ where: { id: data.shareWithShiftId }, select: { id: true } })
-    : null;
-
-  const maxSort = await prisma.shiftType.aggregate({ _max: { sortOrder: true } });
-  const created = await prisma.shiftType.create({
-    data: {
+  // It is checked in the transaction that creates the row, which holds it, so a delete can't land in between.
+  const created = await prisma.$transaction(async (tx) => {
+    const shareWith = data.shareWithShiftId && !(await shareLinkError(tx, "", data)) ? data.shareWithShiftId : null;
+    const maxSort = await tx.shiftType.aggregate({ _max: { sortOrder: true } });
+    return tx.shiftType.create({ data: {
       name: data.name,
       code: data.code,
       defaultHours: data.defaultHours ?? 8,
@@ -90,7 +88,7 @@ async function handlePOST(req: NextRequest) {
       spreadGroup: typeof data.spreadGroup === "string" ? normalizeSpreadGroup(data.spreadGroup) : "", // card #854: Main
       evenAcrossMonths: data.evenAcrossMonths ?? false,
       shareLimit: data.shareLimit ?? false, // card #1261
-      shareWithShiftId: shareWith?.id ?? null,
+      shareWithShiftId: shareWith,
       shareRequestsOver: data.shareRequestsOver ?? true,
       pairedWeekendCount: data.pairedWeekendCount ?? 1,
       minGapDays: data.minGapDays ?? null,
@@ -102,7 +100,7 @@ async function handlePOST(req: NextRequest) {
       hotkey: data.hotkey ?? null,
       dedicatedColumn: data.dedicatedColumn ?? false,
       boldOnSchedule: data.boldOnSchedule ?? false,
-    },
+    } });
   });
 
   // Card #75: a new shift is granted to nobody. Who may get it (and which employment types give

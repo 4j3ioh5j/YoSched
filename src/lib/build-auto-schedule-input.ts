@@ -175,7 +175,7 @@ export async function buildAutoScheduleInput(
   // Card #203: read-only context for "Keep counts even across months" and the spacing check.
   const isoDay = (d: Date): string => d.toISOString().split("T")[0];
   const balanceFrom = schedulingPrefsRow?.shiftBalanceFrom ? isoDay(schedulingPrefsRow.shiftBalanceFrom) : null;
-  const evenOn = !!balanceFrom && shiftTypes.some((st) => st.evenAcrossMonths);
+  const evenOn = !!balanceFrom && shiftTypes.some((st) => st.evenAcrossMonths || st.shareLimit); // card #1261: a share limit reads the same days
   const spreadAny = shiftTypes.some((st) => st.spreadOverMonth);
   // Card #260: a minimum gap between two of a shift also reads next month's cells, as far as
   // the largest gap set on any shift.
