@@ -414,6 +414,10 @@ export async function buildAutoScheduleInput(
       spreadOverMonth: st.spreadOverMonth,
       spreadGroup: st.spreadGroup ?? "", // card #854
       evenAcrossMonths: st.evenAcrossMonths,
+      shareLimit: st.shareLimit, // card #1261
+      shareWithShiftId: st.shareWithShiftId,
+      shareRequestsOver: st.shareRequestsOver,
+      pairedWeekendCount: st.pairedWeekendCount,
       minGapDays: st.minGapDays ?? null,
       minGapStrength: st.minGapStrength,
       ignoresWorkingDays: st.ignoresWorkingDays,
@@ -512,6 +516,7 @@ export async function buildAutoScheduleInput(
       pendingRequestMode: parsePendingRequestMode(schedulingPrefsRow?.pendingRequestMode),
       maxLeavePerDay: schedulingPrefsRow?.maxLeavePerDay ?? 0,
       requestConflictPolicy: parseRequestConflictPolicy(schedulingPrefsRow?.requestConflictPolicy),
+      requestsBeatWeekdays: schedulingPrefsRow?.requestsBeatWeekdays ?? false, // card #1261
       shiftShareBasis: parseShiftShareBasis(schedulingPrefsRow?.shiftShareBasis),
       holidayPolicy: parseHolidayPolicy(schedulingPrefsRow?.holidayPolicy),
       holidayUsualWeekdayPct: schedulingPrefsRow?.holidayUsualWeekdayPct ?? DEFAULT_HOLIDAY_USUAL_WEEKDAY_PCT, // card #349

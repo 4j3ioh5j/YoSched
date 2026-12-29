@@ -1,7 +1,7 @@
 // Card #854: a backup made before spacing groups existed still restores; the two new columns
 // then take their defaults (every marked shift in Main, a 3-day gap between groups), which is
 // exactly the old behavior. A new backup carries them like any other column (the catalog is
-// read from the live database).
+// read from the live database). Card #1261's columns (sharing by FTE) follow the same rule.
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -14,11 +14,16 @@ const catalog: Catalog = [
     { name: "id", nullable: false, hasDefault: false },
     { name: "spreadOverMonth", nullable: false, hasDefault: true },
     { name: "spreadGroup", nullable: false, hasDefault: true },
+    { name: "shareLimit", nullable: false, hasDefault: true },
+    { name: "shareWithShiftId", nullable: true, hasDefault: false },
+    { name: "shareRequestsOver", nullable: false, hasDefault: true },
+    { name: "pairedWeekendCount", nullable: false, hasDefault: true },
   ], fks: [], uniques: [] },
   { name: "scheduling_preferences", columns: [
     { name: "id", nullable: false, hasDefault: true },
     { name: "spreadRadiusDays", nullable: false, hasDefault: true },
     { name: "spreadMixGapDays", nullable: false, hasDefault: true },
+    { name: "requestsBeatWeekdays", nullable: false, hasDefault: true },
   ], fks: [], uniques: [] },
 ];
 const payload = (withNew: boolean): BackupPayload => ({
@@ -27,8 +32,8 @@ const payload = (withNew: boolean): BackupPayload => ({
   tables: {
     groups: [{ id: "g1", permissions: ["users:edit", "groups:edit", "data:backup"] }],
     users: [{ id: "u1", groupId: "g1", isActive: true }],
-    shift_types: [{ id: "st-orc", spreadOverMonth: true, ...(withNew ? { spreadGroup: "ORC only" } : {}) }],
-    scheduling_preferences: [{ id: "default", spreadRadiusDays: 14, ...(withNew ? { spreadMixGapDays: 5 } : {}) }],
+    shift_types: [{ id: "st-orc", spreadOverMonth: true, ...(withNew ? { spreadGroup: "ORC only", shareLimit: true, shareWithShiftId: "st-gone", shareRequestsOver: false, pairedWeekendCount: 2 } : {}) }],
+    scheduling_preferences: [{ id: "default", spreadRadiusDays: 14, ...(withNew ? { spreadMixGapDays: 5, requestsBeatWeekdays: true } : {}) }],
   },
 });
 
@@ -43,6 +48,16 @@ describe("backups and spacing groups (card #854)", () => {
     const sql = readFileSync(path.join(__dirname, "../../../prisma/migrations/20261229000000_spread_group_854/migration.sql"), "utf8");
     expect(sql).toMatch(/ALTER TABLE "shift_types" ADD COLUMN "spreadGroup" TEXT NOT NULL DEFAULT '';/);
     expect(sql).toMatch(/ALTER TABLE "scheduling_preferences" ADD COLUMN "spreadMixGapDays" INTEGER NOT NULL DEFAULT 3;/);
+  });
+  it("card #1261's migration gives its columns defaults that mean off", () => {
+    const sql = readFileSync(path.join(__dirname, "../../../prisma/migrations/20270110000000_fte_share_1261/migration.sql"), "utf8");
+    expect(sql.match(/^ALTER TABLE .*$/gm)).toEqual([
+      `ALTER TABLE "shift_types" ADD COLUMN "shareLimit" BOOLEAN NOT NULL DEFAULT false;`,
+      `ALTER TABLE "shift_types" ADD COLUMN "shareWithShiftId" TEXT;`,
+      `ALTER TABLE "shift_types" ADD COLUMN "shareRequestsOver" BOOLEAN NOT NULL DEFAULT true;`,
+      `ALTER TABLE "shift_types" ADD COLUMN "pairedWeekendCount" INTEGER NOT NULL DEFAULT 1;`,
+      `ALTER TABLE "scheduling_preferences" ADD COLUMN "requestsBeatWeekdays" BOOLEAN NOT NULL DEFAULT false;`,
+    ]);
   });
   it("the restore inserts only the columns each row carries", () => {
     const engine = readFileSync(path.join(__dirname, "../backup/engine.ts"), "utf8");

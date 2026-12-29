@@ -12,6 +12,8 @@ import {
   parseActivationWorked, parseActivationNever, parseActivationNewHire,
 } from "@/lib/shift-activation";
 import { SHIFT_TYPE_EDITABLE_FIELDS, shiftFieldsError, normalizeShiftFields } from "@/lib/shift-type-fields";
+import { lockEligibility } from "@/lib/eligibility-write";
+import { shareLinkError } from "@/lib/shift-share-link";
 import { gated } from "@/lib/write-gate";
 
 async function handleGET(req: NextRequest) {
@@ -57,17 +59,27 @@ async function handlePOST(req: NextRequest) {
   }
   try {
     const result = await prisma.$transaction(
-      (tx) => applyActivation(tx, { shiftTypeId: id, version, autoSchedulable, eligibleStaffIds, defaultEmploymentTypeIds, shiftData }),
+      async (tx) => {
+        if (shiftData.shareWithShiftId) { // card #1261: "Count together with" names an existing shift
+          await lockEligibility(tx); // first, as in applyActivation
+          const linkErr = await shareLinkError(tx, id, shiftData as Record<string, unknown>);
+          if (linkErr) throw new ShareLinkInvalid(linkErr);
+        }
+        return applyActivation(tx, { shiftTypeId: id, version, autoSchedulable, eligibleStaffIds, defaultEmploymentTypeIds, shiftData });
+      },
       { timeout: 15_000, maxWait: 10_000 },
     );
     if (!result) return NextResponse.json({ error: "Shift type not found" }, { status: 404 });
     const updated = await prisma.shiftType.findUnique({ where: { id } });
     return NextResponse.json({ shift: updated, inverse: result.inverse, state: result.state });
   } catch (e) {
+    if (e instanceof ShareLinkInvalid) return NextResponse.json({ error: e.message }, { status: 400 });
     if (e instanceof ActivationStale) return NextResponse.json({ error: e.message, reason: "stale" }, { status: 409 });
     throw e;
   }
 }
+
+class ShareLinkInvalid extends Error {}
 
 export const GET = gated(handleGET);
 export const POST = gated(handlePOST);

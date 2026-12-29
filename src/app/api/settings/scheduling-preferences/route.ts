@@ -37,7 +37,7 @@ async function handlePUT(req: NextRequest) {
   const { error } = await getSession("settings:edit");
   if (error) return error;
   const body = await req.json();
-  const { prefer3DayWeekends, prefer4DayWeekends, preferSequentialOff, dateFormat, maxLeavePerDay, pendingRequestMode, requestConflictPolicy, approvalConflictPolicy, defaultOffStrategyOrder, defaultLiveScope, staffColumnOrder, specialColumnOrder, shiftShareBasis, holidayPolicy, leaveHoursPolicy, activationWorkedDefault, activationNeverDefault, activationNewHireDefault, shiftBalanceFrom, holidayShiftId, holidayUsualWeekdayPct, printWeekendColor, printHolidayColor, screenHolidayColor, printHeader, printFooter, printFontFamily, printFontSize, splitDateDayColumns, dateColumnFormat, dayColumnFormat, printPayPeriodLabels, printPaperSize, printPdfFont, printMarginHundredthsIn, printUdWidthMode, printUdWidthHundredths, printUdColumnWidths, exportFileName, exportFileNameMonth, exportFileNameRange, autoVersionMode, requestArchiveDays, archiveLeaveMetBy } = body;
+  const { prefer3DayWeekends, prefer4DayWeekends, preferSequentialOff, dateFormat, maxLeavePerDay, pendingRequestMode, requestConflictPolicy, approvalConflictPolicy, defaultOffStrategyOrder, defaultLiveScope, staffColumnOrder, specialColumnOrder, shiftShareBasis, holidayPolicy, leaveHoursPolicy, activationWorkedDefault, activationNeverDefault, activationNewHireDefault, shiftBalanceFrom, holidayShiftId, holidayUsualWeekdayPct, printWeekendColor, printHolidayColor, screenHolidayColor, printHeader, printFooter, printFontFamily, printFontSize, splitDateDayColumns, dateColumnFormat, dayColumnFormat, printPayPeriodLabels, printPaperSize, printPdfFont, printMarginHundredthsIn, printUdWidthMode, printUdWidthHundredths, printUdColumnWidths, exportFileName, exportFileNameMonth, exportFileNameRange, autoVersionMode, requestArchiveDays, archiveLeaveMetBy, requestsBeatWeekdays } = body;
   // Card #203: "Count shifts from" — a YYYY-MM-DD date, or null to clear. Strictly validated.
   const balanceFromValid = shiftBalanceFrom === null || (typeof shiftBalanceFrom === "string" && /^\d{4}-\d{2}-\d{2}$/.test(shiftBalanceFrom) && !Number.isNaN(Date.parse(shiftBalanceFrom + "T00:00:00Z")) && new Date(shiftBalanceFrom + "T00:00:00Z").toISOString().startsWith(shiftBalanceFrom));
   if (shiftBalanceFrom !== undefined && !balanceFromValid) {
@@ -68,6 +68,9 @@ async function handlePUT(req: NextRequest) {
   }
   if (shiftShareBasis !== undefined && !isShiftShareBasis(shiftShareBasis)) {
     return NextResponse.json({ error: `shiftShareBasis must be one of ${SHIFT_SHARE_BASES.join(", ")}` }, { status: 400 });
+  }
+  if (requestsBeatWeekdays !== undefined && typeof requestsBeatWeekdays !== "boolean") { // card #1261
+    return NextResponse.json({ error: "requestsBeatWeekdays must be true or false" }, { status: 400 });
   }
   if (holidayUsualWeekdayPct !== undefined && !isHolidayUsualWeekdayPct(holidayUsualWeekdayPct)) {
     return NextResponse.json({ error: "holidayUsualWeekdayPct must be a whole number from 0 to 100" }, { status: 400 });
@@ -256,6 +259,7 @@ async function handlePUT(req: NextRequest) {
       ...(offOrder !== undefined && { defaultOffStrategyOrder: offOrder }),
       ...(isLiveScope(defaultLiveScope) && { defaultLiveScope }),
       ...(isShiftShareBasis(shiftShareBasis) && { shiftShareBasis }),
+      ...(typeof requestsBeatWeekdays === "boolean" && { requestsBeatWeekdays }),
       ...(isHolidayPolicy(holidayPolicy) && { holidayPolicy }),
       ...(isHolidayUsualWeekdayPct(holidayUsualWeekdayPct) && { holidayUsualWeekdayPct }),
       ...(isLeavePolicy(leaveHoursPolicy) && { leaveHoursPolicy }),
@@ -286,6 +290,7 @@ async function handlePUT(req: NextRequest) {
       ...(offOrder !== undefined && { defaultOffStrategyOrder: offOrder }),
       ...(isLiveScope(defaultLiveScope) && { defaultLiveScope }),
       ...(isShiftShareBasis(shiftShareBasis) && { shiftShareBasis }),
+      ...(typeof requestsBeatWeekdays === "boolean" && { requestsBeatWeekdays }),
       ...(isHolidayPolicy(holidayPolicy) && { holidayPolicy }),
       ...(isHolidayUsualWeekdayPct(holidayUsualWeekdayPct) && { holidayUsualWeekdayPct }),
       ...(isLeavePolicy(leaveHoursPolicy) && { leaveHoursPolicy }),

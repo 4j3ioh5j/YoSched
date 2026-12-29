@@ -67,6 +67,11 @@ export type ScheduleShiftType = {
   // Card #203: "Keep counts even across months" — the running balance (cells since the
   // department's shiftBalanceFrom) shares this shift out; earlier months only break ties.
   evenAcrossMonths?: boolean;
+  // Card #1261: sharing by FTE (settings only so far: nothing in the engine reads them yet).
+  shareLimit?: boolean; // "Limit to FTE share"
+  shareWithShiftId?: string | null; // "Count together with" (see shareGroupIds)
+  shareRequestsOver?: boolean; // a request may go over the share (missing = yes)
+  pairedWeekendCount?: number; // a paired weekend is 1 (default) or 2 of the share
   // Card #260: for one person, at least this many days between two of this shift (days in a
   // row are one stretch). null/absent = off. "rule" = Hard (never closer), else Prefer.
   minGapDays?: number | null;
@@ -208,6 +213,7 @@ type SchedulingPreferences = {
   pendingRequestMode?: PendingRequestMode; // how to treat PENDING requests; default "off"
   maxLeavePerDay?: number; // soft cap on staff away per day; 0/undefined = no cap (warn-only)
   requestConflictPolicy?: RequestConflictPolicy; // forced-request contention resolution; default "reconcile"
+  requestsBeatWeekdays?: boolean; // card #1261: a shift request can use a day outside the person's usual weekdays
   shiftShareBasis?: ShiftShareBasis; // split of a scheduled shift's slots across eligible staff: "fte" (default) | "head"
   holidayPolicy?: HolidayPolicy; // who is owed HOL on a holiday: "entitlement" (default) | "fill" (legacy) | "none"
   holidayUsualWeekdayPct?: number; // card #349: a part-timer is owed HOL on a weekday they worked at least this % of the last 26 weeks (0 = everyone available, the old rule; default 60)

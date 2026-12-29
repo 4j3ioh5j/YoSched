@@ -8,6 +8,7 @@ import { conditionsReference } from "@/lib/print-conditions";
 import { lockEligibility } from "@/lib/eligibility-write";
 import { SHIFT_TYPE_EDITABLE_FIELDS as EDITABLE_FIELDS, sanitizePrintBg, shiftFieldsError, normalizeShiftFields } from "@/lib/shift-type-fields";
 import { normalizeSpreadGroup } from "@/lib/spread-groups";
+import { shareLinkError, shareLinkedCode } from "@/lib/shift-share-link";
 import { gated } from "@/lib/write-gate";
 
 async function handlePUT(req: NextRequest) {
@@ -37,11 +38,15 @@ async function handlePUT(req: NextRequest) {
 
   // Card #75: autoSchedulable is part of the activation version, so a plain save that changes it
   // takes the eligibility lock like every other writer the activation panel compares against.
-  const updated = await prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     if ("autoSchedulable" in updateData) await lockEligibility(tx);
-    return tx.shiftType.update({ where: { id }, data: updateData });
+    // Card #1261: "Count together with" names an existing shift, checked in the same transaction.
+    const linkErr = await shareLinkError(tx, id, data);
+    if (linkErr) return { linkErr };
+    return { updated: await tx.shiftType.update({ where: { id }, data: updateData }) };
   });
-  return NextResponse.json(updated);
+  if ("linkErr" in result) return NextResponse.json({ error: result.linkErr }, { status: 400 });
+  return NextResponse.json(result.updated);
 }
 
 async function handlePOST(req: NextRequest) {
@@ -53,6 +58,11 @@ async function handlePOST(req: NextRequest) {
   }
   const gapErr = shiftFieldsError(data);
   if (gapErr) return NextResponse.json({ error: gapErr }, { status: 400 });
+
+  // Card #1261: undoing a delete re-creates the old row; a shift it was counted together with may be gone by now.
+  const shareWith = data.shareWithShiftId
+    ? await prisma.shiftType.findUnique({ where: { id: data.shareWithShiftId }, select: { id: true } })
+    : null;
 
   const maxSort = await prisma.shiftType.aggregate({ _max: { sortOrder: true } });
   const created = await prisma.shiftType.create({
@@ -79,6 +89,10 @@ async function handlePOST(req: NextRequest) {
       spreadOverMonth: data.spreadOverMonth ?? false,
       spreadGroup: typeof data.spreadGroup === "string" ? normalizeSpreadGroup(data.spreadGroup) : "", // card #854: Main
       evenAcrossMonths: data.evenAcrossMonths ?? false,
+      shareLimit: data.shareLimit ?? false, // card #1261
+      shareWithShiftId: shareWith?.id ?? null,
+      shareRequestsOver: data.shareRequestsOver ?? true,
+      pairedWeekendCount: data.pairedWeekendCount ?? 1,
       minGapDays: data.minGapDays ?? null,
       minGapStrength: data.minGapStrength ?? "preference",
       ignoresWorkingDays: data.ignoresWorkingDays ?? false,
@@ -152,7 +166,20 @@ async function handleDELETE(req: NextRequest) {
     );
   }
 
-  await prisma.shiftType.delete({ where: { id } });
+  // Card #1261: another shift counted together with this one. Checked in the
+  // delete's own transaction.
+  const linkedCode = await prisma.$transaction(async (tx) => {
+    const code = await shareLinkedCode(tx, id);
+    if (code === null) await tx.shiftType.delete({ where: { id } });
+    return code;
+  });
+  if (linkedCode !== null) {
+    const st = await prisma.shiftType.findUnique({ where: { id }, select: { code: true } });
+    return NextResponse.json(
+      { error: `Cannot delete: ${linkedCode} is counted together with ${st?.code ?? "this shift"}. Remove it there first.`, reason: "share-linked" },
+      { status: 409 },
+    );
+  }
   return NextResponse.json({ ok: true });
 }
 

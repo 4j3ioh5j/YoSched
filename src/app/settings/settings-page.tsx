@@ -27,6 +27,7 @@ import { HOLIDAY_POLICIES, type HolidayPolicy, isHolidayCreditShift, isHolidayUs
 import { holidayRulesVersion } from "@/lib/holiday-rules-db";
 import { buildHolidayGroups, RULE_OFFSET_MIN, RULE_OFFSET_MAX, RULE_NAME_MAX, type HolidayRuleSpec } from "@/lib/holiday-rules";
 import { createLatestWriter, type LatestWriter } from "@/lib/latest-writer";
+import { PairedWeekendCountField, ShareWithField, pairedWeekendText } from "./fte-share-fields";
 import { SpacingGroupField } from "./spacing-group-field";
 import { TUNING_DEFAULTS, WEEKDAY_NAMES, isWeekendDow, readTuning, tuningError, tuningNeedsSave, weekendLabel, weekendSecondDow, type SchedulerTuning, type TuningKey } from "@/lib/scheduler-tuning";
 import { LEAVE_POLICIES, type LeavePolicy } from "@/lib/leave-policy";
@@ -113,6 +114,10 @@ type ShiftType = {
   spreadOverMonth?: boolean;
   spreadGroup?: string; // card #854: '' = Main
   evenAcrossMonths?: boolean;
+  shareLimit?: boolean; // card #1261: sharing by FTE
+  shareWithShiftId?: string | null;
+  shareRequestsOver?: boolean;
+  pairedWeekendCount?: number;
   minGapDays?: number | null; // card #260
   minGapStrength?: string; // "rule" | "preference"
   ignoresWorkingDays: boolean;
@@ -168,6 +173,7 @@ type SchedulingPrefs = {
   archiveLeaveMetBy: ArchiveLeaveRule;
   defaultOffStrategyOrder: string[];
   defaultLiveScope: LiveScope;
+  requestsBeatWeekdays: boolean; // card #1261
   shiftShareBasis: ShiftShareBasis;
   holidayPolicy: HolidayPolicy;
   holidayUsualWeekdayPct: number; // card #349
@@ -1263,7 +1269,8 @@ function ShiftTypesSection({ shifts, onShiftsChange: setShifts, pushUndo, initia
             const created = await res.json();
             // Card #75: a re-created shift always comes back with Auto-schedule off (the server
             // forces it); turning it on again opens the panel that chooses who gets it.
-            const back = { ...deleted, id: created.id, autoSchedulable: !!created.autoSchedulable };
+            // Card #1261: the server drops "Count together with" when that shift is gone by now.
+            const back = { ...deleted, id: created.id, autoSchedulable: !!created.autoSchedulable, shareWithShiftId: created.shareWithShiftId ?? null };
             setShifts((cur) => [...cur, back]);
             setLastSaved((cur) => [...cur, back]);
           },
@@ -1313,6 +1320,10 @@ function ShiftTypesSection({ shifts, onShiftsChange: setShifts, pushUndo, initia
         spreadOverMonth: created.spreadOverMonth ?? false,
         spreadGroup: created.spreadGroup ?? "",
         evenAcrossMonths: created.evenAcrossMonths ?? false,
+        shareLimit: created.shareLimit ?? false,
+        shareWithShiftId: created.shareWithShiftId ?? null,
+        shareRequestsOver: created.shareRequestsOver ?? true,
+        pairedWeekendCount: created.pairedWeekendCount ?? 1,
         minGapDays: created.minGapDays ?? null,
         minGapStrength: created.minGapStrength ?? "preference",
         ignoresWorkingDays: created.ignoresWorkingDays ?? false,
@@ -1580,6 +1591,11 @@ function ShiftTypesSection({ shifts, onShiftsChange: setShifts, pushUndo, initia
               <FieldRow label="Pair the two weekend days" description={`Assign the same person to both ${WEEKDAY_NAMES[tuning.weekendStartDow]} and ${WEEKDAY_NAMES[weekendSecondDow(tuning.weekendStartDow)]} when filling this shift on weekends`}>
                 <input disabled={!canEdit} type="checkbox" checked={editingShift.weekendPaired} onChange={(e) => updateField(editingShift.id, "weekendPaired", e.target.checked)} className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" />
               </FieldRow>
+              {editingShift.weekendPaired && (
+                <FieldRow label="Count a paired weekend as" description={`${pairedWeekendText(editingShift.id, shifts)} An attached holiday is part of the one shift; under Two shifts it adds a third. Not in use yet: the auto-scheduler follows this from a coming update.`}>
+                  <PairedWeekendCountField value={editingShift.pairedWeekendCount ?? 1} disabled={!canEdit} onChange={(n) => updateField(editingShift.id, "pairedWeekendCount", n)} />
+                </FieldRow>
+              )}
               <FieldRow label="Pair with leading or following holiday" description={`When ${weekendLabel(tuning.weekendStartDow)} are paired, also assign the same person to an adjacent holiday (the ${WEEKDAY_NAMES[(tuning.weekendStartDow + 6) % 7]} before or ${WEEKDAY_NAMES[(tuning.weekendStartDow + 2) % 7]} after) so a 3-day holiday weekend is covered by one staff member`}>
                 <input disabled={!canEdit || !editingShift.weekendPaired} type="checkbox" checked={editingShift.holidayWeekendPaired} onChange={(e) => updateField(editingShift.id, "holidayWeekendPaired", e.target.checked)} className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" />
               </FieldRow>
@@ -1603,6 +1619,19 @@ function ShiftTypesSection({ shifts, onShiftsChange: setShifts, pushUndo, initia
               <FieldRow label="Keep counts even across months" description={`Each month this shift is shared out evenly first, as usual. Among people within ${tuning.evenBandCalls} shift${tuning.evenBandCalls === 1 ? "" : "s"} of each other this month (Settings › Scheduler tuning), whoever is owed most from earlier months (since the date under Settings › Scheduling › Scheduled shift share) goes first: a tie-break only. People are owed a share only of days they could have worked it, and new staff start level.`}>
                 <input disabled={!canEdit} type="checkbox" checked={!!editingShift.evenAcrossMonths} onChange={(e) => updateField(editingShift.id, "evenAcrossMonths", e.target.checked)} className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" />
               </FieldRow>
+              <FieldRow label="Limit to FTE share" description="Nobody is given more than their share of this shift. Shares follow FTE among the people who can work it, adjusted for leave, and part shares carry over to the next month. Only a day nobody else can cover goes over it. Approved requests and hand-entered shifts always stand, and count. Not in use yet: the auto-scheduler follows this from a coming update.">
+                <input disabled={!canEdit} type="checkbox" checked={!!editingShift.shareLimit} onChange={(e) => updateField(editingShift.id, "shareLimit", e.target.checked)} className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" />
+              </FieldRow>
+              {(editingShift.shareLimit || editingShift.shareWithShiftId) && (
+                <FieldRow label="Count together with" description="The two shifts are shared out as one load: working one leaves less of the other. Set it on one of the two. Not in use yet: the auto-scheduler follows this from a coming update.">
+                  <ShareWithField shiftId={editingShift.id} shifts={shifts} disabled={!canEdit} onChange={(v) => updateField(editingShift.id, "shareWithShiftId", v)} />
+                </FieldRow>
+              )}
+              {editingShift.shareLimit && (
+                <FieldRow label="Requests can go over the share" description="On: a pending request for this shift is placed even when it takes the person over their share. Off: it stays pending, with a note that says why. Requests count toward the share either way. Not in use yet: the auto-scheduler follows this from a coming update.">
+                  <input disabled={!canEdit} type="checkbox" checked={editingShift.shareRequestsOver ?? true} onChange={(e) => updateField(editingShift.id, "shareRequestsOver", e.target.checked)} className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" />
+                </FieldRow>
+              )}
               <FieldRow label="Can be assigned on days off" description="Allow this shift to be assigned even on a staff's non-working days (e.g., weekend call)">
                 <input disabled={!canEdit} type="checkbox" checked={editingShift.ignoresWorkingDays} onChange={(e) => updateField(editingShift.id, "ignoresWorkingDays", e.target.checked)} className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" />
               </FieldRow>
@@ -3727,6 +3756,27 @@ function SchedulingPrefsSection({ initial, shiftTypes }: { initial: SchedulingPr
     }
   }
 
+  // Card #1261: a shift request can use a day outside the person's usual weekdays.
+  const [beatStatus, setBeatStatus] = useState<SaveStatus>("idle");
+  async function saveRequestsBeatWeekdays(value: boolean) {
+    const prev = prefs.requestsBeatWeekdays;
+    setPrefs((p) => ({ ...p, requestsBeatWeekdays: value }));
+    setBeatStatus("saving");
+    try {
+      const res = await fetch("/api/settings/scheduling-preferences", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ requestsBeatWeekdays: value }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      setBeatStatus("saved");
+      setTimeout(() => setBeatStatus("idle"), 2000);
+    } catch {
+      setPrefs((p) => ({ ...p, requestsBeatWeekdays: prev }));
+      setBeatStatus("error");
+    }
+  }
+
   const MODE_LABELS: Record<PendingRequestMode, { label: string; hint: string }> = {
     off: { label: "Only approved", hint: "Ignore pending requests entirely" },
     soft: { label: "As preferences", hint: "Honor pending as soft nudges (never hard blocks)" },
@@ -4140,6 +4190,27 @@ function SchedulingPrefsSection({ initial, shiftTypes }: { initial: SchedulingPr
               </button>
             ))}
           </div>
+        </div>
+
+        <div className="pt-2 border-t border-slate-700/50">
+          <label className="flex items-start gap-3">
+            <input
+              type="checkbox"
+              disabled={!canEdit}
+              checked={prefs.requestsBeatWeekdays}
+              onChange={(e) => canEdit && saveRequestsBeatWeekdays(e.target.checked)}
+              className="mt-0.5 rounded border-slate-600 w-4 h-4 disabled:opacity-50"
+            />
+            <span>
+              <span className="block text-sm font-medium text-slate-200">A request can use a day outside the person&apos;s usual weekdays</span>
+              <span className="block text-xs text-slate-400">
+                On: when someone asks for a shift on a weekday their availability normally leaves out, the auto-scheduler may still give it to them. Leave, eligibility, limits and follow rules still apply. Not in use yet: the auto-scheduler follows this from a coming update.
+                {beatStatus === "saving" && <span className="ml-2 text-slate-500">Saving…</span>}
+                {beatStatus === "saved" && <span className="ml-2 text-emerald-400">Saved</span>}
+                {beatStatus === "error" && <span className="ml-2 text-rose-400">Failed</span>}
+              </span>
+            </span>
+          </label>
         </div>
 
         <div className="pt-2 border-t border-slate-700/50">

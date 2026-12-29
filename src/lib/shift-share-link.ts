@@ -1,0 +1,63 @@
+// Card #1261: the settings that share a shift out by FTE, on the shift type:
+//   shareLimit          "Limit to FTE share"
+//   shareWithShiftId    "Count together with": the two shifts are one load. The group is every shift linked
+//                       to another in either direction, so the link is set on one of them only.
+//   shareRequestsOver   "Requests can go over the share"
+//   pairedWeekendCount  "Count a paired weekend as": 1 or 2
+// The link is an id with no foreign key: writes check it here, and readers ignore one that is gone.
+import type { Prisma } from "@/generated/prisma/client";
+
+/** The error to answer 400 with, or null. Only checks the keys that are present. */
+export function shareFieldsError(data: Record<string, unknown>): string | null {
+  for (const [key, label] of [["shareLimit", "Limit to FTE share"], ["shareRequestsOver", "Requests can go over the share"]] as const) {
+    if (key in data && typeof data[key] !== "boolean") return `${label} must be on or off`;
+  }
+  if ("shareWithShiftId" in data && data.shareWithShiftId !== null && (typeof data.shareWithShiftId !== "string" || data.shareWithShiftId === "")) {
+    return "Count together with must be a shift or nothing";
+  }
+  if ("pairedWeekendCount" in data && data.pairedWeekendCount !== 1 && data.pairedWeekendCount !== 2) {
+    return "Count a paired weekend as must be One shift or Two shifts";
+  }
+  return null;
+}
+
+/**
+ * Checks "Count together with" inside the transaction that writes it: not the shift itself, and a shift
+ * that exists. The linked row is held (FOR KEY SHARE) until the write commits, so it can't be deleted in
+ * between. Takes no lock when the link is absent or empty.
+ */
+export async function shareLinkError(tx: Prisma.TransactionClient, shiftId: string, data: Record<string, unknown>): Promise<string | null> {
+  const link = data.shareWithShiftId;
+  if (typeof link !== "string") return null;
+  if (link === shiftId) return "A shift can't be counted together with itself";
+  const rows = await tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "shift_types" WHERE "id" = ${link} FOR KEY SHARE`;
+  return rows.length > 0 ? null : "The shift to count together with no longer exists. Reload the page and choose again.";
+}
+
+/**
+ * For a delete: locks the shift's row, then returns the code of a shift that is counted together with
+ * it, or null. A save adding such a link at the same moment is either seen here or finds the shift gone.
+ */
+export async function shareLinkedCode(tx: Prisma.TransactionClient, shiftId: string): Promise<string | null> {
+  await tx.$queryRaw`SELECT "id" FROM "shift_types" WHERE "id" = ${shiftId} FOR UPDATE`;
+  const linked = await tx.shiftType.findFirst({ where: { shareWithShiftId: shiftId, id: { not: shiftId } }, orderBy: { code: "asc" }, select: { code: true } });
+  return linked?.code ?? null;
+}
+
+type ShareShift = { id: string; shareWithShiftId?: string | null };
+
+/** The other shifts counted as one load with this one (links in either direction, followed through). */
+export function shareGroupIds(shiftId: string, shifts: readonly ShareShift[]): string[] {
+  const ids = new Set(shifts.map((s) => s.id));
+  const near = new Map<string, Set<string>>();
+  const join = (a: string, b: string) => near.set(a, (near.get(a) ?? new Set<string>()).add(b));
+  for (const s of shifts) {
+    if (!s.shareWithShiftId || s.shareWithShiftId === s.id || !ids.has(s.shareWithShiftId)) continue;
+    join(s.id, s.shareWithShiftId);
+    join(s.shareWithShiftId, s.id);
+  }
+  const seen = new Set([shiftId]);
+  for (const id of seen) for (const n of near.get(id) ?? []) seen.add(n); // a Set grows while it is walked
+  seen.delete(shiftId);
+  return shifts.filter((s) => seen.has(s.id)).map((s) => s.id);
+}

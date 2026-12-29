@@ -106,6 +106,14 @@ model ShiftType {
   schedulePriority   Int?
   weekendPaired      Boolean  @default(false)
   evenAcrossMonths   Boolean  @default(false) // card #203: share it out by the running balance since schedulingPreferences.shiftBalanceFrom (earlier months only break ties)
+  // Card #1261: sharing by FTE. shareLimit = nobody is given more than their share of this shift;
+  // shareWithShiftId = counted as one load together with that shift (an id with no FK: the app checks
+  // it and the engine ignores one that is gone); shareRequestsOver = a request may go over the share;
+  // pairedWeekendCount = a paired weekend is 1 or 2 of the share.
+  shareLimit         Boolean  @default(false)
+  shareWithShiftId   String?
+  shareRequestsOver  Boolean  @default(true)
+  pairedWeekendCount Int      @default(1)
   spreadOverMonth    Boolean  @default(false) // card #178: for each person, marked shifts are spread across the weeks (within their spacing group)
   spreadGroup        String   @default("") // card #854: the spacing group of a marked shift ('' = Main; key = trimmed, case-blind; see src/lib/spread-groups.ts)
   minGapDays         Int? // card #260: at least N days between two of this shift for one person (null = off)
@@ -453,6 +461,7 @@ model SchedulingPreferences {
   requestArchiveDays      Int     @default(0)
   archiveLeaveMetBy       String  @default("any-off")
   shiftBalanceFrom        DateTime? @db.Date // card #203: first day "Keep counts even across months" counts (null = each run on its own)
+  requestsBeatWeekdays    Boolean  @default(false) // card #1261: a shift request can use a day outside the person's usual weekdays ("every week" availability rules)
   shiftShareBasis         String   @default("fte") // auto-scheduler split of a scheduled shift's slots across eligible staff: "fte" (proportional to FTE) | "head" (equal per person) — see src/lib/shift-share.ts
   holidayShiftId          String?  // card #207: the shift credited on a holiday (leave, counts toward FTE); linked by id, never by code. null = none chosen
   holidayShift            ShiftType? @relation("holidayShift", fields: [holidayShiftId], references: [id], onDelete: SetNull)

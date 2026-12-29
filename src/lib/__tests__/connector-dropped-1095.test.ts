@@ -42,6 +42,10 @@ describe("card #1095: dropping the connector tables and settings (real Postgres)
     await add("kept", "ready", "NULL");
     await add("gone", "erased", "now()"); // an erased schedule: its row stays, its schema is gone
     for (const sql of originalSql) await pg.inSchema("s_ref", sql);
+    // The harness records only the build's newest migration; this one is in every live schedule's ledger too.
+    for (const s of ["public", "s_kept"]) {
+      await q(`INSERT INTO ${s}._prisma_migrations (id, checksum, migration_name, finished_at, applied_steps_count) VALUES ('drop1095', 'x', $1, now(), 1)`, [NAME]);
+    }
   }, 240_000);
 
   afterAll(async () => { await pg?.stop(); }, 180_000);

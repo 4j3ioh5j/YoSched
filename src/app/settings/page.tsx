@@ -87,6 +87,7 @@ export default async function Settings() {
       ? parseOffStrategyOrder(schedulingPrefsRow.defaultOffStrategyOrder, leaveShiftIds)
       : [...DEFAULT_OFF_STRATEGY_ORDER],
     defaultLiveScope: parseLiveScope(schedulingPrefsRow?.defaultLiveScope),
+    requestsBeatWeekdays: schedulingPrefsRow?.requestsBeatWeekdays ?? false, // card #1261
     shiftShareBasis: parseShiftShareBasis(schedulingPrefsRow?.shiftShareBasis),
     holidayPolicy: parseHolidayPolicy(schedulingPrefsRow?.holidayPolicy),
     holidayUsualWeekdayPct: schedulingPrefsRow?.holidayUsualWeekdayPct ?? DEFAULT_HOLIDAY_USUAL_WEEKDAY_PCT, // card #349
@@ -135,6 +136,10 @@ export default async function Settings() {
           spreadOverMonth: st.spreadOverMonth,
           spreadGroup: st.spreadGroup, // card #854
           evenAcrossMonths: st.evenAcrossMonths,
+          shareLimit: st.shareLimit, // card #1261
+          shareWithShiftId: st.shareWithShiftId,
+          shareRequestsOver: st.shareRequestsOver,
+          pairedWeekendCount: st.pairedWeekendCount,
           minGapDays: st.minGapDays,
           minGapStrength: st.minGapStrength,
           ignoresWorkingDays: st.ignoresWorkingDays,
