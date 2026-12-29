@@ -1,5 +1,5 @@
 // Card #1261: the settings that share a shift out by FTE, on the shift type:
-//   shareLimit          "Limit to FTE share"
+//   shareLimit          "Share by FTE" (a goal since card #1264; the column keeps its first name)
 //   shareWithShiftId    "Count together with": the two shifts are one load. The group is every shift linked
 //                       to another in either direction, so the link is set on one of them only.
 //   shareRequestsOver   "Requests can go over the share"
@@ -9,7 +9,7 @@ import type { Prisma } from "@/generated/prisma/client";
 
 /** The error to answer 400 with, or null. Only checks the keys that are present. */
 export function shareFieldsError(data: Record<string, unknown>): string | null {
-  for (const [key, label] of [["shareLimit", "Limit to FTE share"], ["shareRequestsOver", "Requests can go over the share"]] as const) {
+  for (const [key, label] of [["shareLimit", "Share by FTE"], ["shareRequestsOver", "Requests can go over the share"]] as const) {
     if (key in data && typeof data[key] !== "boolean") return `${label} must be on or off`;
   }
   if ("shareWithShiftId" in data && data.shareWithShiftId !== null && (typeof data.shareWithShiftId !== "string" || data.shareWithShiftId === "")) {

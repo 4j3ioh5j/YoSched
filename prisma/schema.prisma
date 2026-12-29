@@ -106,7 +106,7 @@ model ShiftType {
   schedulePriority   Int?
   weekendPaired      Boolean  @default(false)
   evenAcrossMonths   Boolean  @default(false) // card #203: share it out by the running balance since schedulingPreferences.shiftBalanceFrom (earlier months only break ties)
-  // Card #1261: sharing by FTE. shareLimit = nobody is given more than their share of this shift;
+  // Card #1261: sharing by FTE. shareLimit = "Share by FTE": the share ranks people and is a goal, not a cap (card #1264);
   // shareWithShiftId = counted as one load together with that shift (an id with no FK: the app checks
   // it and the engine ignores one that is gone); shareRequestsOver = a request may go over the share;
   // pairedWeekendCount = a paired weekend is 1 or 2 of the share.

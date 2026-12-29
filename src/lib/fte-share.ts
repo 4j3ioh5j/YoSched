@@ -1,4 +1,4 @@
-// Card #1261: a person's share of a load of shifts ("Limit to FTE share"). A load is one shift, or the
+// Card #1261: a person's share of a load of shifts ("Share by FTE"). A load is one shift, or the
 // shifts counted together (shareGroupIds). Like the balance of card #203 it is a pure function of the
 // cells: balance = got − expected, over the days since the department started counting, so part shares
 // and earlier months carry over by themselves. Two things differ from that balance:

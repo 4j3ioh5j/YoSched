@@ -5,7 +5,7 @@ import type { ScheduleRequestData } from "../schedule-requests";
 import type { ShiftEligibilityRule } from "../shift-eligibility";
 import { withDayCaps, type TestShift } from "./test-day-caps";
 
-// Card #1261: "Limit to FTE share" in the engine. June 2, 2025 is a Monday; no hours targets, so hours never interfere.
+// Cards #1261 and #1264: "Share by FTE" in the engine. June 2, 2025 is a Monday; no hours targets unless a test sets them.
 const every = (d: number) => whenToColumns(legacyPatternToWhen({ dayOfWeek: d, pattern: "every" }));
 const staff = (id: string, o: Partial<ScheduleStaff> = {}): ScheduleStaff => ({
   id, initials: id.toUpperCase(), ftePercentage: 1, fixedHoursPerPp: null, inFairness: true,
@@ -44,7 +44,7 @@ function run({ pendingRequestMode, ...o }: Partial<AutoScheduleInput> & { pendin
   return { r, count, over: r.warnings.filter((w) => w.includes("over their FTE share")) };
 }
 
-describe("a shift limited to the FTE share (card #1261)", () => {
+describe("a shift shared by FTE (cards #1261, #1264)", () => {
   // Owed for the week: 2, 2 and 1.
   const three = () => [staff("half", { ftePercentage: 0.5, shiftEligibilityRules: favors("one") }), staff("a"), staff("b")];
 
@@ -76,6 +76,10 @@ describe("a shift limited to the FTE share (card #1261)", () => {
     const past = [cell("a", "2025-05-19"), cell("a", "2025-05-20"), cell("b", "2025-05-21", "off")];
     const { count } = run({ staff: [staff("a"), staff("b")], historicalAssignments: past, dates: WEEK.slice(0, 4), staffingRequirements: need("one", [1, 2, 3, 4]) });
     expect([count("a", "one"), count("b", "one")]).toEqual([1, 3]); // a is one ahead from May, b one behind
+    // An excess is owed back the same way: two ahead, a gets none of the four.
+    const more = [...past, cell("a", "2025-05-22"), cell("a", "2025-05-23")];
+    const owed = run({ staff: [staff("a"), staff("b")], historicalAssignments: more, dates: WEEK.slice(0, 4), staffingRequirements: need("one", [1, 2, 3, 4]) });
+    expect([owed.count("a", "one"), owed.count("b", "one")]).toEqual([0, 4]);
   });
 
   it("gives someone who is away later their turn before they go", () => {
@@ -144,14 +148,56 @@ describe("a shift limited to the FTE share (card #1261)", () => {
     const LONG = { ...ONE, defaultHours: 12, countsTowardFte: true };
     const TEN = ["2025-06-02", "2025-06-03", "2025-06-04", "2025-06-05", "2025-06-06", "2025-06-09", "2025-06-10", "2025-06-11", "2025-06-12", "2025-06-13"];
     const el = { eligibleShiftTypeIds: ["one", "fill", "off"] };
-    const long = (people: ScheduleStaff[], o: Partial<AutoScheduleInput> = {}) =>
+    const long = (people: ScheduleStaff[], o: Parameters<typeof run>[0] = {}) =>
       run({ staff: people, shiftTypes: [OFF, LONG, FILL], payPeriods: [HPPS[1]], dates: TEN, staffingRequirements: need("one", [1, 3]), ...o });
 
-    it("doesn't give a part-timer a second one to make their hours come out", () => {
-      // 24 h to work and one 12 h shift already held: only another 12 h shift lands on 24, but they are owed 0.36.
-      const { r, count } = long([staff("part", { ...el, ftePercentage: 0.3 }), staff("a", el), staff("b", el), staff("c", el)], { existingAssignments: [{ ...cell("part", "2025-06-02"), isLocked: true }] });
-      expect(count("part", "one")).toBe(0);
+    const needsIt = (over: string[], id: string) => over.filter((w) => w.startsWith(`${id.toUpperCase()}:`) && w.endsWith("they need it for their hours"));
+
+    it("gives a part-timer a second one over the share to make their hours come out, and never more", () => {
+      // 24 h to work and one 12 h shift already held: only another 12 h shift lands on 24, though they are owed 0.36.
+      const { r, count, over } = long([staff("part", { ...el, ftePercentage: 0.3 }), staff("a", el), staff("b", el), staff("c", el)], { existingAssignments: [{ ...cell("part", "2025-06-02"), isLocked: true }] });
+      expect([count("part", "one"), count("part", "fill")]).toEqual([1, 0]);
+      expect(needsIt(over, "part")).toHaveLength(1);
       expect(r.suggestions.filter((s) => s.shiftTypeId === "one")).toHaveLength(3); // the other three days are covered
+    });
+
+    it("finishes over the share a pair whose first shift was last month", () => {
+      const pp = { startDate: "2025-05-25", endDate: "2025-06-07" };
+      const { count, over } = long([staff("part", { ...el, ftePercentage: 0.3 }), staff("a", el), staff("b", el), staff("c", el)], {
+        payPeriods: [{ ...pp, targetHours: 80 }], balancePayPeriods: [{ startDate: "2025-05-11", endDate: "2025-05-24" }, pp], dates: WEEK,
+        existingAssignments: [{ ...cell("part", "2025-05-30"), isLocked: true }], historicalAssignments: ["a", "b", "c"].map((id) => cell(id, "2025-05-30", "off")),
+      });
+      expect([count("part", "one"), count("part", "fill")]).toEqual([1, 0]); // 24 of 24 h
+      expect(needsIt(over, "part")).toHaveLength(1);
+    });
+
+    it("gives a whole pair over the share to someone whose open days can't reach their hours with fill shifts", () => {
+      // 40 h on four days: 32 h of fill, or two long shifts and two fill. Everyone's pair is over a share here.
+      const four = [1, 3].map((d) => ({ type: "available" as const, strength: "rule" as const, ...every(d) }));
+      const pair = (o: Partial<ScheduleStaff>) => long([staff("few", { ...el, ftePercentage: 0.5, ...o }), ...["a", "b", "c", "d"].map((id) => staff(id, el))]);
+      const { count, over } = pair({ availabilityRules: four });
+      expect([count("few", "one"), count("few", "fill")]).toEqual([2, 2]);
+      expect(needsIt(over, "few")).toHaveLength(1);
+      expect(pair({}).count("few", "one")).toBe(0); // with every day open, fill days reach the hours
+    });
+
+    it("keeps a pending request over the share pending when the person's hours don't need it", () => {
+      const asks: ScheduleRequestData[] = ["2025-06-02", "2025-06-04"].map((d, i) => ({ id: `r${i}`, staffId: "half", startDate: d, endDate: d, kind: "REQUEST_SHIFT", shiftTypeIds: ["one"], leaveShiftTypeId: null, strength: "hard", status: "pending" }));
+      const { count, over } = long([staff("half", { ...el, ftePercentage: 0.3 }), staff("a", el), staff("b", el)], {
+        shiftTypes: [OFF, { ...LONG, defaultHours: 16, shareRequestsOver: false }, FILL], scheduleRequests: asks, pendingRequestMode: "full",
+      });
+      expect(count("half", "one")).toBe(1);
+      expect(over).toContain("HALF: request for ONE on 2025-06-04 stays pending — it would take them over their FTE share");
+    });
+
+    it("goes over the share with fill days only up to the target", () => {
+      // The fill shift itself is shared: a very small part of it is owed, so a second day is over.
+      const days = (hours: number) => long([staff("tiny", { ...el, ftePercentage: 0.05, fixedHoursPerPp: hours }), staff("a", el), staff("b", el)], {
+        shiftTypes: [OFF, LONG, { ...FILL, shareLimit: true }], staffingRequirements: [],
+      });
+      expect(days(16).count("tiny", "fill")).toBe(2);
+      expect(needsIt(days(16).over, "tiny")).toHaveLength(1);
+      expect(days(14).count("tiny", "fill")).toBe(1); // 8 of 14 h: a second day would be 2 h past the target
     });
 
     it("judges a pair of long shifts whole", () => {
@@ -161,15 +207,18 @@ describe("a shift limited to the FTE share (card #1261)", () => {
       expect(over).toEqual([]);
     });
 
-    it("counts both sides of an exchange when the hours repair swaps two people's shifts", () => {
-      // Three days, one 16 h ONE each. part is owed 0.9 and holds one, 8 h short: a second would leave them 1.1 over.
+    it("goes over the share in an hours repair only when no exchange inside the share reaches the hours", () => {
+      // Three days, one 16 h shift each. part is owed 0.9 and holds one, 8 h short: a second would leave them 1.1 over.
       const fixed = (id: string, ftePercentage: number, fixedHoursPerPp: number) => staff(id, { ...el, ftePercentage, fixedHoursPerPp });
-      const swap = (shareLimit: boolean) => long([fixed("part", 0.3, 40), fixed("b", 0.35, 20), fixed("c", 0.35, 20)], {
-        shiftTypes: [OFF, { ...LONG, defaultHours: 16, shareLimit }, FILL], dates: TEN.slice(0, 3), staffingRequirements: need("one", [1, 2, 3]),
+      const ALT = { ...LONG, id: "alt", code: "ALT", name: "alt", defaultHours: 16, shareLimit: false };
+      const swap = (alt: boolean) => long([fixed("part", 0.3, 40), fixed("b", 0.35, 20), fixed("c", 0.35, 20)].map((p) => ({ ...p, eligibleShiftTypeIds: ["one", "alt", "fill", "off"] })), {
+        shiftTypes: [OFF, { ...LONG, defaultHours: 16 }, ALT, FILL], dates: TEN.slice(0, 3), staffingRequirements: alt ? [...need("one", [1, 3]), ...need("alt", [2])] : need("one", [1, 2, 3]),
         existingAssignments: [{ ...cell("part", "2025-06-02"), isLocked: true }],
       });
-      expect(swap(true).count("part", "one")).toBe(0);
-      expect(swap(false).count("part", "one")).toBe(1);
+      const only = swap(false), other = swap(true);
+      expect(only.count("part", "one")).toBe(1);
+      expect(needsIt(only.over, "part")).toHaveLength(1);
+      expect([other.count("part", "one"), other.count("part", "alt")]).toEqual([0, 1]);
     });
   });
 

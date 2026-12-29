@@ -11,7 +11,7 @@ import { buildHolidayGroups, type HolidayRuleSpec, type HolidayGroup, type Holid
 import { couldWorkOn, excessLeaveDays, type LeavePolicy } from "./leave-policy";
 import { parseHoursPolicy, type HoursPolicy } from "./autogen-hours-policy";
 import { tallyBalances, sharesOf, spacingLoad, spacingChange, addDays, targetPayPeriods, type BalanceTally } from "./shift-balance";
-import { raisesExcess, ShareLedger, type CellChange } from "./fte-share";
+import { isOverShare, raisesExcess, ShareLedger, type CellChange } from "./fte-share";
 import { shareGroupIds } from "./shift-share-link";
 import { spreadGroupKey } from "./spread-groups";
 import { closingPairBlock, secondDayHolders, type ClosingCell, type ClosingInput, type ClosingWorld } from "./closing-weekend";
@@ -71,7 +71,7 @@ export type ScheduleShiftType = {
   // department's shiftBalanceFrom) shares this shift out; earlier months only break ties.
   evenAcrossMonths?: boolean;
   // Card #1261: sharing by FTE; the math is in fte-share.ts, the engine asks it through shareRefuses, exchangeOverShare and groupOverShare.
-  shareLimit?: boolean; // "Limit to FTE share"
+  shareLimit?: boolean; // "Share by FTE"
   shareWithShiftId?: string | null; // "Count together with" (see shareGroupIds)
   shareRequestsOver?: boolean; // a request may go over the share (missing = yes)
   pairedWeekendCount?: number; // a paired weekend is 1 (default) or 2 of the share
@@ -1533,6 +1533,10 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     return true;
   }
 
+  // Card #1261: shifts with "Share by FTE". Set up before assign(), which the leave step calls first.
+  const limitedIds = new Set(shiftTypes.filter((s) => s.shareLimit).map((s) => s.id));
+  // Steps that place a shift for a reason of their own: a request, a standing or required shift, leave, a holiday rule, a minimum.
+  const PLACED_FOR_ITSELF = new Set(["request-leave", LEAVE_OFF_STEP, "request-shift", "request-tentative", "standing", "follower", "off", "holiday", "holiday-rule", "min-target"]);
   function assign(
     staffId: string,
     date: string,
@@ -1546,6 +1550,10 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     const key = `${staffId}:${date}`;
     const existing = grid.get(key);
     if (existing && !isFillableOffCell(existing)) return;
+    if (!PLACED_FOR_ITSELF.has(step) && limitedIds.has(shiftType.id) && overShare(staffId, [[staffId, date, shiftType.id]])) {
+      const p = activeStaff.find((x) => x.id === staffId);
+      if (p && !hasUnmetMinimum(p, shiftType, date) && (shiftType.id === fillShift?.id || needsForHours(p, shiftType, [date]))) noteOverForHours(staffId, shiftType, date);
+    }
     grid.set(key, { shiftTypeId: shiftType.id, code: shiftType.code, locked: false, noCount, step });
     suggestions.push({
       staffId,
@@ -2111,8 +2119,6 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
   // The picker and both hours repairs rank this month's balance first; the carried part
   // only breaks ties, so earlier months never flood anyone within a month.
   const evenIds = new Set(shiftTypes.filter((s) => s.evenAcrossMonths).map((s) => s.id));
-  // Card #1261: shifts with "Limit to FTE share".
-  const limitedIds = new Set(shiftTypes.filter((s) => s.shareLimit).map((s) => s.id));
   const balanceMonth = ((): string => {
     if (writableFrom) return writableFrom.slice(0, 7);
     const n = new Map<string, number>();
@@ -2235,11 +2241,12 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     grid.onChange?.(date);
   }
 
-  // ── Card #1261: "Limit to FTE share" ──
+  // ── Card #1261: "Share by FTE" ──
   // One balance per load (a limited shift and the shifts counted together with it): got − expected
   // since shiftBalanceFrom. The run's days count what is required, so a share is known before the
-  // month is filled. A placement of a limited shift that would leave the person a whole shift or
-  // more over is refused (overShare); the few paths that may go over say so (`overShare: true`).
+  // month is filled. Card #1264: the share is a goal. It ranks people, and it refuses a placement that would
+  // leave someone a whole shift or more over (overShare) only while nothing else asks for that placement: not
+  // when their hours need it (needsForHours, shareWaived), and not on the paths that say `overShare: true`.
   // Each calendar month of the run has its own balance: its days, and what carries over from before it. The
   // days of the next month that come along with a whole pay period never add to this month's share.
   type ShareLoad = { ids: ReadonlySet<string>; months: ReadonlyMap<string, ShareLedger> };
@@ -2298,13 +2305,72 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     }
     return false;
   }
-  /** The share limit's answer for placing `st` on these days together. A person's own HARD minimum beats it. */
-  function shareRefuses(p: ScheduleStaff, st: ScheduleShiftType, on: readonly string[]): boolean {
-    return limitedIds.size > 0 && overShare(p.id, shareChanges(p.id, st, on)) && !on.some((d) => hasUnmetMinimum(p, st, d));
+  /**
+   * The share's answer for placing `st` on these days together. A person's own HARD minimum beats it, and so do
+   * their hours (needsForHours) unless the caller only follows a wish (`forWish`: a preferred minimum).
+   */
+  function shareRefuses(p: ScheduleStaff, st: ScheduleShiftType, on: readonly string[], forWish = false): boolean {
+    return limitedIds.size > 0 && !shareWaived && overShare(p.id, shareChanges(p.id, st, on)) && !on.some((d) => hasUnmetMinimum(p, st, d))
+      && (forWish || !needsForHours(p, st, on));
+  }
+  // Card #1264: true only while the hours repairs run again with the share left out.
+  let shareWaived = false;
+  /** A shift whose length only fits whole fill days in groups: how many make a group (1 = any number fits). */
+  function groupSizeOf(st: ScheduleShiftType): number {
+    const fillHrs = fillShift ? fillShift.defaultHours : 0;
+    const extra = fillHrs > 0 ? st.defaultHours - fillHrs : 0;
+    return extra > 0 ? fillHrs / gcd(extra, fillHrs) : 1;
+  }
+  /**
+   * Card #1264: does the person need `st` on these days for their hours? Only for a shift that comes in groups, and
+   * only when the days keep them within target. Then: they hold part of a group in this pay period and the days
+   * complete it, or fill days alone (on these days and every other day still open to them) can't reach the target.
+   * What they hold on these days now is left out, so the answer is the same before and after the days are written.
+   */
+  function needsForHours(p: ScheduleStaff, st: ScheduleShiftType, on: readonly string[]): boolean {
+    const size = groupSizeOf(st), pp = findPPForDate(on[0]);
+    if (!fillShift || size <= 1 || !st.countsTowardFte || !pp || on.some((d) => d < pp.startDate || d > pp.endDate)) return false;
+    const target = targetFor(p, pp);
+    if (!(target > 0)) return false;
+    const mine = new Set(on), spec = followerBySource.get(st.id);
+    let now = pendingHolidayHours(p, pp, on), held = 0, open = 0, add = 0, asFill = 0;
+    for (const { d } of ppDays(pp)) {
+      if (mine.has(d)) {
+        const next = nextDate(d);
+        add += countedHrs(p.id, st, d);
+        asFill += countedHrs(p.id, fillShift, d);
+        if (spec?.scope === "each_day" && next <= pp.endDate && !mine.has(next) && followerBlock(p.id, d, st) === null) add += countedHrs(p.id, spec.follower, next);
+        continue;
+      }
+      const cell = grid.get(`${p.id}:${d}`), has = cell && !isFillableOffCell(cell) ? stById.get(cell.shiftTypeId) : undefined;
+      if (has) now += countedHrs(p.id, has, d);
+      else if (!holidaySet.has(d) && eligibleShiftSets.get(p.id)?.has(fillShift.id) && isAvailable(p, d, fillShift, { overShare: true })) open += countedHrs(p.id, fillShift, d);
+      if (has?.id === st.id) held++;
+    }
+    if (now + add > target + 1e-6) return false;
+    return (held % size !== 0 && (held + on.length) % size === 0) || now + open + asFill < target - 1e-6;
+  }
+  // Card #1264: engine placements that went over the share for someone's hours, `${staffId}|${shiftId}` → dates. Said
+  // once at the end (warnOverForHours) for those still there. A coverage placement says it itself (warnOverShare).
+  const overForHours = new Map<string, Set<string>>();
+  const saidOver = new Set<string>();
+  function noteOverForHours(staffId: string, st: ScheduleShiftType, date: string): void {
+    if (!limitedIds.has(st.id) || saidOver.has(`${staffId}|${st.id}|${date}`)) return;
+    const key = `${staffId}|${st.id}`;
+    overForHours.set(key, (overForHours.get(key) ?? new Set<string>()).add(date));
+  }
+  function warnOverForHours(): void {
+    for (const [key, noted] of overForHours) {
+      const [staffId, stId] = key.split("|"), p = activeStaff.find((x) => x.id === staffId)!;
+      const still = [...noted].filter((d) => cellShiftAt(staffId, d) === stId && isOverShare(shareLoadOf(stId)?.months.get(monthOf(d))?.balance(staffId) ?? 0)).sort();
+      if (still.length > 0) warnings.push(`${p.initials}: ${stById.get(stId)!.code} on ${still.join("/")} is over their FTE share — they need it for their hours`);
+    }
   }
   /** Called just before a coverage placement: says so when it takes the person over their share. */
   function warnOverShare(p: ScheduleStaff, st: ScheduleShiftType, on: readonly string[]): void {
-    if (shareRefuses(p, st, on)) warnings.push(`${p.initials}: ${st.code} on ${on.join("/")} is over their FTE share — nobody within their share could cover it`);
+    if (!shareRefuses(p, st, on)) return;
+    for (const d of on) saidOver.add(`${p.id}|${st.id}|${d}`);
+    warnings.push(`${p.initials}: ${st.code} on ${on.join("/")} is over their FTE share — nobody within their share could cover it`);
   }
   /**
    * Who may cover one short day: (1) within share and hours, (2) for a limited shift, over the share
@@ -2328,6 +2394,17 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       if (raisesExcess(before.get(`${id}|${stId}|${m}`) ?? 0, l.balance(id))) return true;
     }
     return false;
+  }
+  /** Card #1264: how much further over their shares these changes leave people, added up. Only a tie-break of the waived repairs. */
+  function excessRise(changes: readonly CellChange[]): number {
+    if (!shareWaived) return 0;
+    let rise = 0;
+    for (const id of new Set(changes.map((c) => c[0]))) {
+      for (const l of new Set([...limitedIds].flatMap((x) => [...shareLoadOf(x)!.months.values()]))) {
+        rise += Math.max(0, Math.max(0, l.balanceWith(id, changes.filter((c) => c[0] === id))) - Math.max(0, l.balance(id)));
+      }
+    }
+    return Math.round(rise * 1e6) / 1e6;
   }
   /** `st` on these days, with the required follower each brings when that would land: one end state. */
   function shareChanges(staffId: string, st: ScheduleShiftType, on: readonly string[]): CellChange[] {
@@ -3205,8 +3282,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       // evenly into fillHours need to be assigned in groups so the remaining
       // hours are always fill-divisible.
       const fillHrs = fillShift ? fillShift.defaultHours : 0;
-      const extra = fillHrs > 0 ? st.defaultHours - fillHrs : 0;
-      const pairingFactor = (extra > 0) ? fillHrs / gcd(extra, fillHrs) : 1;
+      const pairingFactor = groupSizeOf(st);
 
       if (pairingFactor > 1 && fillShift) {
         // PP-grouped distribution: assign in groups of pairingFactor to ensure
@@ -3262,7 +3338,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
             // Card #260: the gap is judged on the whole group below (a day that's too close alone
             // can be fine next to its partner), so the single-day pre-check leaves it out.
             const provAvailDates = remainDates
-              .filter((d) => isAvailable(chosen, d, st, { skipGap: true, overShare: waiveShare }))
+              .filter((d) => isAvailable(chosen, d, st, { skipGap: true, overShare: true })) // the share is judged on the group (accept)
               .sort((a, b) => a.localeCompare(b));
             const gapBad = (combo: string[]): number => (gapOf(st) ? gapNewBreaks(chosen.id, st, combo) : 0);
             if (provAvailDates.length < size) return null;
@@ -3397,7 +3473,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
           // maximums, the follow rules inside the group, a Hard gap).
           const canTake = (p: ScheduleStaff, combo: string[]): boolean => {
             for (let i = 0; i < combo.length; i++) {
-              if (!isAvailable(p, combo[i], st, { skipGap: true }) || isAtMaximum(p, st, combo[i])) return false;
+              if (!isAvailable(p, combo[i], st, { skipGap: true, overShare: true }) || isAtMaximum(p, st, combo[i])) return false;
               if (violatesFollow(combo.slice(0, i), combo[i])) return false;
             }
             return !(gapHard(st) && gapNewBreaks(p.id, st, combo) > 0) && !shareRefuses(p, st, combo);
@@ -3539,10 +3615,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
               for (const h of holders) {
                 const g = groups.get(h.p.id);
                 if (!g) {
-                  waiveShare = limitedIds.has(st.id); // card #1261: only to say which it was
-                  const byShare = h.lone && waiveShare && completeGroupFor(h.p, remainDates, h.k) !== null;
-                  waiveShare = false;
-                  if (h.lone) warnings.push(`${h.p.initials}: could not finish the ${st.code} pair in PP ${pp.startDate} — ${byShare ? "it would take them over their FTE share" : `no remaining ${st.code} day they can work`}`);
+                  if (h.lone) warnings.push(`${h.p.initials}: could not finish the ${st.code} pair in PP ${pp.startDate} — no remaining ${st.code} day they can work`);
                   continue;
                 }
                 const after = h.left - g.reduce((n, d) => n + finishHrs(h.p, d), 0);
@@ -4055,7 +4128,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
           const added: string[] = [];
           // Card #260: the unit is gap-checked as one block; card #1261: and judged against the share as one,
           // with the units this loop has placed since they were listed.
-          let ok = !hardGapBlocks(staff.id, st, unit) && !shareRefuses(staff, st, unit);
+          let ok = !hardGapBlocks(staff.id, st, unit) && !shareRefuses(staff, st, unit, true);
           for (const d of unit) {
             if (!ok) break;
             // Card #347: a cell taken by an earlier pick of this loop (or the pass) since the units were listed.
@@ -4199,6 +4272,9 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       const dayKey = holidaySet.has(date) ? "holiday" : String(getDow(date));
       return fillPreferredByDay.get(dayKey) ?? 0;
     }
+    // Card #1264: a fill day over the FTE share is a day too; days inside the share are used first (below).
+    const canFillOn = (p: ScheduleStaff, d: string): boolean =>
+      isAvailable(p, d, fillShift!, { overShare: true }) && (holidayPolicy === "fill" || !holidaySet.has(d));
     const fillFraction = (p: ScheduleStaff, pp: PayPeriod, avail: number): number => {
       // Share of `p`'s available days the hours fill will consume (same sizing
       // as the main loop) — the expected contribution of a not-yet-processed
@@ -4288,9 +4364,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
         // scheduled-workday check alone — a fill shift that ignoresWorkingDays would
         // otherwise hand HOL to a staffer that check rejected (Codex #3298). Under
         // "none" no HOL exists at all. Either way fill work never lands on a closed day.
-        const availableDates = ppDates.filter((d) =>
-          isAvailable(staff, d, fillShift) && (holidayPolicy === "fill" || !holidaySet.has(d))
-        );
+        const availableDates = ppDates.filter((d) => canFillOn(staff, d));
 
         // Hour-deviation warnings are deferred to the post-repair audit so they
         // reflect FINAL state — STEP 3b may still close an under-target gap by
@@ -4330,9 +4404,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
             for (const d of availableDates) projected.set(d, fillStaffedCount(d));
             for (let qi = si + 1; qi < sortedStaff.length; qi++) {
               const q = sortedStaff[qi];
-              const qAvail = ppDates.filter((d) =>
-                isAvailable(q, d, fillShift) && (holidayPolicy === "fill" || !holidaySet.has(d))
-              );
+              const qAvail = ppDates.filter((d) => canFillOn(q, d));
               const frac = fillFraction(q, pp, qAvail.length);
               if (frac <= 0) continue;
               for (const d of qAvail) if (projected.has(d)) projected.set(d, projected.get(d)! + frac);
@@ -4404,33 +4476,45 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
         let hours = currentHours;
         let cappedByMax = false;
         let cappedByGap: string | null = null; // card #260: the shift whose Hard gap kept a fill day off
-        let cappedByShare = false;
-        for (const date of fillDates) {
-          if (hours >= target) break;
+        const overTheShare: string[] = []; // card #1264: the chosen days that would go over the FTE share
+        const place = (date: string, over: boolean): void => {
+          if (hours >= target) return;
           const shift = holidayPolicy === "fill" && holidaySet.has(date) && holShift ? holShift : fillShift;
           // Rolling max is date-dependent — skip a capped date, keep trying later
           // ones. A residual shortfall is reported by the post-repair audit.
-          if (isAtMaximum(staff, shift, date)) { cappedByMax = true; continue; }
+          if (isAtMaximum(staff, shift, date)) { cappedByMax = true; return; }
           // Card #260 (Codex #1198): availability was checked before this batch wrote any day.
-          if (hardGapBlocks(staff.id, shift, [date])) { cappedByGap = shift.id; continue; }
-          if (shareRefuses(staff, shift, [date])) { cappedByShare = true; continue; } // card #1261
+          if (hardGapBlocks(staff.id, shift, [date])) { cappedByGap = shift.id; return; }
+          if (!over && shareRefuses(staff, shift, [date])) { overTheShare.push(date); return; }
           const shiftHrs = getShiftHours(staff.id, shift, overrideMap, dayTypeOf(date, holidaySet));
-          // A whole fill shift may overshoot the target; not when over-target is Prohibited.
-          if (!fillMayOvershoot && shift.countsTowardFte && hours + shiftHrs > target) continue;
+          // A whole fill shift may overshoot the target; not when over-target is Prohibited, nor over the FTE share.
+          if ((over || !fillMayOvershoot) && shift.countsTowardFte && hours + shiftHrs > target) return;
           assign(staff.id, date, shift,
             `${shift.code} to fill hours (${hours}/${target}hrs)`,
             "fill", 0.6);
           hours += shiftHrs;
+        };
+        for (const date of fillDates) place(date, false);
+        if (overTheShare.length > 0) {
+          // First the open days left out above that are inside the share (another month's), then over it.
+          const chosen = new Set(fillDates), over = [...overTheShare];
+          for (const date of availableDates) if (!chosen.has(date) && canFillOn(staff, date)) place(date, false);
+          for (const date of over) if (canFillOn(staff, date)) place(date, true);
         }
         if (cappedByMax && hours < target) {
           fillShortfallCause.set(`${staff.id}:${pp.startDate}`, "max");
-        } else if (cappedByShare && hours < target) {
-          fillShortfallCause.set(`${staff.id}:${pp.startDate}`, "share");
         } else if (cappedByGap && hours < target) {
           fillShortfallCause.set(`${staff.id}:${pp.startDate}`, `gap:${cappedByGap}`);
         }
       }
     }
+  }
+
+  /** Card #1264: may a refill give the person the fill shift on this day? Over the FTE share only up to their target. */
+  function canRefill(p: ScheduleStaff, d: string, pp: PayPeriod, target: number): boolean {
+    if (!fillShift) return false;
+    return isAvailable(p, d, fillShift) || (limitedIds.has(fillShift.id) && ppHoursForStaff(p.id, pp) + countedHrs(p.id, fillShift, d) <= target
+      && isAvailable(p, d, fillShift, { overShare: true }));
   }
 
   // Counted FTE hours a shift contributes for a staff on a date (honors the
@@ -4511,14 +4595,19 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     }
     // Card #1261: judged with the cell it replaces gone, so a change inside one load is no rise. A first
     // look only: it doesn't know who gives the shift up. The callers judge both sides (exchangeOverShare, endStateOk).
-    if (overShare(staff.id, [[staff.id, date, st.id]]) && !hasUnmetMinimum(staff, st, date)) return false;
+    if (swapOverShare(staff, st, date, [[staff.id, date, st.id]])) return false;
     return true;
+  }
+
+  /** Would these changes take someone who gets `st` on `date` (further) over a share, with nothing that asks for it? */
+  function swapOverShare(p: ScheduleStaff, st: ScheduleShiftType, date: string, changes: readonly CellChange[]): boolean {
+    return !shareWaived && overShare(p.id, changes) && !hasUnmetMinimum(p, st, date) && !needsForHours(p, st, [date]);
   }
 
   /** Card #1261: would A and B exchanging their shifts on `date` leave either (further) over a share? */
   function exchangeOverShare(A: ScheduleStaff, aSt: ScheduleShiftType, B: ScheduleStaff, bSt: ScheduleShiftType, date: string): boolean {
     const both: CellChange[] = [[A.id, date, bSt.id], [B.id, date, aSt.id]];
-    return (overShare(A.id, both) && !hasUnmetMinimum(A, bSt, date)) || (overShare(B.id, both) && !hasUnmetMinimum(B, aSt, date));
+    return swapOverShare(A, bSt, date, both) || swapOverShare(B, aSt, date, both);
   }
 
   // Would removing one `lostSt` from `staff` (at `date`) drop them below a HARD
@@ -4562,7 +4651,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
           dev.set(p.id, ppHoursForStaff(p.id, pp) - target);
         }
 
-        type Swap = { aId: string; bId: string; date: string; aSt: ScheduleShiftType; bSt: ScheduleShiftType; gain: number; avoid: number; even: [number, number]; spread: [number, number]; pref: number };
+        type Swap = { aId: string; bId: string; date: string; aSt: ScheduleShiftType; bSt: ScheduleShiftType; gain: number; over: number; avoid: number; even: [number, number]; spread: [number, number]; pref: number };
         let best: Swap | null = null;
 
         for (const date of ppDates) {
@@ -4585,7 +4674,8 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
               const gain = (Math.abs(devA) + Math.abs(devB)) - (Math.abs(devAn) + Math.abs(devBn));
               if (gain <= 0) continue;
               // A Prohibited side is never made worse for either staffer, even for a net gain.
-              if (overHoursPolicy === "prohibited" && (devAn > Math.max(0, devA) || devBn > Math.max(0, devB))) continue;
+              // Card #1264: nor is anyone taken further over target for a swap that leaves the share out.
+              if ((overHoursPolicy === "prohibited" || shareWaived) && (devAn > Math.max(0, devA) || devBn > Math.max(0, devB))) continue;
               if (underHoursPolicy === "prohibited" && (-devAn > Math.max(0, -devA) || -devBn > Math.max(0, -devB))) continue;
               // Cheap reject before legality: only consider if it could beat best.
               if (best && gain < best.gain) continue;
@@ -4604,12 +4694,12 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
                 + avoidedPairs(B.id, date, A.st.id) - avoidedPairs(B.id, date, B.st.id) + gapFx.preferDelta;
               // Card #203: then this month's evenness, the carried balance, spacing (marked shifts).
               const changes = [[A.id, date, B.st.id], [B.id, date, A.st.id]] as const;
+              const over = excessRise(changes); // card #1264: hours, then the least over the share
               const even = evenDelta(changes);
               const spread = spacingDelta(changes); // card #854: [mixed, same group]
-              const better = !best || gain > best.gain || (gain === best.gain && (avoid < best.avoid || (avoid === best.avoid && (
-                cmpTuple(even, best.even) < 0 || (cmpTuple(even, best.even) === 0 && (cmpTuple(spread, best.spread) < 0 || (cmpTuple(spread, best.spread) === 0 && pref > best.pref)))))));
+              const better = !best || cmpTuple([-gain, over, avoid, ...even, ...spread, -pref], [-best.gain, best.over, best.avoid, ...best.even, ...best.spread, -best.pref]) < 0;
               if (better) {
-                best = { aId: A.id, bId: B.id, date, aSt: A.st, bSt: B.st, gain, avoid, even, spread, pref };
+                best = { aId: A.id, bId: B.id, date, aSt: A.st, bSt: B.st, gain, over, avoid, even, spread, pref };
               }
             }
           }
@@ -4618,6 +4708,9 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
         if (!best) break;
         // Apply: A takes B's shift, B takes A's shift. Sync grid AND suggestions
         // (the returned schedule) so the saved result matches the repair.
+        const both: CellChange[] = [[best.aId, best.date, best.bSt.id], [best.bId, best.date, best.aSt.id]];
+        if (overShare(best.aId, both)) noteOverForHours(best.aId, best.bSt, best.date);
+        if (overShare(best.bId, both)) noteOverForHours(best.bId, best.aSt, best.date);
         applyRepairCell(best.aId, best.date, best.bSt);
         applyRepairCell(best.bId, best.date, best.aSt);
         byStep["repair"] = (byStep["repair"] || 0) + 1;
@@ -4702,7 +4795,6 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
           const cause = fillShortfallCause.get(`${staff.id}:${pp.startDate}`);
           let detail: string;
           if (cause === "max") detail = " — capped by max shift limit";
-          else if (cause === "share") detail = " — more days would take them over their FTE share";
           else if (cause?.startsWith("gap:")) { const g = stById.get(cause.slice(4)); detail = g ? ` — the ${hardGapWhy(g)}, leaves too few days` : " — no legal rebalance available"; }
           else if (cause === "days") detail = ` — cannot reach ${target}hrs with available days`;
           else if (scarce) detail = ` — constrained by ${scarce} (only ${poolByCode.get(scarce)} eligible)`;
@@ -5002,10 +5094,24 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       function boundsBroken(start: Map<string, number>): boolean {
         for (const p of people) {
           const a = start.get(p.id)!, b = devOf(p);
-          if (overHoursPolicy === "prohibited" && b > Math.max(0, a)) return true;
+          if ((overHoursPolicy === "prohibited" || shareWaived) && b > Math.max(0, a)) return true; // card #1264
           if (underHoursPolicy === "prohibited" && -b > Math.max(0, -a)) return true;
         }
         return false;
+      }
+      /** Card #1264: does the person need, for their hours, every limited shift this compound gave them? */
+      function neededNow(p: ScheduleStaff): boolean {
+        const got = limitedGot(p);
+        return got.size > 0 && [...got].every(([stId, on]) => needsForHours(p, stById.get(stId)!, on));
+      }
+      /** The limited shifts on this person's changed days (a follower goes with its source), by shift. */
+      function limitedGot(p: ScheduleStaff): Map<string, string[]> {
+        const out = new Map<string, string[]>();
+        for (const d of new Set(changed.filter((c) => c.p.id === p.id).map((c) => c.d))) {
+          const c = cellOf(p, d);
+          if (c && c.step !== "follower" && limitedIds.has(c.shiftTypeId)) out.set(c.shiftTypeId, [...(out.get(c.shiftTypeId) ?? []), d]);
+        }
+        return out;
       }
       // `bounds` false only for Phase A: its trades may pass through a prohibited side (the
       // intermediary 8 h under until Phase B gives a day back); the pay period's end state
@@ -5022,7 +5128,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
         }
         for (const k of availBroken()) if (!before.avail.has(k)) return false;
         if (gapNewSince(before.gap)) return false;
-        if (shareWorse(before.share, new Set(changed.map((c) => c.p.id)))) return false; // card #1261
+        if (!shareWaived) for (const p of new Set(changed.map((c) => c.p))) if (shareWorse(before.share, [p.id]) && !neededNow(p)) return false; // cards #1261, #1264
         const days = new Set(changed.map((c) => c.d));
         for (const d of days) {
           const counts = dayCodeCounts(d);
@@ -5175,10 +5281,12 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
         [[X, d, cellOf(Y, d)!.shiftTypeId], [Y, d, cellOf(X, d)!.shiftTypeId]];
       // Card #203: the tie-breaks after hours and avoided pairs — this month's evenness and the
       // carried balance of even shifts, then spacing of marked shifts. A cleared cell ends as X.
-      const evenSpread = (changes: Change[]): { even: [number, number]; spread: [number, number] } => {
-        if (evenIds.size === 0 && spreadIds.size === 0) return { even: [0, 0], spread: [0, 0] };
+      // Card #1264: before all of these, right after hours, how much further over the share it leaves people.
+      const evenSpread = (changes: Change[]): { over: number; even: [number, number]; spread: [number, number] } => {
         const ch = changes.map(([p, d, id]) => [p.id, d, id ?? offShift?.id ?? null] as const);
-        return { even: evenDelta(ch), spread: spacingDelta(ch) }; // card #854: [mixed, same group]
+        const over = excessRise(ch);
+        if (evenIds.size === 0 && spreadIds.size === 0) return { over, even: [0, 0], spread: [0, 0] };
+        return { over, even: evenDelta(ch), spread: spacingDelta(ch) }; // card #854: [mixed, same group]
       };
 
       type Step = () => boolean;
@@ -5191,6 +5299,9 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
           for (const s of steps) if (!s()) { rollback(m); return false; }
         } finally { beforeRepairWrite = null; } // the end-state checks and extra() read, never write
         if (!endStateOk(before, bounds) || (extra && !extra())) { rollback(m); return false; }
+        if (limitedIds.size > 0) for (const p of new Set(changed.map((c) => c.p))) {
+          if (shareWorse(before.share, [p.id])) for (const [stId, on] of limitedGot(p)) for (const d of on) noteOverForHours(p.id, stById.get(stId)!, d);
+        }
         return true;
       }
 
@@ -5200,7 +5311,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
         for (;;) {
           let odd = people.filter((p) => !done.has(p.id) && isOdd(p)).sort((a, b) => Math.abs(devOf(b)) - Math.abs(devOf(a)) || (a.id < b.id ? -1 : 1));
           if (odd.length > LIMITS.odd) { capHit.add("odd"); odd = odd.slice(0, LIMITS.odd); }
-          type Cand = { score: number; avoid: number; even: [number, number]; spread: [number, number]; size: number; tag: string; steps: Step[]; ids: string[] };
+          type Cand = { score: number; over: number; avoid: number; even: [number, number]; spread: [number, number]; size: number; tag: string; steps: Step[]; ids: string[] };
           const cands: Cand[] = [];
           const swapDelta = (d: string, X: ScheduleStaff, Y: ScheduleStaff): number | null => {
             const cx = cellOf(X, d), cy = cellOf(Y, d);
@@ -5235,7 +5346,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
             }
           }
           if (cands.length === 0) return;
-          cands.sort((a, b) => a.score - b.score || a.avoid - b.avoid || cmpTuple(a.even, b.even) || cmpTuple(a.spread, b.spread) || a.size - b.size || (a.tag < b.tag ? -1 : 1));
+          cands.sort((a, b) => a.score - b.score || a.over - b.over || a.avoid - b.avoid || cmpTuple(a.even, b.even) || cmpTuple(a.spread, b.spread) || a.size - b.size || (a.tag < b.tag ? -1 : 1));
           let applied: Cand | null = null, checks = 0;
           for (const c of cands) {
             if (++checks > LIMITS.checksPerStep) { capHit.add("checks"); break; }
@@ -5253,7 +5364,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
           const devNow = new Map(people.map((p) => [p.id, devOf(p)]));
           const off = people.filter((p) => devNow.get(p.id) !== 0);
           if (off.length === 0) return;
-          type Cand = { gain: number; avoid: number; even: [number, number]; spread: [number, number]; size: number; tag: string; steps: Step[] };
+          type Cand = { gain: number; over: number; avoid: number; even: [number, number]; spread: [number, number]; size: number; tag: string; steps: Step[] };
           const cands: Cand[] = [];
           const gainOf = (deltas: [ScheduleStaff, number][]): number => {
             const acc = new Map<string, number>();
@@ -5330,7 +5441,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
             }
           }
           if (cands.length === 0) return;
-          cands.sort((a, b) => b.gain - a.gain || a.avoid - b.avoid || cmpTuple(a.even, b.even) || cmpTuple(a.spread, b.spread) || a.size - b.size || (a.tag < b.tag ? -1 : 1));
+          cands.sort((a, b) => b.gain - a.gain || a.over - b.over || a.avoid - b.avoid || cmpTuple(a.even, b.even) || cmpTuple(a.spread, b.spread) || a.size - b.size || (a.tag < b.tag ? -1 : 1));
           let ok = false, checks = 0;
           for (const c of cands) {
             if (++checks > LIMITS.checksPerStep) { capHit.add("checks"); break; }
@@ -5439,7 +5550,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
           const devNow = new Map(people.map((p) => [p.id, devOf(p)]));
           const off = people.filter((p) => devNow.get(p.id) !== 0).sort((a, b) => Math.abs(devNow.get(b.id)!) - Math.abs(devNow.get(a.id)!) || (a.id < b.id ? -1 : 1));
           if (off.length === 0) return;
-          type Cand = { gain: number; avoid: number; even: [number, number]; spread: [number, number]; size: number; tag: string; steps: Step[]; shaped: { A: ScheduleStaff; o: ReshapeOpt }[] };
+          type Cand = { gain: number; over: number; avoid: number; even: [number, number]; spread: [number, number]; size: number; tag: string; steps: Step[]; shaped: { A: ScheduleStaff; o: ReshapeOpt }[] };
           const cands: Cand[] = [];
           const gainOf = (deltas: [ScheduleStaff, number][]): number => {
             const acc = new Map<string, number>();
@@ -5514,7 +5625,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
             }
           }
           if (cands.length === 0) return;
-          cands.sort((a, b) => b.gain - a.gain || a.avoid - b.avoid || cmpTuple(a.even, b.even) || cmpTuple(a.spread, b.spread) || a.size - b.size || (a.tag < b.tag ? -1 : 1));
+          cands.sort((a, b) => b.gain - a.gain || a.over - b.over || a.avoid - b.avoid || cmpTuple(a.even, b.even) || cmpTuple(a.spread, b.spread) || a.size - b.size || (a.tag < b.tag ? -1 : 1));
           let ok = false, checks = 0;
           for (const c of cands) {
             if (++checks > LIMITS.checksPerStep) { capHit.add("checks"); break; }
@@ -5634,15 +5745,25 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       journal.length = 0; // committed
     }
     for (const what of capHit) {
-      warnings.push(mode === "balance"
+      const text = mode === "balance"
         ? `Even staffing across days: search limit reached (${what}); some days may stay uneven`
-        : `Hours repair: search limit reached (${what}); some hours may stay off target`);
+        : `Hours repair: search limit reached (${what}); some hours may stay off target`;
+      if (!warnings.includes(text)) warnings.push(text); // the hours repair can run twice (card #1264)
     }
   }
 
   if (fillShift) {
     repairPayPeriodHours();
     if (!skipCompoundRepairForTest) compoundHoursRepair(fillShift);
+    // Card #1264: the hours left off target by the FTE share. A way inside the share was used above when there is
+    // one; now the same repairs run with the share left out, and still only for fewer hours off target.
+    if (limitedIds.size > 0) {
+      shareWaived = true;
+      try {
+        repairPayPeriodHours();
+        if (!skipCompoundRepairForTest) compoundHoursRepair(fillShift);
+      } finally { shareWaived = false; }
+    }
   }
 
   // ── Coverage repair by one-level rearrangement ──
@@ -5771,7 +5892,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       for (const d of dates) {
         if (ppHoursForStaff(p.id, pp) >= target) break;
         if (d < pp.startDate || d > pp.endDate || !isOpenCell(p.id, d) || holidaySet.has(d)) continue;
-        if (!isAvailable(p, d, fillShift)) continue;
+        if (!canRefill(p, d, pp, target)) continue;
         const add = getShiftHours(p.id, fillShift, overrideMap, dayTypeOf(d, holidaySet));
         if (!fillMayOvershoot && fillShift.countsTowardFte && ppHoursForStaff(p.id, pp) + add > target) continue;
         const before = judgements(p.id, d);
@@ -5978,7 +6099,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
         if (ppHoursForStaff(p.id, pp) >= target) break;
         if (d < pp.startDate || d > pp.endDate || d === date || release.includes(d)) continue;
         if (!isOpenCell(p.id, d) || holidaySet.has(d)) continue;
-        if (!eligibleShiftSets.get(p.id)?.has(fillShift.id) || !isAvailable(p, d, fillShift)) continue;
+        if (!eligibleShiftSets.get(p.id)?.has(fillShift.id) || !canRefill(p, d, pp, target)) continue;
         const add = getShiftHours(p.id, fillShift, overrideMap, dayTypeOf(d, holidaySet));
         if (!fillMayOvershoot && fillShift.countsTowardFte && ppHoursForStaff(p.id, pp) + add > target) continue;
         assign(p.id, d, fillShift, `Refill after rearranging for ${st.code} on ${date}`, "fill", 0.8);
@@ -6184,7 +6305,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       for (const d of order) {
         if (ppHoursForStaff(p.id, pp) >= target) break;
         if (d < pp.startDate || d > pp.endDate || !isOpenCell(p.id, d) || holidaySet.has(d)) continue;
-        if (!eligibleShiftSets.get(p.id)?.has(fillShift.id) || !isAvailable(p, d, fillShift)) continue;
+        if (!eligibleShiftSets.get(p.id)?.has(fillShift.id) || !canRefill(p, d, pp, target)) continue;
         const add = getShiftHours(p.id, fillShift, overrideMap, dayTypeOf(d, holidaySet));
         if (!fillMayOvershoot && fillShift.countsTowardFte && ppHoursForStaff(p.id, pp) + add > target) continue;
         assign(p.id, d, fillShift, "Refill after giving up a requested shift", "fill", 0.8);
@@ -6356,6 +6477,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
   // (tiny eligible pool, e.g. ICU/CARD) as structural — no legal rebalance exists
   // (Class 2: needs more eligible staff / a count change, not an engine fix).
   auditPayPeriodHours();
+  warnOverForHours();
 
   // ── Coverage-shortfall audit ──
   // After all placement (incl. STEP 3b repair) but before STEP 4 day-off fill,
