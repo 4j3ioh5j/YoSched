@@ -192,7 +192,7 @@ describe("card #188: the hours swap repair respects the activation panel too", (
 
 describe("card #188: a scenario pin on a non-preferred day is legal", () => {
   const legal = (rules: ShiftEligibilityRule[], date: string) =>
-    pinHardLegality(staff("ab", "AB", { shiftEligibilityRules: rules }), ORC as never, date, [PP], () => false, [], "off", () => false);
+    pinHardLegality(staff("ab", "AB", { shiftEligibilityRules: rules }), ORC as never, date, [PP], () => false, [], "off", () => false, false);
   it("'eligible · Prefer · Tue': a Wednesday ORC pin is ok", () => {
     expect(legal([rule("st-orc", 2, "eligible", "preference")], W1[2])).toBe("ok");
   });

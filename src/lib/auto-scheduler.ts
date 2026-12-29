@@ -1,5 +1,5 @@
 import { computeFairness, type FairnessSummary, type EquityFactor } from "./fairness";
-import { evaluateAvailability, getBaseWorkDays, type AvailabilityRule, type PayPeriodRange } from "./availability";
+import { availableForShift, evaluateAvailability, getBaseWorkDays, type AvailabilityRule, type PayPeriodRange } from "./availability";
 import { type FollowRuleRow, buildFollowRuleMap, isShiftAllowedAfter } from "./follow-rules";
 import { buildDayCapLookup } from "./day-cap";
 import { evaluateShiftEligibility, getWindowBounds, checkMinimumTargetMet, isAtRollingMaximum, type ShiftEligibilityRule, type ShiftMinTarget } from "./shift-eligibility";
@@ -859,6 +859,15 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     return folded;
   }
 
+  // Card #1261: availability for one shift. Where the department says so, a request in force for this very
+  // shift isn't held to the person's usual weekdays (availableForShift). Every place that puts a shift on a
+  // day, or judges one that is there, asks here, so a placed request is never seen as breaking the rules.
+  const requestsBeatWeekdays = schedulingPreferences.requestsBeatWeekdays === true && requestList.length > 0;
+  function canWork(p: ScheduleStaff, date: string, st: ScheduleShiftType): boolean {
+    return availableForShift(p.availabilityRules, date, payPeriods, (pid, d) => isWorking(pid, d),
+      requestsBeatWeekdays && foldFor(p.id, date).forcedShiftIds.has(st.id));
+  }
+
   // ── Day-off fulfillment strategies (slice 2: hold the day + ORC_ADJACENT) ──
   // A "day-off-strategy request" is a PURE day-off ask carrying a non-empty
   // offStrategyOrder: kind OFF, or a REQUEST_SHIFT whose ONLY shift is the off
@@ -1457,13 +1466,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       );
       if (eligResult !== null && !eligResult.eligible) return false; // card #188: Prefer never closes a day
     }
-    if (!st.ignoresWorkingDays) {
-      const avail = evaluateAvailability(
-        staff.availabilityRules, date, payPeriods,
-        (pid, d) => isWorking(pid, d)
-      );
-      if (!avail.available) return false;
-    }
+    if (!st.ignoresWorkingDays && !canWork(staff, date, st)) return false;
     const prev = getCell(staff.id, prevDate(date));
     if (prev) {
       const prevSt = stById.get(prev.shiftTypeId);
@@ -3644,8 +3647,8 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
             const out = new Set<string>();
             for (const p of condOwners) for (const d of ppDates) {
               const c = grid.get(`${p.id}:${d}`);
-              if (!c || !isWorking(p.id, d) || stById.get(c.shiftTypeId)?.ignoresWorkingDays) continue;
-              if (!evaluateAvailability(p.availabilityRules, d, payPeriods, (pid, x) => isWorking(pid, x)).available) out.add(`${p.id}:${d}`);
+              const cst = c && isWorking(p.id, d) ? stById.get(c.shiftTypeId) : undefined;
+              if (cst && !cst.ignoresWorkingDays && !canWork(p, d, cst)) out.add(`${p.id}:${d}`);
             }
             return out;
           };
@@ -4353,12 +4356,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     }
     if (!eligible) return false;
     if (requestBlocksWork(staff.id, date, st)) return false;
-    if (!st.ignoresWorkingDays) {
-      const avail = evaluateAvailability(
-        staff.availabilityRules, date, payPeriods, (pid, d) => isWorking(pid, d)
-      );
-      if (!avail.available) return false;
-    }
+    if (!st.ignoresWorkingDays && !canWork(staff, date, st)) return false;
     const prev = getCell(staff.id, prevDate(date));
     if (prev && !isShiftAllowedAfter(followMap, prev.shiftTypeId, st.id, st.isOffShift)) return false;
     const next = getCell(staff.id, nextDate(date));
@@ -4812,8 +4810,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
           const c = cellOf(p, d);
           if (!c || !isWorking(p.id, d)) continue;
           const st = stById.get(c.shiftTypeId);
-          if (st?.ignoresWorkingDays) continue;
-          if (!evaluateAvailability(p.availabilityRules, d, payPeriods, (pid, x) => isWorking(pid, x)).available) out.add(`${p.id}:${d}`);
+          if (st && !st.ignoresWorkingDays && !canWork(p, d, st)) out.add(`${p.id}:${d}`);
         }
         return out;
       }
@@ -4885,7 +4882,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
           const c = cellOf(p, d);
           if (c && isWorking(p.id, d)) {
             const st = stById.get(c.shiftTypeId);
-            if (st && !st.ignoresWorkingDays && !evaluateAvailability(p.availabilityRules, d, payPeriods, (pid, x) => isWorking(pid, x)).available) return false;
+            if (st && !st.ignoresWorkingDays && !canWork(p, d, st)) return false;
           }
         }
         for (const k of availBroken()) if (!before.avail.has(k)) return false;
@@ -5625,8 +5622,8 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
         // day workable again would leave that X charging nothing on a day they could work.
         if (c.step === LEAVE_OFF_STEP) return couldWorkOn(q.availabilityRules, date, payPeriods, knownFinal) ? `${q.id}:workable` : "";
         if (c.step === undefined || HUMAN_STEPS.has(c.step) || isAwayShift(c.shiftTypeId)) return "";
-        if (stById.get(c.shiftTypeId)?.ignoresWorkingDays) return "";
-        return evaluateAvailability(q.availabilityRules, date, payPeriods, (pid, d) => isWorking(pid, d)).available ? "" : q.id;
+        const st = stById.get(c.shiftTypeId);
+        return !st || st.ignoresWorkingDays || canWork(q, date, st) ? "" : q.id;
       })
       .join(",");
     // Give back the hours the swap took (Codex #1414): the fill shift on open days of the same
@@ -5706,7 +5703,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       if (isAwayShift(cell.shiftTypeId)) return null;
       const st = stById.get(cell.shiftTypeId);
       if (!st || st.ignoresWorkingDays) return null;
-      if (evaluateAvailability(p.availabilityRules, date, payPeriods, (pid, d) => isWorking(pid, d)).available) return null;
+      if (canWork(p, date, st)) return null;
       return { cell, st };
     };
     // Why a broken cell must stay (null = it may be freed). Freeing makes the day X in STEP 4,

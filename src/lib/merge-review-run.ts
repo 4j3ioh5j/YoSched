@@ -497,7 +497,7 @@ export function checkRows(snap: MergeData, rows: readonly DiffRow[], picks: Read
       const st = stById.get(shiftTypeId);
       // Someone not on the scheduling roster, or a shift the engine does not know: not checkable here.
       if (!staff || !st) return "ok";
-      return pinHardLegality(staff, st, date, ppRanges, isAssigned, requests, pendingMode, isAway);
+      return pinHardLegality(staff, st, date, ppRanges, isAssigned, requests, pendingMode, isAway, auto.schedulingPreferences.requestsBeatWeekdays === true);
     },
     capOf: snap.caps.capOf,
     followers,

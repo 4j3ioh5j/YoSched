@@ -31,7 +31,7 @@ import { applyScenario, freesForRing, pinHardLegality, type ScenarioFree, type S
 import { buildDayCapLookup, type DayCapLookup } from "./day-cap";
 import { dayCapViolations } from "./max-per-day";
 import { buildFollowRuleMap, isShiftAllowedAfter } from "./follow-rules";
-import { evaluateAvailability, type PayPeriodRange } from "./availability";
+import { availableForShift, type PayPeriodRange } from "./availability";
 import { getWindowBounds, checkMinimumTargetMet, isAtRollingMaximum } from "./shift-eligibility";
 import { targetPayPeriods } from "./shift-balance";
 import {
@@ -39,6 +39,7 @@ import {
   coversDate,
   describeRequest,
   eachDateInclusive,
+  foldRequestsForDate,
   parseOffStrategyOrder,
   type ApprovalConflictPolicy,
   type PendingRequestMode,
@@ -153,6 +154,7 @@ function buildApprovalVerifier(
   const isWorkingShift = (st: ScheduleShiftType) => !st.isOffShift && !st.isLeave;
   const ppRanges: PayPeriodRange[] = input.payPeriods.map((pp) => ({ startDate: pp.startDate, endDate: pp.endDate }));
   const pendingMode: PendingRequestMode = input.schedulingPreferences.pendingRequestMode ?? "off";
+  const beatWeekdays = input.schedulingPreferences.requestsBeatWeekdays === true; // card #1261
   const holidaySet = new Set(input.holidays.map((h) => h.date));
   const capOf = buildDayCapLookup(input.staffingRequirements, holidaySet);
   const dateSet = new Set(input.dates);
@@ -243,7 +245,7 @@ function buildApprovalVerifier(
       if (!st) return "the requested shift no longer exists";
       if (!staff) return `${w.staffId} is not on the active roster`;
       if (!isWorkingShift(st)) continue;
-      const legality = pinHardLegality(staff, st, w.date, ppRanges, isAssignedW, requests, pendingMode, isAway);
+      const legality = pinHardLegality(staff, st, w.date, ppRanges, isAssignedW, requests, pendingMode, isAway, beatWeekdays);
       if (legality !== "ok") return reasonFromRejection({ staffId: w.staffId, date: w.date, shiftTypeId: w.shiftTypeId, reason: legality }, names);
       if (heldDayOff(w.staffId, w.date)) return `an approved off request already covers ${dayLabel(w.date)} for ${staff.initials}`;
     }
@@ -302,7 +304,8 @@ function buildApprovalVerifier(
         if (!c) continue;
         const st = stById.get(c.shiftTypeId);
         if (!st || !isWorkingShift(st) || st.ignoresWorkingDays) continue;
-        if (!evaluateAvailability(S.availabilityRules, d, ppRanges, isAssignedW).available) {
+        const asked = beatWeekdays && foldRequestsForDate(requests, S.id, d, isAway, pendingMode).forcedShiftIds.has(st.id);
+        if (!availableForShift(S.availabilityRules, d, ppRanges, isAssignedW, asked)) {
           return `${S.initials} would no longer be available to work on ${dayLabel(d)}`;
         }
       }

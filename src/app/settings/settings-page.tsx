@@ -4204,7 +4204,7 @@ function SchedulingPrefsSection({ initial, shiftTypes }: { initial: SchedulingPr
             <span>
               <span className="block text-sm font-medium text-slate-200">A request can use a day outside the person&apos;s usual weekdays</span>
               <span className="block text-xs text-slate-400">
-                On: when someone asks for a shift on a weekday their availability normally leaves out, the auto-scheduler may still give it to them. Leave, eligibility, limits and follow rules still apply. Not in use yet: the auto-scheduler follows this from a coming update.
+                On: when someone asks for a shift on a weekday their availability normally leaves out, the auto-scheduler may still give it to them. Rules for certain weeks or tied to another person still apply, and so do leave, eligibility, limits and follow rules.
                 {beatStatus === "saving" && <span className="ml-2 text-slate-500">Saving…</span>}
                 {beatStatus === "saved" && <span className="ml-2 text-emerald-400">Saved</span>}
                 {beatStatus === "error" && <span className="ml-2 text-rose-400">Failed</span>}

@@ -93,6 +93,31 @@ export function evaluateAvailability(
   return { available: weight > 0, weight };
 }
 
+/**
+ * Card #1261: may the person work this shift that day? `asked`: a request asks for this very shift and the
+ * department lets a request use a day outside the person's usual weekdays. Then the plain "every week" rules
+ * are left out, and the rest decides as always: a rule for certain weeks, or one that depends on another
+ * person, still closes the day, also when it is the person's only rule that opens that weekday.
+ */
+export function availableForShift(
+  rules: AvailabilityRule[],
+  dateStr: string,
+  payPeriods: PayPeriodRange[],
+  isStaffAssigned: ((staffId: string, date: string) => boolean) | undefined,
+  asked: boolean,
+): boolean {
+  if (evaluateAvailability(rules, dateStr, payPeriods, isStaffAssigned).available) return true;
+  if (!asked) return false;
+  const dow = new Date(dateStr + "T12:00:00").getDay();
+  const others = rules.filter((r) => r.conditionStaffId || ruleToWhen(r).kind !== "every");
+  const opensThisWeekday = others.some((r) => {
+    const days = ruleToWhen(r).daysOfWeek;
+    return r.type === "available" && (days.length === 0 || days.includes(dow));
+  });
+  const kept: AvailabilityRule[] = opensThisWeekday ? others : [...others, { type: "available", strength: "rule", whenKind: "every", whenDays: [] }];
+  return evaluateAvailability(kept, dateStr, payPeriods, isStaffAssigned).available;
+}
+
 export function isBaseWorkDay(
   rules: AvailabilityRule[],
   dayOfWeek: number

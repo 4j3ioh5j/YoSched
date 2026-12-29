@@ -23,7 +23,7 @@ import {
   type ScheduleStaff,
   type ScheduleShiftType,
 } from "./auto-scheduler";
-import { evaluateAvailability, type PayPeriodRange } from "./availability";
+import { availableForShift, type PayPeriodRange } from "./availability";
 import { evaluateShiftEligibility } from "./shift-eligibility";
 import { foldRequestsForDate, type PendingRequestMode, type ScheduleRequestData } from "./schedule-requests";
 import { dayCapViolations } from "./max-per-day";
@@ -111,6 +111,7 @@ export function pinHardLegality(
   requests: ScheduleRequestData[],
   pendingMode: PendingRequestMode,
   isAwayShift: (shiftTypeId: string) => boolean,
+  requestsBeatWeekdays: boolean, // card #1261: the department's setting (schedulingPreferences)
 ): "ok" | "ineligible" | "unavailable" | "request-blocked" {
   let eligible = staff.eligibleShiftTypeIds.includes(st.id);
   // Card #75: rules only narrow; without an eligibility row the shift is never eligible.
@@ -127,16 +128,15 @@ export function pinHardLegality(
   // through requestBlocksWork — a standalone pin check has no pre-placement, so we
   // block working pins on a hard-leave day here (folded.leaveShiftTypeId is set
   // only for an approved hard LEAVE). Pinning OFF/leave on that day is still fine.
+  let asked = false;
   if (requests.length > 0) {
     const folded = foldRequestsForDate(requests, staff.id, date, isAwayShift, pendingMode);
     if (folded.forbidWorking && !st.isOffShift && !st.isLeave) return "request-blocked";
     if (folded.forbiddenShiftIds.has(st.id)) return "request-blocked";
     if (folded.leaveShiftTypeId && !st.isOffShift && !st.isLeave) return "request-blocked";
+    asked = requestsBeatWeekdays && folded.forcedShiftIds.has(st.id);
   }
-  if (!st.ignoresWorkingDays) {
-    const avail = evaluateAvailability(staff.availabilityRules, date, ppRanges, isAssigned);
-    if (!avail.available) return "unavailable";
-  }
+  if (!st.ignoresWorkingDays && !availableForShift(staff.availabilityRules, date, ppRanges, isAssigned, asked)) return "unavailable";
   return "ok";
 }
 
@@ -210,7 +210,7 @@ export function applyScenario(
     // An approved away (OFF/leave) placement bypasses eligibility/availability like
     // the engine's own pre-placement does; the per-day cap check below still applies.
     if (pin.away) continue;
-    const legality = pinHardLegality(staff, st, pin.date, ppRanges, baselineAssigned, requests, pendingMode, isAwayShift);
+    const legality = pinHardLegality(staff, st, pin.date, ppRanges, baselineAssigned, requests, pendingMode, isAwayShift, input.schedulingPreferences.requestsBeatWeekdays === true);
     if (legality !== "ok") rejected.push({ ...pin, reason: legality });
   }
 

@@ -114,11 +114,11 @@ describe("card #75 — the engine never grants a shift without an eligibility ro
     expect(cardFor(run([staff("ab", { eligibleShiftTypeIds: ["st-or", "st-off", "st-card"] })], { standingCommitments: sc }), "ab")).toBe(1);
   });
   it("the pin check: an 'eligible' rule never grants without the row; it can still narrow with it", () => {
-    const args = ["2025-05-12", [], () => false, [], "full", () => false] as const;
-    expect(pinHardLegality(staff("ab", { shiftEligibilityRules: eligRule }), CARD as never, ...(args as unknown as [string, never, never, never, never, never]))).toBe("ineligible");
+    const args = ["2025-05-12", [], () => false, [], "full", () => false, false] as const;
+    expect(pinHardLegality(staff("ab", { shiftEligibilityRules: eligRule }), CARD as never, ...(args as unknown as [string, never, never, never, never, never, false]))).toBe("ineligible");
     const ban = [{ shiftTypeId: "st-card", type: "ineligible" as const, strength: "rule" as const, ...wEvery(1) }];
-    expect(pinHardLegality(staff("ab", { eligibleShiftTypeIds: ["st-card"], shiftEligibilityRules: ban }), CARD as never, ...(args as unknown as [string, never, never, never, never, never]))).toBe("ineligible");
-    expect(pinHardLegality(staff("ab", { eligibleShiftTypeIds: ["st-card"] }), CARD as never, ...(args as unknown as [string, never, never, never, never, never]))).not.toBe("ineligible");
+    expect(pinHardLegality(staff("ab", { eligibleShiftTypeIds: ["st-card"], shiftEligibilityRules: ban }), CARD as never, ...(args as unknown as [string, never, never, never, never, never, false]))).toBe("ineligible");
+    expect(pinHardLegality(staff("ab", { eligibleShiftTypeIds: ["st-card"] }), CARD as never, ...(args as unknown as [string, never, never, never, never, never, false]))).not.toBe("ineligible");
   });
   it("a WORK follower is never placed for a person not eligible for it (CARD→ADM); a day-off follower still is", () => {
     const sc = { staffingRequirements: [{ shiftTypeId: "st-card", dayKey: "1", minCount: 1 }] };
