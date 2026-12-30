@@ -423,6 +423,56 @@ describe("a shift shared by FTE (cards #1261, #1264)", () => {
         const o = { staffingRequirements: need("one", [1, 4]), shiftTypes: [OFF, { ...LONG, shareLimit: false, singleForHours: true }, FILL], historicalAssignments: [...taken("s", 3), ...taken("t", 2)] };
         expect(across([monthly("s"), weekly], true, o)).toEqual(["s", "t"]);
       });
+
+      // Card #1267: placed by hours, a single can sit on the only day that would have met someone's hard minimum.
+      describe("passes a shift on to whoever's hard minimum needs it", () => {
+        const weekdays = (...d: number[]) => ({ availabilityRules: d.map((x) => ({ type: "available" as const, strength: "rule" as const, ...every(x) })) });
+        const least = (minCount: number, window: "week" | "pay_period" | "month") => ({ shiftMinimumTargets: target({ minCount, maxCount: null })!.map((t) => ({ ...t, window })) });
+        const spring = (id: string, n: number) => [...Array.from({ length: n }, (_, i) => cell(id, `2025-05-${19 + i}`)), cell(id, "2025-05-26", "off")];
+        const days = (people: ScheduleStaff[], dows: number[], o: Partial<AutoScheduleInput> = {}) => {
+          const x = long(people, true, dows, {
+            shiftTypes: [OFF, { ...LONG, shareLimit: false, singleForHours: true }, FILL], payPeriods: [{ ...ends, targetHours: 80 }],
+            balancePayPeriods: [...PPS.map(({ startDate, endDate }) => ({ startDate, endDate })), { startDate: "2025-06-15", endDate: "2025-06-28" }, ends],
+            dates: ["2025-06-30", "2025-07-01", "2025-07-02", "2025-07-03", "2025-07-04", "2025-07-07", "2025-07-08", "2025-07-09", "2025-07-10", "2025-07-11"], writableFrom: ends.startDate, ...o,
+          });
+          return { r: x.r, missed: x.r.warnings.filter((w) => /: only \d+\/\d+ ONE/.test(w)), of: (id: string) => x.r.suggestions.filter((q) => q.staffId === id && q.shiftTypeId === "one").map((q) => q.date.slice(5)).sort() };
+        };
+
+        it("from a colleague who has one to spare", () => {
+          // t works Tuesdays only and needs one each week; s needs two in the pay period and holds the second Tuesday.
+          const x = days([odd("s", least(2, "pay_period")), odd("t", { ...weekdays(2), ...least(1, "week") })], [2, 5], { historicalAssignments: [...spring("s", 3), ...spring("t", 3)] });
+          expect(x.of("t")).toEqual(["07-01", "07-08"]);
+          expect(x.of("s")).toHaveLength(2); // the giver keeps what they must have
+          expect(x.missed).toEqual([]);
+        });
+
+        it("also past their FTE share, which a hard minimum comes before", () => {
+          // Only June 30 counts for a's June, and one shift in June is more than a's share of that month.
+          const x = days([odd("a", least(1, "month")), odd("b", least(1, "pay_period")), odd("c", weekdays(1, 3, 4))], [1, 2, 3, 5], {
+            shiftTypes: [OFF, { ...LONG, singleForHours: true }, FILL], historicalAssignments: [...spring("a", 2), ...spring("b", 1), ...spring("c", 0)],
+          });
+          expect(x.of("a")).toContain("06-30");
+          expect(x.missed).toEqual([]);
+        });
+
+        it("across a month's end, from someone who then gets a third person's", () => {
+          // Only June 30 counts for a's June. b holds it for a minimum of their own, and c has one b can have instead.
+          const people = [odd("a", least(1, "month")), odd("b", least(1, "pay_period")), odd("c"), odd("d", { ...weekdays(2, 4, 5), ...least(1, "pay_period") })];
+          const x = days(people, [1, 5], { historicalAssignments: [...spring("a", 1), ...spring("b", 2), ...spring("c", 2), cell("c", "2025-07-21"), ...spring("d", 0)] });
+          expect(x.of("a")).toContain("06-30");
+          expect(x.missed).toEqual([]);
+        });
+
+        it("but never when over target is prohibited and it would take them over", () => {
+          // The same trade as the first test; t is at target without the second one, so it would put t over.
+          const factorOrder = [{ key: "overHours", sortOrder: 0, enabled: true, hoursPolicy: "prohibited" as const }];
+          const go = (o: Partial<AutoScheduleInput> = {}) => days([odd("s", least(2, "pay_period")), odd("t", { ...weekdays(2), ...least(1, "week"), fixedHoursPerPp: 12, ftePercentage: 0.15 })], [2, 5], { historicalAssignments: [...spring("s", 3), ...spring("t", 3)], factorOrder, ...o });
+          const x = go();
+          expect(x.of("t")).toHaveLength(1);
+          expect(x.missed).toHaveLength(1);
+          expect(x.r).toEqual(go({ skipMinimumPassForTest: true }).r); // the tries leave nothing behind
+        });
+      });
     });
   });
 

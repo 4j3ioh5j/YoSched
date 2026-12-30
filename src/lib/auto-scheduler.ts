@@ -722,6 +722,8 @@ export type AutoScheduleInput = {
   skipGapTrialForTest?: boolean;
   /** Test-only (card #259): skip Phase C of the compound repair (mixing in wanted shifts), to compare a run with and without it. */
   skipShiftMixForTest?: boolean;
+  /** Test-only (card #1267): skip passing a shift on for a hard minimum, to compare a run with and without it. */
+  skipMinimumPassForTest?: boolean;
   /** Test-only (card #233): lower the joint day choice's per-PP bounds (default 200 swaps / 50k checks). */
   jointSpreadLimitsForTest?: { swaps: number; checks: number };
   // Multi-option candidate seed (Slice 4b). 0/undefined ⇒ the canonical schedule,
@@ -822,6 +824,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
   skipJointSpreadForTest,
   skipGapTrialForTest,
   skipShiftMixForTest,
+  skipMinimumPassForTest,
   jointSpreadLimitsForTest,
   balanceRequests,
   balancePayPeriods,
@@ -1865,6 +1868,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
   // A staffer's HARD per-staff minimum target overrides the pay-period cap only when hard
   // limits may push past over-target (default order: yes, unchanged).
   const hardMinBeatsOverHours = beatsHoursRow("hardLimits", "overHours");
+  const hardMinBeatsUnderHours = beatsHoursRow("hardLimits", "underHours");
   // May the last fill day overshoot the target (shifts come in whole lengths)? Always, as
   // before, unless over-target is Prohibited — then only a Prohibited under-target ranked
   // above it can force the overshoot.
@@ -5149,10 +5153,10 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
   // its hard checks), in the admin's order.
   const balanceFactorKeys = effectiveFactorKeys(factorOrder).filter((k) => k === "fairness" || k === "longWeekends" || k === "dayBalance");
 
-  function compoundHoursRepair(fill: ScheduleShiftType, mode: "hours" | "balance" = "hours"): void {
+  function compoundHoursRepair(fill: ScheduleShiftType, mode: "hours" | "balance" | "minimums" = "hours"): void {
     const ppRangesAll: PayPeriodRange[] = payPeriods.map((pp) => ({ startDate: pp.startDate, endDate: pp.endDate }));
     const repairPPs = payPeriods.filter((pp) => dates.some((d) => d >= pp.startDate && d <= pp.endDate));
-    const LIMITS = { odd: 12, intermediaries: 40, checksPerStep: 200, phaseBIters: 500, phaseCIters: 200, reshapeOpts: 12 };
+    const LIMITS = { odd: 12, intermediaries: 40, checksPerStep: 200, phaseBIters: 500, phaseCIters: 200, phaseMIters: 100, phaseMTrades: 20000, reshapeOpts: 12 };
     // Card #467: the even-staffing pass's bounds for the whole run (moves kept, moves refused) and
     // per date per pay period (moves into or out of one day).
     const BALANCE_LIMITS = { accepted: 200, rejected: 2000, perDate: 4 };
@@ -5294,7 +5298,8 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       // `bounds` false only for Phase A: its trades may pass through a prohibited side (the
       // intermediary 8 h under until Phase B gives a day back); the pay period's end state
       // is held to the bounds instead (see the commit below).
-      function endStateOk(before: Before, bounds = true): boolean {
+      // `due` (card #1267): someone who takes a shift for a hard minimum, which comes before the share.
+      function endStateOk(before: Before, bounds = true, due?: string): boolean {
         if (bounds && boundsBroken(before.devs)) return false;
         for (const { p, d } of changed) {
           if (!neighboursOk(p, d)) return false;
@@ -5306,7 +5311,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
         }
         for (const k of availBroken()) if (!before.avail.has(k)) return false;
         if (gapNewSince(before.gap)) return false;
-        if (!shareWaived) for (const p of new Set(changed.map((c) => c.p))) if (shareWorse(before.share, [p.id]) && !neededNow(p)) return false; // cards #1261, #1264
+        if (!shareWaived) for (const p of new Set(changed.map((c) => c.p))) if (p.id !== due && shareWorse(before.share, [p.id]) && !neededNow(p)) return false; // cards #1261, #1264
         const days = new Set(changed.map((c) => c.d));
         for (const d of days) {
           const counts = dayCodeCounts(d);
@@ -5322,15 +5327,16 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       }
 
       // ── primitives (each checks its own placement legality on the grid as it stands) ──
-      function swap(d: string, A: ScheduleStaff, B: ScheduleStaff): boolean {
+      // `minimum` (card #1267): the shift changes hands for a hard minimum. What the trade does to minimums is judged on its end state.
+      function swap(d: string, A: ScheduleStaff, B: ScheduleStaff, minimum?: string): boolean {
         const ca = cellOf(A, d), cb = cellOf(B, d);
         if (!ca || !cb || !isSwappableCell(ca, d) || !isSwappableCell(cb, d) || ca.shiftTypeId === cb.shiftTypeId) return false;
         const aSt = stById.get(ca.shiftTypeId)!, bSt = stById.get(cb.shiftTypeId)!;
-        if (swapBreaksHardMin(A, aSt, d) || swapBreaksHardMin(B, bSt, d)) return false;
+        if (!minimum && (swapBreaksHardMin(A, aSt, d) || swapBreaksHardMin(B, bSt, d))) return false;
         // Legality of each side is judged with the other side's cell still in place.
         if (!canHoldForSwap(A, bSt, d, ppRangesAll) || !canHoldForSwap(B, aSt, d, ppRangesAll)) return false;
         repairSet(A.id, d, bSt, "repair", `${bSt.code} (hour-balance repair)`);
-        repairSet(B.id, d, aSt, "repair", `${aSt.code} (hour-balance repair)`);
+        repairSet(B.id, d, aSt, "repair", minimum ?? `${aSt.code} (hour-balance repair)`);
         changed.push({ p: A, d }, { p: B, d });
         return true;
       }
@@ -5469,16 +5475,16 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
 
       type Step = () => boolean;
       /** Try a compound: apply its steps in order, then the end-state checks; roll back on any failure. */
-      function attempt(steps: Step[], bounds = true, extra?: () => boolean): boolean {
+      function attempt(steps: Step[], bounds = true, extra?: () => boolean, due?: string): boolean {
         const m = mark();
         changed.length = 0;
         const before = snapshotBefore();
         try {
           for (const s of steps) if (!s()) { rollback(m); return false; }
         } finally { beforeRepairWrite = null; } // the end-state checks and extra() read, never write
-        if (!endStateOk(before, bounds) || (extra && !extra())) { rollback(m); return false; }
+        if (!endStateOk(before, bounds, due) || (extra && !extra())) { rollback(m); return false; }
         if (limitedIds.size > 0) for (const p of new Set(changed.map((c) => c.p))) {
-          if (shareWorse(before.share, [p.id])) for (const [stId, on] of limitedGot(p)) for (const d of on) noteOverForHours(p.id, stById.get(stId)!, d);
+          if (p.id !== due && shareWorse(before.share, [p.id])) for (const [stId, on] of limitedGot(p)) for (const d of on) noteOverForHours(p.id, stById.get(stId)!, d);
         }
         return true;
       }
@@ -5827,10 +5833,128 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
         }
       }
 
+      if (mode === "minimums") {
+        if (minimumPhase()) phaseB(); // the days it moved may leave hours a fill day can put right
+        journal.length = 0; // committed
+        continue;
+      }
       if (mode === "balance") {
         balancePhase();
         journal.length = 0; // committed
         continue;
+      }
+
+      // ── Card #1267: hard minimums of a shift that may be given alone ──
+      // Singles are placed by hours, so a colleague can end up with one of these shifts on the only day it would have
+      // met someone's hard minimum, and no hours trade is left to pass it on. Here it changes hands: A, who is short of
+      // the minimum, takes S on `d` from its holder B, and B may take S on another day in return, from A or a third
+      // person. When no trade does it, B may get one more of them instead, as the min-target step places one. Each may then
+      // gain or lose one fill day for their hours. Kept only when a hard minimum is missed less, none more in any window, and
+      // nobody's hours get further from target on a side the hard limits don't outrank. Best hours first.
+      /** How far one person is short of each hard minimum, window by window (days outside the run count too); `gets` / `gives`: as if S were theirs, or not, on those days. */
+      function hardShort(p: ScheduleStaff, S?: ScheduleShiftType, gets: readonly string[] = [], gives: readonly string[] = []): number[] {
+        const out: number[] = [];
+        for (const t of p.shiftMinimumTargets ?? []) {
+          const st = targetIsHard(t) && t.minCount > 0 ? stById.get(t.shiftTypeId) : undefined;
+          if (!st) continue;
+          const seen = new Set<string>();
+          for (const d of dates) {
+            const b = targetBounds(t, d);
+            if (!b || seen.has(b.start)) continue;
+            seen.add(b.start);
+            const within = (on: readonly string[]) => (st.id === S?.id ? on.filter((x) => x >= b.start && x <= b.end).length : 0);
+            out.push(Math.max(0, t.minCount - countingIn(p.id, st, b.start, b.end) - within(gets) + within(gives)));
+          }
+        }
+        return out;
+      }
+      /** Is some window less short than before, and none more? */
+      function lessShort(was: number[][], now: number[][]): boolean {
+        return now.every((x, i) => x.every((n, j) => n <= was[i][j])) && now.some((x, i) => x.some((n, j) => n < was[i][j]));
+      }
+      type Hand = { d: string; from: ScheduleStaff | null; to: ScheduleStaff }; // no `from`: one more S that day
+      /** `to` takes S on `d` from `from`: a swap of the two cells, or onto a day `to` has free (or, with no `from`, a fill day). */
+      function handOver({ d, from, to }: Hand, S: ScheduleShiftType): boolean {
+        if (softAvoidsW(to, d, S)) return false;
+        const why = `${S.code} (hours repair: ${from ? "passed on for" : "keeps"} a required minimum)`;
+        if (from) {
+          const cf = cellOf(from, d);
+          if (!cf || cf.shiftTypeId !== S.id || !isSwappableCell(cf, d)) return false;
+          if (!isOpen(to, d)) return swap(d, from, to, why);
+        }
+        if (holidaySet.has(d) || cellInGroup({ shiftTypeId: S.id }, d)) return false; // a group is never placed a day at a time
+        const p = from ?? to;
+        if (cellOf(p, d)) repairSet(p.id, d, null, "", "");
+        changed.push({ p, d });
+        if (!isAvailable(to, d, S, { overShare: true }) || !canHoldForSwap(to, S, d, ppRangesAll)) return false; // attempt() rolls back
+        repairSet(to.id, d, S, "repair", why);
+        changed.push({ p: to, d });
+        return true;
+      }
+      /** The fill days `p` could gain or lose to end nearer their target than `dev`, the best first. `skip`: the days that change hands. */
+      function fillFixes(p: ScheduleStaff, dev: number, skip: readonly string[]): { off: number; d: string; step: Step }[] {
+        const out: { off: number; d: string; step: Step }[] = [];
+        for (const d of ppDates) {
+          if (skip.includes(d)) continue;
+          const lose = isFillCell(p, d);
+          if (!lose && !isOpen(p, d)) continue;
+          const off = Math.abs(dev + (lose ? -fillH(p, d) : fillH(p, d)));
+          if (off < Math.abs(dev)) out.push({ off, d, step: () => (lose ? drop(d, p) : add(d, p)) });
+        }
+        return out.sort((a, b) => a.off - b.off || (a.d < b.d ? -1 : 1));
+      }
+      function minimumPhase(): boolean {
+        for (let it = 0, any = false; ; it++, any = true) {
+          if (it >= LIMITS.phaseMIters) { capHit.add("minimums"); return any; }
+          type Cand = { more: number; off: number; over: number; avoid: number; even: [number, number]; spread: [number, number]; size: number; tag: string; hands: Hand[]; S: ScheduleShiftType; ids: ScheduleStaff[]; short: number[][] };
+          const cands: Cand[] = [];
+          let looked = 0;
+          for (const S of shiftTypes) {
+            if (!S.singleForHours) continue;
+            const holds = (p: ScheduleStaff, d: string) => cellOf(p, d)?.shiftTypeId === S.id;
+            const loose = ppDates.flatMap((d) => people.filter((p) => holds(p, d) && isSwappableCell(cellOf(p, d)!, d)).map((from) => ({ d, from })));
+            const consider = (hands: Hand[]): void => {
+              if (++looked > LIMITS.phaseMTrades) { capHit.add("minimums"); return; } // before anything is worked out or kept
+              const ids = [...new Set(hands.flatMap((h) => (h.from ? [h.to, h.from] : [h.to])))]; // the one who is short comes first
+              const short = ids.map((p) => hardShort(p));
+              const after = ids.map((p) => hardShort(p, S, hands.filter((h) => h.to === p).map((h) => h.d), hands.filter((h) => h.from === p).map((h) => h.d)));
+              if (!lessShort(short, after)) return;
+              const dev = new Map(ids.map((p) => [p, devOf(p)]));
+              const ch: Change[] = [];
+              for (const { d, from, to } of hands) {
+                const was = isOpen(to, d) ? null : stById.get(cellOf(to, d)!.shiftTypeId)!;
+                ch.push([to, d, S.id]);
+                if (from) ch.push([from, d, was?.id ?? null]);
+                if (from) dev.set(from, dev.get(from)! - hrsOf(from, S, d) + (was ? hrsOf(from, was, d) : 0));
+                dev.set(to, dev.get(to)! + hrsOf(to, S, d) - (was ? hrsOf(to, was, d) : 0));
+              }
+              const skip = hands.map((h) => h.d);
+              const off = ids.reduce((n, p) => n + (fillFixes(p, dev.get(p)!, skip)[0]?.off ?? Math.abs(dev.get(p)!)) - Math.abs(devOf(p)), 0);
+              cands.push({ more: hands.some((h) => !h.from) ? 1 : 0, off, avoid: avoidDelta(ch), ...evenSpread(ch), size: hands.length, tag: `m${S.id}${hands.map((h) => h.d + (h.from?.id ?? "") + h.to.id).join("")}`, hands, S, ids, short });
+            };
+            for (const A of people) for (const { d, from: B } of loose) {
+              if (looked > LIMITS.phaseMTrades) break;
+              if (B === A || holds(A, d) || !hasUnmetMinimum(A, S, d)) continue;
+              consider([{ d, from: B, to: A }]);
+              for (const { d: e, from: C } of loose) if (e !== d && C !== B && !holds(B, e)) consider([{ d, from: B, to: A }, { d: e, from: C, to: B }]);
+              for (const e of ppDates) if (e !== d && (isFillCell(B, e) || isOpen(B, e))) consider([{ d, from: B, to: A }, { d: e, from: null, to: B }]);
+            }
+          }
+          cands.sort((a, b) => a.more - b.more || a.off - b.off || a.over - b.over || a.avoid - b.avoid || cmpTuple(a.even, b.even) || cmpTuple(a.spread, b.spread) || a.size - b.size || (a.tag < b.tag ? -1 : 1));
+          let ok = false, checks = 0;
+          for (const { hands, S, ids, short } of cands) {
+            if (++checks > LIMITS.checksPerStep) { capHit.add("checks"); break; }
+            const was = ids.map((p) => devOf(p)), skip = hands.map((h) => h.d);
+            const extra = (): boolean => {
+              if (!lessShort(short, ids.map((p) => hardShort(p)))) return false; // a fill day may have had a minimum of its own
+              return hands.every((h) => rollingCountOk(h.to, S, h.d)) && ids.every((p, i) => (hardMinBeatsOverHours || Math.max(0, devOf(p)) <= Math.max(0, was[i]))
+                && (hardMinBeatsUnderHours || Math.max(0, -devOf(p)) <= Math.max(0, -was[i])));
+            };
+            const settle = ids.map((p): Step => () => { fillFixes(p, devOf(p), skip).some((x) => x.step()); return true; });
+            if (attempt([...hands.map((h): Step => () => handOver(h, S)), ...settle], true, extra, ids[0].id)) { ok = true; break; }
+          }
+          if (!ok) return any;
+        }
       }
 
       // ── Card #467: "Even OR staffing across days" ──
@@ -5942,6 +6066,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
         if (!skipCompoundRepairForTest) compoundHoursRepair(fillShift);
       } finally { shareWaived = false; }
     }
+    if (!skipCompoundRepairForTest && !skipMinimumPassForTest && shiftTypes.some((st) => st.singleForHours)) compoundHoursRepair(fillShift, "minimums"); // card #1267
   }
 
   // ── Coverage repair by one-level rearrangement ──

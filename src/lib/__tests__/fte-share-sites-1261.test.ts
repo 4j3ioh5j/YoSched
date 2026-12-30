@@ -30,6 +30,7 @@ const SITES: Record<string, [text: string, count?: number][]> = {
     ["repairSet(A.id, d, bSt,"], ["repairSet(B.id, d, aSt,"], ["repairSet(A.id, d, S,"], ["repairSet(A.id, d, W,"],
     ["repairSet(A.id, d, fill,"], ["repairSet(B.id, d, fill,", 2], ["repairSet(p.id, L, fill,"],
     ["repairSet(A.id, next, spec.follower,"],
+    ["repairSet(to.id, d, S,"], // card #1267: except for whoever is short of a hard minimum, which beats the share
   ],
   "a request: an approved one stands, a pending one as shareRequestsOver says": [["assign(staff.id, date, st, `Approved shift request:", 2]],
   "a required follower: judged with the shift that brings it (shareChanges)": [["assign(staffId, next, spec.follower,"]],
@@ -39,7 +40,7 @@ const SITES: Record<string, [text: string, count?: number][]> = {
     ["assign(staff.id, date, offShift,", 2], ["assign(staff.id, date, leaveSt,"], ["assign(staff.id, date, holShift,"],
     ["grid.set(key, { ...c, shiftTypeId: off.id,", 2],
   ],
-  "takes a cell away": [["repairSet(A.id, d, null,", 2], ["repairSet(B.id, next, null,"], ["repairSet(p.id, H, null,"]],
+  "takes a cell away": [["repairSet(A.id, d, null,", 2], ["repairSet(B.id, next, null,"], ["repairSet(p.id, H, null,"], ["repairSet(p.id, d, null,"]],
   "the body of assign, applyRepairCell and repairSet": [
     ["grid.set(key, { shiftTypeId: shiftType.id,"], ['grid.set(key, { shiftTypeId: st.id, code: st.code, locked: false, noCount: false, step: "repair" })'],
     ["grid.set(key, { shiftTypeId: st.id, code: st.code, locked: false, noCount, step })"],
