@@ -30,6 +30,7 @@ const CHILDREN = [
   { key: "shiftOverrides", table: "staff_shift_overrides", delegate: "staffShiftOverride" },
   { key: "dayPreferences", table: "staff_day_preferences", delegate: "staffDayPreference" },
   { key: "scheduleRequests", table: "schedule_requests", delegate: "scheduleRequest" },
+  { key: "deletedRequests", table: "deleted_requests", delegate: "deletedRequest" }, // card #1308; absent in older snapshots
 ] as const;
 
 type ChildKey = (typeof CHILDREN)[number]["key"];

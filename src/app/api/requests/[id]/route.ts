@@ -6,6 +6,7 @@ import { affectedWindow, uniqueCells, visibleWarnings } from "@/lib/request-affe
 import { resolveApproval, ApprovalRetry } from "@/lib/request-approval-resolve";
 import { busyResponse, isTxTimeout, lockDayCaps, DAY_CAP_TX } from "@/lib/day-cap-db";
 import { unapproveUnderLocks, RippleStale } from "@/lib/request-unapprove";
+import { recordDeletion } from "@/lib/deleted-requests";
 import { parseRipple } from "@/lib/request-approval-outcome";
 import { resolveRequestPlacement, releasableDates, releasableOffDates, eachDateInclusive, isRequestSatisfied, type RequestKind, type RequestStrength } from "@/lib/schedule-requests";
 import { NextRequest, NextResponse } from "next/server";
@@ -295,14 +296,18 @@ async function handleDELETE(_req: NextRequest, { params }: Ctx) {
   const offId = await offShiftId();
   const placement = placementOf(existing, offId);
   // Card #70: lock → re-read → release → delete, in one transaction under the day locks.
+  // Card #1308: the deleted row is recorded in the same transaction, from what the delete returns.
+  // The staff row is locked before the request row, the order a staff remove takes them in.
   try {
     await prisma.$transaction(async (tx) => {
       await lockDayCaps(tx, cells.map((c) => c.date));
+      await tx.$queryRaw(Prisma.sql`SELECT id FROM "staff" WHERE id = ${existing.staffId} FOR KEY SHARE`);
       await releaseRequestCells(tx, existing, placement, offId);
-      await tx.scheduleRequest.delete({ where: { id } });
+      await recordDeletion(tx, await tx.scheduleRequest.delete({ where: { id } }), result.userId);
     }, DAY_CAP_TX);
   } catch (e) {
     if (isTxTimeout(e)) return busyResponse();
+    if ((e as { code?: unknown } | null)?.code === "P2025") return NextResponse.json({ error: "Request not found" }, { status: 404 });
     throw e;
   }
   await syncRequestApprovals(cells, result.userId);

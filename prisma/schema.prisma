@@ -155,6 +155,7 @@ model ShiftType {
   shiftMinimumTargets          ShiftMinimumTarget[]
   departmentTargets            DepartmentShiftTarget[]
   requestLeaveShifts           ScheduleRequest[] @relation("requestLeaveShift")
+  deletedLeaveRequests DeletedRequest[] @relation("deletedRequestLeaveShift")
   staffingRequirements         StaffingRequirement[]
   equityFactors                EquityFactor[]
   holidayRuleDays              HolidayRuleDay[]
@@ -229,6 +230,7 @@ model Staff {
   shiftMinimumTargets     ShiftMinimumTarget[]
   scheduleRequests        ScheduleRequest[]
   requestDayNotes         RequestDayNote[]
+  deletedRequests         DeletedRequest[]
   loginUser               User?
 
   @@map("staff")
@@ -956,6 +958,38 @@ model ScheduleRequest {
   @@index([staffId, startDate, endDate])
   @@index([status])
   @@map("schedule_requests")
+}
+
+// Card #1308: a request someone deleted, kept so the Requests page can show it and bring it back.
+// Its own table, never a status on schedule_requests: no reader of requests can meet a deleted one.
+// Written in the transaction that deletes the request, removed in the one that restores it.
+model DeletedRequest {
+  id               String    @id // the request's own id: a restore brings back the same request
+  deletionId       String    @unique @default(cuid()) // new on every deletion, so a stale Restore can't use up a newer one
+  staffId          String
+  startDate        DateTime  @db.Date
+  endDate          DateTime  @db.Date
+  kind             String
+  shiftTypeIds     String[]  @default([])
+  leaveShiftTypeId String?
+  offStrategyOrder String[]  @default([])
+  strength         String
+  status           String // the status it had when it was deleted
+  autoApproved     Boolean   @default(false)
+  source           String
+  receivedAt       DateTime
+  approvedAt       DateTime?
+  approvedBy       String?
+  notes            String?
+  createdAt        DateTime // the request's own
+  deletedAt        DateTime  @default(now())
+  deletedBy        String? // user id of the person who deleted it
+
+  staff          Staff      @relation(fields: [staffId], references: [id], onDelete: Cascade)
+  leaveShiftType ShiftType? @relation("deletedRequestLeaveShift", fields: [leaveShiftTypeId], references: [id], onDelete: SetNull)
+
+  @@index([staffId])
+  @@map("deleted_requests")
 }
 
 // A dismissed ("muted") schedule alert. Mutes are SHARED across all logins

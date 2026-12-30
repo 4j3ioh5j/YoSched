@@ -89,6 +89,8 @@ shifts, coverage minimums, leave, and workload fairness. See
 - **Review (Requests page):** status tabs with counts, full-text search, sortable table;
   approve/decline/unapprove/reopen/delete; approval places the shift and auto-reconciles
   related pending requests.
+- **Deleted requests:** a *deleted* tab with who deleted each request and when, and
+  **Restore**; deletions move to the Archive with their month.
 - **Policies:** how pending requests influence auto-scheduling (off / soft / full) and
   conflict resolution (reconcile first-come / honor always); human approvals never
   revoked.

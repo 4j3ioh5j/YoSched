@@ -42,6 +42,11 @@ describe("request_day_notes in a backup (card #332)", () => {
     expect(() => validatePayload(payload([note(), note({ id: "n2" })]), catalog, ["m1"])).toThrow(/request_day_notes table repeats staffId, date/);
     expect(() => validatePayload(payload([note({ note: null })]), catalog, ["m1"])).toThrow(/request_day_notes/);
   });
+  it("card #1308: deleted requests are backed up, and a file made before they were kept still restores", () => {
+    expect(EXCLUDED_TABLES as readonly string[]).not.toContain("deleted_requests");
+    const withDeleted: Catalog = [...catalog, { name: "deleted_requests", columns: [col("id"), col("deletionId"), col("staffId")], fks: [{ columns: ["staffId"], refTable: "staff", refColumns: ["id"] }], uniques: [["deletionId"]] }];
+    expect(validatePayload(payload([note()]), withDeleted, ["m1", "m2"]).request_day_notes).toBe(1);
+  });
   it("the migration makes the table the catalog describes: unique per person and day, removed with the person", () => {
     const sql = readFileSync(path.join(__dirname, "../../../prisma/migrations/20261208000000_request_archive/migration.sql"), "utf8");
     expect(sql).toMatch(/CREATE TABLE "request_day_notes"/);

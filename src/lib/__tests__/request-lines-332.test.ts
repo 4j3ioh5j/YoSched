@@ -3,6 +3,7 @@
 import { describe, it, expect } from "vitest";
 import {
   groupRequestLines,
+  groupDeletedLines,
   isArchivedDay,
   dateInZone,
   archivedDayOutcome,
@@ -13,6 +14,7 @@ import {
   archivedMonths,
   ARCHIVE_LEAVE_RULES,
   type LineRequest,
+  type DeletedLineRequest,
   type ShiftFacts,
   type ArchiveLeaveRule,
 } from "../request-lines";
@@ -136,6 +138,46 @@ describe("grouping (current list)", () => {
     const lines = groupRequestLines(rs, { includeDate: all });
     expect(lines).toHaveLength(1);
     expect(lines[0].parts[0].requestIds.sort()).toEqual(["a", "b"]);
+  });
+});
+
+describe("deleted requests (card #1308)", () => {
+  const gone = (p: Parameters<typeof req>[0], time: string, deleter: number | null = 1): DeletedLineRequest => ({ ...req(p), deletedAt: `2027-01-05T${time}.000Z`, deleter });
+  const leave = (startDate: string, over: Partial<LineRequest> = {}) => ({ kind: "LEAVE" as const, startDate, leaveShiftTypeId: "AL", ...over });
+  const span = (l: { startDate: string; endDate: string; parts: { requestIds: string[] }[] }) => [l.startDate, l.endDate, l.parts.map((p) => p.requestIds)];
+
+  it("a week deleted in one go is one line; the newest deletion comes first", () => {
+    const lines = groupDeletedLines([
+      gone(leave("2027-01-20", { id: "old" }), "08:00:00"),
+      ...[11, 12, 13].map((d, i) => gone(leave(`2027-01-${d}`, { id: `w${d}` }), `09:00:0${i * 3}`)),
+    ], { includeDate: all });
+    expect(lines.map(span)).toEqual([["2027-01-11", "2027-01-13", [["w11", "w12", "w13"]]], ["2027-01-20", "2027-01-20", [["old"]]]]);
+    expect(lines[0].deletedAt).toBe("2027-01-05T09:00:06.000Z");
+  });
+  it("neighboring days deleted more than 10 s apart are two lines", () => {
+    const lines = groupDeletedLines([gone(leave("2027-01-11"), "09:00:00"), gone(leave("2027-01-12"), "09:00:11")], { includeDate: all });
+    expect(lines).toHaveLength(2);
+  });
+  it("identical requests for one day keep their own lines and keys, even deleted 3 s apart", () => {
+    for (const second of ["09:00:03", "10:00:00"]) {
+      const lines = groupDeletedLines([gone(leave("2027-01-11", { id: "a" }), "09:00:00"), gone(leave("2027-01-11", { id: "b" }), second)], { includeDate: all });
+      expect(lines.map((l) => l.parts.map((p) => p.requestIds))).toEqual([[["b"]], [["a"]]]);
+      expect(new Set(lines.map((l) => l.key)).size).toBe(2);
+    }
+  });
+  it("what two people deleted at the same time is not merged", () => {
+    const lines = groupDeletedLines([gone(leave("2027-01-11"), "09:00:00", 1), gone(leave("2027-01-12"), "09:00:01", 2)], { includeDate: all });
+    expect(lines).toHaveLength(2);
+  });
+  it("a deleted request over a month's end splits between the current list and the Archive", () => {
+    const r = [gone(leave("2027-01-30", { endDate: "2027-02-02" }), "09:00:00")];
+    const archived = (d: string) => isArchivedDay(d, "2027-02-01", 0);
+    expect(groupDeletedLines(r, { includeDate: archived }).map((l) => [l.startDate, l.endDate])).toEqual([["2027-01-30", "2027-01-31"]]);
+    expect(groupDeletedLines(r, { includeDate: (d) => !archived(d) }).map((l) => [l.startDate, l.endDate])).toEqual([["2027-02-01", "2027-02-02"]]);
+  });
+  it("a month with only deletions is offered in the Archive", () => {
+    const live: LineRequest[] = [];
+    expect(archivedMonths([...live, gone(leave("2026-12-10"), "09:00:00")], "2027-01-05", 0)).toEqual(["2026-12"]);
   });
 });
 

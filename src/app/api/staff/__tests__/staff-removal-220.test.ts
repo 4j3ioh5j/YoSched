@@ -15,6 +15,7 @@ const T = vi.hoisted(() => ({
   staff_shift_overrides: "staffShiftOverride",
   staff_day_preferences: "staffDayPreference",
   schedule_requests: "scheduleRequest",
+  deleted_requests: "deletedRequest",
 } as Record<string, string>));
 const db = vi.hoisted(() => ({
   t: {} as Record<string, Row[]>,
@@ -148,6 +149,7 @@ function seed() {
     staff_shift_overrides: [{ id: "o1", staffId: "s1", shiftTypeId: "call", durationHrs: 10, durationHrsWeekday: null, durationHrsWeekend: null, durationHrsHoliday: null }],
     staff_day_preferences: [{ id: "d1", staffId: "s1", dayOfWeek: 2, preference: "ORC" }],
     schedule_requests: [{ id: "q1", staffId: "s1", startDate: "2026-12-01T00:00:00.000Z", endDate: "2026-12-01T00:00:00.000Z", kind: "OFF", status: "approved", approvalRipple: { a: 1 } }],
+    deleted_requests: [{ id: "q9", deletionId: "d9", staffId: "s1", startDate: "2026-12-05T00:00:00.000Z", endDate: "2026-12-05T00:00:00.000Z", kind: "OFF", status: "pending", deletedBy: "u" }],
     users: [{ id: "u1", staffId: "s1", shell: false }],
     staff_removals: [],
   };
@@ -350,6 +352,13 @@ describe("card #223: Undo of a deactivate re-links the real login", () => {
     delete (db.t.staff_removals[0].snapshot as Row).kind;
     expect((await RESTORE(req({ removalId: removalId() }))).status).toBe(200);
     expect(db.t.staff.some((s) => s.id === "s1")).toBe(true);
+  });
+  it("card #1308: a snapshot from before deleted requests were kept still restores", async () => {
+    await DELETE(req({ id: "s1" }));
+    delete (db.t.staff_removals[0].snapshot as Row).deletedRequests;
+    expect((await RESTORE(req({ removalId: removalId() }))).status).toBe(200);
+    expect(db.t.schedule_requests.map((r) => r.id)).toEqual(["q1"]);
+    expect(db.t.deleted_requests).toEqual([]);
   });
   it("a remove snapshot is written with kind \"removed\"", async () => {
     await DELETE(req({ id: "s1" }));

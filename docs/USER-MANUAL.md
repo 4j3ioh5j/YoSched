@@ -429,7 +429,8 @@ pending, and struck-through rose text is denied; colors indicate want (green), a
 Open **Requests** (requires *View All Requests*). The page lists every request with:
 
 - **Status tabs** across the top (all / pending / approved / declined / withdrawn /
-  fulfilled) with live counts.
+  fulfilled / deleted) with live counts. Deleted requests are only in the *deleted* tab;
+  they are not in *all* or in any other count.
 - A **search box** ("Search requests…") that matches across staff, dates, shift codes,
   status, notes, approver, and more.
 - A sortable table: **Staff, Dates, Request, Status, Source, Received, Approved**.
@@ -446,8 +447,25 @@ shift now satisfies another pending request, that one auto-approves too. If you
 unapprove something whose shift is still on the grid, an amber prompt warns you and
 offers **Clear shift(s)** or **Keep**.
 
+**Deleted requests.** The *deleted* tab lists every request that was deleted: whose it
+was, its dates, what it asked for, its status at the time, and when and by whom it was
+deleted. This includes requests deleted on the schedule and a new request taken back with
+Undo. The newest deletion is at the top. Requests one person deleted together, such as a
+week of leave, share a line.
+
+- **Restore** brings back the requests on that line. An approved request is approved again
+  and its shift is put back on the schedule. If the schedule no longer allows that, the
+  request comes back as *pending* and the page says why.
+- A request can't be restored when a shift it asked for no longer exists, or when all of
+  its days are in a finished month. If approving it again would change a finished month,
+  it comes back as *pending* and that month stays as it is.
+- Deleted requests move to the **Archive** with their month. There, use **Requests |
+  Deleted** beside the month to see them. They can't be restored from the Archive.
+- Requests deleted before version 0.780.0 were not recorded.
+
 > **Viewers** (those with *View All Requests* but not *Edit Schedule*) see all requests
-> and statuses but no action buttons, and the approver's name stays hidden.
+> and statuses but no action buttons, and the names of who approved or deleted a request
+> stay hidden.
 
 ### 7.4 How pending vs. approved requests affect auto-generation
 

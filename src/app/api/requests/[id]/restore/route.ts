@@ -8,10 +8,44 @@ import { resolveRequestPlacement, eachDateInclusive, validateRestoreInput, type 
 import { Prisma } from "@/generated/prisma/client";
 import { NextRequest, NextResponse } from "next/server";
 import { gated } from "@/lib/write-gate";
+import { consumeDeletion, RecordGone } from "@/lib/deleted-requests";
+import { dateInZone, isArchivedDay, parseArchiveDays } from "@/lib/request-lines";
 
 type Ctx = { params: Promise<{ id: string }> };
 
 const at = (date: string) => new Date(date + "T00:00:00Z");
+const refuse = (error: string) => NextResponse.json({ error }, { status: 409 });
+const CHANGED = "This request has changed since. Reload to see the current list.";
+const FINISHED_MONTH = "Restored as pending: approving it would change a finished month.";
+
+/** Card #1308: the approval would write a day whose month is archived. Thrown inside the approval's
+ *  transaction, so every write it made is rolled back. */
+class ArchivedWrite extends Error {}
+
+/** Card #1308: a Restore from the Deleted tab. The request comes from the server's own record of that
+ *  deletion; the client only names it. */
+async function readDeletion(id: string, deletionId: string) {
+  const [record, prefs] = await Promise.all([
+    prisma.deletedRequest.findFirst({ where: { id, deletionId } }),
+    prisma.schedulingPreferences.findFirst(),
+  ]);
+  if (!record) return { refusal: refuse(CHANGED) };
+  const today = dateInZone(new Date(), prefs?.timeZone);
+  const wait = parseArchiveDays(prefs?.requestArchiveDays);
+  const archived = (date: string) => isArchivedDay(date, today, wait);
+  const day = (d: Date) => d.toISOString().slice(0, 10);
+  if (archived(day(record.endDate))) return { refusal: refuse("This request is for a finished month, so it can't be restored.") };
+  const named = record.kind === "LEAVE" ? [record.leaveShiftTypeId] : record.shiftTypeIds;
+  const known = new Set((await prisma.shiftType.findMany({ where: { id: { in: named.filter((x): x is string => !!x) } }, select: { id: true } })).map((s) => s.id));
+  if (named.some((x) => !x || !known.has(x))) return { refusal: refuse("A shift this request asked for no longer exists, so it can't be restored.") };
+  const body = {
+    staffId: record.staffId, startDate: day(record.startDate), endDate: day(record.endDate), kind: record.kind,
+    shiftTypeIds: record.shiftTypeIds, leaveShiftTypeId: record.leaveShiftTypeId, offStrategyOrder: record.offStrategyOrder,
+    strength: record.strength, status: record.status, autoApproved: record.autoApproved, source: record.source, notes: record.notes,
+    receivedAt: record.receivedAt.toISOString(), approvedAt: record.approvedAt?.toISOString() ?? null, approvedBy: record.approvedBy,
+  };
+  return { body, archived, createdAt: record.createdAt };
+}
 
 // PUT — recreate a request VERBATIM under its original id (undo of a delete, or
 // redo of a create). Keeping the id stable is what stops other undo-stack
@@ -28,8 +62,11 @@ async function handlePUT(req: NextRequest, { params }: Ctx) {
   const { id: routeId } = await params;
   const viewer = { permissions: result.permissions!, staffId: result.staffId ?? null };
 
-  const body = await req.json();
-  const parsed = validateRestoreInput({ ...body, id: routeId });
+  const sent = await req.json();
+  const deletionId = typeof sent?.fromDeleted === "string" ? sent.fromDeleted : null;
+  const deletion = deletionId === null ? null : await readDeletion(routeId, deletionId);
+  if (deletion?.refusal) return deletion.refusal;
+  const parsed = validateRestoreInput({ ...(deletion ? deletion.body : sent), id: routeId });
   if ("error" in parsed) {
     return NextResponse.json({ error: parsed.error }, { status: 400 });
   }
@@ -39,6 +76,7 @@ async function handlePUT(req: NextRequest, { params }: Ctx) {
   // duplicate — just report it back.
   const already = await prisma.scheduleRequest.findUnique({ where: { id: v.id } });
   if (already) {
+    if (deletion) return refuse(CHANGED);
     return NextResponse.json({ id: already.id, status: already.status }, { status: 200 });
   }
 
@@ -64,10 +102,20 @@ async function handlePUT(req: NextRequest, { params }: Ctx) {
     status: approved ? "approved" : v.status === "approved" ? "pending" : v.status,
     // Mirror PATCH's invariant: an approved single-shift request is auto
     // (revertible when the shift is removed); approved-with-no-placement is sticky.
-    autoApproved: approved && placement != null,
+    // Card #1308: from the Deleted tab, an automatic approval stays one, so the sync below can take it back.
+    autoApproved: approved && (placement != null || (deletion !== null && v.autoApproved)),
     ...(approved ? { approvedAt: v.approvedAt ? new Date(v.approvedAt) : new Date(), approvedBy: v.approvedBy ?? result.userId } : {}),
     ...(v.receivedAt ? { receivedAt: new Date(v.receivedAt) } : {}),
+    ...(deletion?.createdAt ? { createdAt: deletion.createdAt } : {}),
   });
+  // Card #1308: the request comes back and its deletion record goes, in one transaction.
+  const recreate = async (tx: Prisma.TransactionClient, data: Prisma.ScheduleRequestUncheckedCreateInput) => {
+    const row = await tx.scheduleRequest.create({ data });
+    await consumeDeletion(tx, v.id, deletionId);
+    return row;
+  };
+  // Restored by someone else in the meantime: the id is taken, or the record is gone.
+  const beaten = (e: unknown) => deletion !== null && (e instanceof RecordGone || (e as { code?: unknown } | null)?.code === "P2002");
 
   if (v.status === "approved" && placement) {
     let resolved;
@@ -86,16 +134,26 @@ async function handlePUT(req: NextRequest, { params }: Ctx) {
         },
         placement,
         result.userId,
-        (tx, outcome, ripple) =>
-          outcome.ok
-            ? tx.scheduleRequest.create({ data: { ...rowData(true), approvalRipple: ripple ?? Prisma.DbNull } })
-            : tx.scheduleRequest.create({ data: { ...rowData(false), flaggedAt: new Date(), flaggedReason: outcome.reason } }),
+        (tx, outcome, ripple) => {
+          if (!outcome.ok) return recreate(tx, { ...rowData(false), flaggedAt: new Date(), flaggedReason: outcome.reason });
+          const archived = deletion?.archived;
+          if (archived && outcome.writes.some((w) => archived(w.date))) throw new ArchivedWrite();
+          return recreate(tx, { ...rowData(true), approvalRipple: ripple ?? Prisma.DbNull });
+        },
       );
     } catch (e) {
       // Waited too long on another writer of those days (or the rule windows changed
       // under us): nothing placed, nothing recreated yet — the client retries the undo.
       if (isTxTimeout(e) || e instanceof ApprovalRetry) return busyResponse();
-      throw e;
+      if (beaten(e)) return refuse(CHANGED);
+      if (!(e instanceof ArchivedWrite)) throw e;
+      try {
+        const row = await prisma.$transaction((tx) => recreate(tx, { ...rowData(false), flaggedAt: new Date(), flaggedReason: FINISHED_MONTH }));
+        return NextResponse.json({ id: row.id, status: row.status, flagged: true, flaggedReason: FINISHED_MONTH, affected: await affectedWindow(cells, viewer) }, { status: 201 });
+      } catch (e2) {
+        if (beaten(e2)) return refuse(CHANGED);
+        throw e2;
+      }
     }
     const { outcome, result: created } = resolved;
     if (!outcome.ok) {
@@ -113,9 +171,21 @@ async function handlePUT(req: NextRequest, { params }: Ctx) {
     );
   }
 
-  const created = await prisma.scheduleRequest.create({ data: rowData(v.status === "approved") });
-  if (v.status === "approved") await syncRequestApprovals(cells, result.userId, { excludeRequestId: v.id });
-  return NextResponse.json({ id: created.id, status: created.status, affected: await affectedWindow(cells, viewer) }, { status: 201 });
+  let created;
+  try {
+    created = await prisma.$transaction((tx) => recreate(tx, rowData(v.status === "approved")));
+  } catch (e) {
+    if (beaten(e)) return refuse(CHANGED);
+    throw e;
+  }
+  let status = created.status;
+  if (created.status === "approved" && created.autoApproved) {
+    // Card #1308: the schedule itself approved it ("not CALL"): it stays approved only while the
+    // schedule still honors it. Every other approval here is a person's decision and is left alone.
+    const changes = await syncRequestApprovalsAfterCommit("PUT /api/requests/[id]/restore", cells, result.userId);
+    status = changes.find((c) => c.id === v.id)?.status ?? status;
+  } else if (v.status === "approved") await syncRequestApprovals(cells, result.userId, { excludeRequestId: v.id });
+  return NextResponse.json({ id: created.id, status, affected: await affectedWindow(cells, viewer) }, { status: 201 });
 }
 
 export const PUT = gated(handlePUT);

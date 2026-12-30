@@ -27,8 +27,10 @@ export type FakeRequest = {
   id: string; staffId: string; startDate: Date; endDate: Date; kind: string; shiftTypeIds: string[];
   leaveShiftTypeId: string | null; offStrategyOrder: string[]; strength: string; status: string; autoApproved: boolean;
   source: string; receivedAt: Date; approvedAt: Date | null; approvedBy: string | null; notes: string | null;
-  flaggedAt: Date | null; flaggedReason: string | null; approvalRipple?: unknown;
+  flaggedAt: Date | null; flaggedReason: string | null; approvalRipple?: unknown; createdAt: Date;
 };
+/** A deleted_requests row (card #1308). */
+export type FakeDeleted = Omit<FakeRequest, "flaggedAt" | "flaggedReason" | "approvalRipple"> & { deletionId: string; deletedAt: Date; deletedBy: string | null };
 export type FakePayPeriod = { id: string; startDate: Date; endDate: Date; targetHours: number };
 export type FakePrefs = Record<string, unknown> & { id: string };
 
@@ -43,6 +45,8 @@ export const db = {
   holidays: [] as string[],
   versions: [] as FakeVersion[],
   requests: [] as FakeRequest[],
+  deleted: [] as FakeDeleted[],
+  failDeletedWrite: false,
   payPeriods: [] as FakePayPeriod[],
   prefs: null as FakePrefs | null,
   minTargets: [] as Record<string, unknown>[],
@@ -58,7 +62,7 @@ export const db = {
   requestSyncThrows: false,
   reset() {
     this.rows = []; this.shifts = []; this.rules = []; this.holidays = []; this.versions = [];
-    this.requests = []; this.payPeriods = []; this.prefs = null; this.minTargets = []; this.deptTargets = [];
+    this.requests = []; this.deleted = []; this.failDeletedWrite = false; this.payPeriods = []; this.prefs = null; this.minTargets = []; this.deptTargets = [];
     this.users = [{ id: "u1", name: "Pat" }];
     this.seq = 0; this.txSeq = 0; this.log = []; this.txOpts = [];
     this.lockEnabled = true; this.failTxWith = null; this.afterLock = null; this.requestSyncThrows = false;
@@ -75,7 +79,7 @@ export const db = {
     const row: FakeRequest = {
       shiftTypeIds: [], leaveShiftTypeId: null, offStrategyOrder: [], strength: "hard", status: "pending", autoApproved: false,
       source: "scheduler", receivedAt: new Date("2026-11-01T00:00:00Z"), approvedAt: null, approvedBy: null, notes: null,
-      flaggedAt: null, flaggedReason: null,
+      flaggedAt: null, flaggedReason: null, createdAt: new Date("2026-11-01T00:00:00Z"),
       ...r, startDate: at(r.startDate), endDate: at(r.endDate),
     };
     this.requests.push(row);
@@ -229,9 +233,10 @@ function makeClient(tag: string, undo: Undo[] | null) {
     },
     create: async (a: { data: Partial<FakeRequest> & { id?: string; staffId: string; startDate: Date; endDate: Date; kind: string } }) => {
       log("scheduleRequest.create"); await tick();
+      if (a.data.id && db.requests.some((x) => x.id === a.data.id)) throw Object.assign(new Error("Unique constraint failed on id"), { code: "P2002" });
       const row: FakeRequest = {
         id: a.data.id ?? `r${++db.seq}`, shiftTypeIds: [], leaveShiftTypeId: null, offStrategyOrder: [], strength: "hard", status: "pending",
-        autoApproved: false, source: "scheduler", receivedAt: new Date(), approvedAt: null, approvedBy: null, notes: null, flaggedAt: null, flaggedReason: null,
+        autoApproved: false, source: "scheduler", receivedAt: new Date(), approvedAt: null, approvedBy: null, notes: null, flaggedAt: null, flaggedReason: null, createdAt: new Date(),
         ...a.data,
       } as FakeRequest;
       db.requests.push(row);
@@ -245,6 +250,26 @@ function makeClient(tag: string, undo: Undo[] | null) {
       db.requests = db.requests.filter((x) => x !== r);
       undo?.push(() => { db.requests.push(r); });
       return { ...r };
+    },
+  };
+  const deletedRequest = {
+    findFirst: async (a: { where: Record<string, unknown> }) => { log("deletedRequest.findFirst"); await tick(); const r = db.deleted.find((x) => matches(x as unknown as Record<string, unknown>, a.where)); return r ? { ...r } : null; },
+    upsert: async (a: { where: { id: string }; create: FakeDeleted; update: Partial<FakeDeleted> }) => {
+      log("deletedRequest.upsert"); await tick();
+      if (db.failDeletedWrite) throw new Error("the record could not be written");
+      const was = [...db.deleted];
+      const old = db.deleted.find((x) => x.id === a.where.id);
+      const row = old ? { ...old, ...a.update } : { ...a.create };
+      db.deleted = [...db.deleted.filter((x) => x !== old), row];
+      undo?.push(() => { db.deleted = was; });
+      return { ...row };
+    },
+    deleteMany: async (a: { where: Record<string, unknown> }) => {
+      log("deletedRequest.deleteMany"); await tick();
+      const was = db.deleted;
+      db.deleted = was.filter((x) => !matches(x as unknown as Record<string, unknown>, a.where));
+      undo?.push(() => { db.deleted = was; });
+      return { count: was.length - db.deleted.length };
     },
   };
   const payPeriod = {
@@ -294,11 +319,11 @@ function makeClient(tag: string, undo: Undo[] | null) {
       return { ...v };
     },
   };
-  return { assignment, shiftType, staffingRequirement, holiday, scheduleRequest, payPeriod, schedulingPreferences, shiftMinimumTarget, departmentShiftTarget, user, scheduleVersion };
+  return { assignment, shiftType, staffingRequirement, holiday, scheduleRequest, deletedRequest, payPeriod, schedulingPreferences, shiftMinimumTarget, departmentShiftTarget, user, scheduleVersion };
 }
 
 export type FakeClient = ReturnType<typeof makeClient>;
-export type FakeTx = FakeClient & { $executeRaw: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<number> };
+export type FakeTx = FakeClient & { $executeRaw: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<number>; $queryRaw: (q: { sql: string }) => Promise<unknown[]> };
 
 /** The `prisma` export the routes import. */
 export const prisma = {
@@ -323,6 +348,12 @@ export const prisma = {
         db.afterLock?.(key, txId);
         return 1;
       },
+      $queryRaw: async () => [],
+    };
+    tx.$queryRaw = async (q) => {
+      if (!/FROM "staff" WHERE id = \S+ FOR KEY SHARE/.test(q.sql)) throw new Error(`fake-prisma: unexpected raw SQL ${q.sql}`);
+      db.log.push(`t${txId}:lock-staff`);
+      return [];
     };
     try {
       const out = await fnOrOps(tx);

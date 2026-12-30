@@ -266,6 +266,49 @@ export function groupRequestLines(
   return lines;
 }
 
+// ── Deleted requests (card #1308) ───────────────────────────────────────────────────────
+
+/** A deleted request: `deletedAt` is an ISO timestamp, `deleter` tells the people who delete apart. */
+export type DeletedLineRequest = LineRequest & { deletedAt: string; deleter: string | number | null };
+export type DeletedLine = RequestLine & { deletedAt: string };
+
+/** Deletions by one person at most this far apart belong to one action (a selected week, one Delete). */
+export const DELETION_GAP_MS = 10_000;
+
+/** Lines of deleted requests, newest deletion first. Only what one person deleted in one go shares a
+ *  line, and two identical requests for the same day never do: each keeps its own Restore. */
+export function groupDeletedLines<T extends DeletedLineRequest>(records: T[], opts: { includeDate: (date: string) => boolean }): DeletedLine[] {
+  const batches: T[][] = [];
+  const open = new Map<T["deleter"], T[]>(); // each person's latest batch
+  for (const r of [...records].sort((a, b) => a.deletedAt.localeCompare(b.deletedAt) || a.id.localeCompare(b.id))) {
+    const cur = open.get(r.deleter);
+    if (cur && Date.parse(r.deletedAt) - Date.parse(cur[cur.length - 1].deletedAt) <= DELETION_GAP_MS) cur.push(r);
+    else {
+      const batch = [r];
+      open.set(r.deleter, batch);
+      batches.push(batch);
+    }
+  }
+  const content = (r: T) => [r.staffId, r.kind, [...r.shiftTypeIds].sort().join(","), r.leaveShiftTypeId ?? "", r.strength].join("|");
+  const lines: DeletedLine[] = [];
+  for (const batch of batches) {
+    const layers: T[][] = [];
+    for (const r of batch) {
+      const free = layers.find((layer) => !layer.some((o) => content(o) === content(r) && o.startDate <= r.endDate && r.startDate <= o.endDate));
+      if (free) free.push(r);
+      else layers.push([r]);
+    }
+    for (const layer of layers) {
+      const deletedAt = new Map(layer.map((r) => [r.id, r.deletedAt]));
+      for (const line of groupRequestLines(layer, opts)) {
+        const at = line.parts.flatMap((p) => p.requestIds).map((id) => deletedAt.get(id)!).sort().at(-1)!;
+        lines.push({ ...line, key: `${layer[0].id}|${line.key}`, deletedAt: at });
+      }
+    }
+  }
+  return lines.sort((a, b) => b.deletedAt.localeCompare(a.deletedAt) || a.startDate.localeCompare(b.startDate) || a.key.localeCompare(b.key));
+}
+
 // ── Grouped actions (card #333) ─────────────────────────────────────────────────────────
 
 export type StillCell = { date: string; code: string };

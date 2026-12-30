@@ -12,18 +12,25 @@ export default async function Requests({ searchParams }: { searchParams: Promise
   if (error) redirect("/login");
   const canEdit = permissions!.includes("schedule:edit");
 
-  const [requests, staff, shiftTypes, schedPrefs] = await Promise.all([
+  const [requests, allDeleted, staff, shiftTypes, schedPrefs] = await Promise.all([
     prisma.scheduleRequest.findMany({ orderBy: { receivedAt: "desc" } }),
+    prisma.deletedRequest.findMany(),
     prisma.staff.findMany({ select: { id: true, initials: true, name: true } }),
     prisma.shiftType.findMany({ select: { id: true, code: true, isOffShift: true, isLeave: true } }),
     prisma.schedulingPreferences.findFirst(),
   ]);
 
-  // Approver names: only the schedulers actually referenced, NAME only (never
+  // Card #1308: a request that is live again (restored by an older build) is not deleted.
+  const live = new Set(requests.map((r) => r.id));
+  const deleted = allDeleted.filter((d) => !live.has(d.id));
+  // Who deleted what, as a number: the lines need to tell people apart, nobody needs the user id.
+  const deleters = [...new Set(deleted.map((d) => d.deletedBy))];
+
+  // Approver (and deleter) names: only the schedulers actually referenced, NAME only (never
   // email), and only for editors — viewers must not receive the user directory.
   const approverName: Record<string, string> = {};
   if (canEdit) {
-    const approverIds = [...new Set(requests.map((r) => r.approvedBy).filter((x): x is string => !!x))];
+    const approverIds = [...new Set([...requests.map((r) => r.approvedBy), ...deleters].filter((x): x is string => !!x))];
     if (approverIds.length > 0) {
       const approvers = await prisma.user.findMany({
         where: { id: { in: approverIds } },
@@ -38,7 +45,7 @@ export default async function Requests({ searchParams }: { searchParams: Promise
   const archiveDays = parseArchiveDays(schedPrefs?.requestArchiveDays);
   const leaveRule = parseArchiveLeaveRule(schedPrefs?.archiveLeaveMetBy);
   const months = archivedMonths(
-    requests.map((r) => ({ startDate: r.startDate.toISOString().slice(0, 10), endDate: r.endDate.toISOString().slice(0, 10) })),
+    [...requests, ...deleted].map((r) => ({ startDate: r.startDate.toISOString().slice(0, 10), endDate: r.endDate.toISOString().slice(0, 10) })),
     today,
     archiveDays,
   );
@@ -82,6 +89,28 @@ export default async function Requests({ searchParams }: { searchParams: Promise
         shiftCode={shiftCode}
         dateFormat={schedPrefs?.dateFormat ?? "MMMM D, YYYY"}
         archive={{ today, archiveDays, leaveRule, months, month: archiveMonth, cells: archiveCells, notes: archiveNotes, shiftFacts, opened: asked !== undefined }}
+        deleted={deleted.map((d) => ({
+          id: d.id,
+          staffId: d.staffId,
+          startDate: d.startDate.toISOString().split("T")[0],
+          endDate: d.endDate.toISOString().split("T")[0],
+          kind: d.kind as "OFF" | "LEAVE" | "NEGATE_SHIFT" | "REQUEST_SHIFT",
+          shiftTypeIds: d.shiftTypeIds,
+          leaveShiftTypeId: d.leaveShiftTypeId,
+          strength: d.strength as "hard" | "soft",
+          status: d.status as "pending" | "approved" | "declined" | "withdrawn" | "fulfilled",
+          source: d.source,
+          offStrategyOrder: d.offStrategyOrder,
+          receivedAt: d.receivedAt.toISOString(),
+          approvedAt: null,
+          approverLabel: null,
+          notes: d.notes,
+          deletionId: d.deletionId,
+          deletedAt: d.deletedAt.toISOString(),
+          deleter: deleters.indexOf(d.deletedBy),
+          // A name for editors only, like the approver's.
+          deleterLabel: canEdit && d.deletedBy ? approverName[d.deletedBy] ?? "Unknown" : null,
+        }))}
         requests={requests.map((r) => ({
           id: r.id,
           staffId: r.staffId,

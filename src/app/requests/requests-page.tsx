@@ -2,12 +2,12 @@
 
 import { useTimeZone } from "@/app/time-zone-provider";
 import { formatDateTimeZoned } from "@/lib/time-zone";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { describeRequest, describeOffStrategy, type RequestKind, type RequestStrength } from "@/lib/schedule-requests";
 import { formatDate, type DateFormatKey, DEFAULT_DATE_FORMAT } from "@/lib/date-format";
 import { filterAndSortRequests, type RequestSort, type RequestSortKey } from "@/lib/request-list";
-import { groupRequestLines, isArchivedDay, mergeStillCells, batchErrorText, outcomeRank, type StillCell, type ArchiveLeaveRule, type LinePart, type PartOutcome, type RequestLine, type ShiftFacts } from "@/lib/request-lines";
+import { groupRequestLines, groupDeletedLines, isArchivedDay, mergeStillCells, batchErrorText, outcomeRank, type StillCell, type ArchiveLeaveRule, type LinePart, type PartOutcome, type RequestLine, type ShiftFacts } from "@/lib/request-lines";
 import { useSchedHref } from "../schedule-providers";
 import { buttonClass } from "@/components/ui/button";
 
@@ -34,9 +34,13 @@ type RequestRow = {
   flaggedReason?: string | null;
 };
 
+// Card #1308: a deleted request, from the server's record of the deletion.
+type DeletedRow = RequestRow & { deletionId: string; deletedAt: string; deleter: number; deleterLabel: string | null };
+
 type Props = {
   canEdit: boolean;
   requests: RequestRow[];
+  deleted: DeletedRow[];
   staffName: Record<string, { initials: string; name: string }>;
   shiftCode: Record<string, string>;
   dateFormat: string;
@@ -54,7 +58,9 @@ type Props = {
   };
 };
 
-const STATUS_FILTERS: (RequestStatus | "all")[] = ["all", "pending", "approved", "declined", "withdrawn", "fulfilled"];
+// "deleted" is its own list: its requests are in no other tab and no other count.
+type StatusFilter = RequestStatus | "all" | "deleted";
+const STATUS_FILTERS: StatusFilter[] = ["all", "pending", "approved", "declined", "withdrawn", "fulfilled", "deleted"];
 
 // Sortable header columns in render order (matches the table body cells).
 const SORTABLE_COLUMNS: { key: RequestSortKey; label: string }[] = [
@@ -82,9 +88,11 @@ const OUTCOME_BADGE: Record<PartOutcome, string> = {
 };
 const OUTCOME_LABEL: Record<PartOutcome, string> = { met: "Met", unmet: "Not met", withdrawn: "Withdrawn" };
 
-export function RequestsPage({ canEdit, requests: initial, staffName, shiftCode, dateFormat: dfProp, archive }: Props) {
+export function RequestsPage({ canEdit, requests: initial, deleted, staffName, shiftCode, dateFormat: dfProp, archive }: Props) {
   const [requests, setRequests] = useState(initial);
-  const [filter, setFilter] = useState<RequestStatus | "all">("all");
+  const [filter, setFilter] = useState<StatusFilter>("all");
+  // Card #1308: the Archive shows a month's requests, or the ones deleted from it.
+  const [archiveShows, setArchiveShows] = useState<"requests" | "deleted">("requests");
   // Card #332: Current (this and future months) or Archive (finished months). Opening the page
   // with ?archive=… (the month picker) shows the Archive.
   const [view, setView] = useState<"current" | "archive">(archive.opened ? "archive" : "current");
@@ -100,6 +108,9 @@ export function RequestsPage({ canEdit, requests: initial, staffName, shiftCode,
   const df = (dfProp || DEFAULT_DATE_FORMAT) as DateFormatKey;
   const { zone } = useTimeZone();
   const router = useRouter();
+  // Card #1308: after a delete or a restore the lists come from the server again; until they do,
+  // Restore stays disabled (its row is still the old one).
+  const [reloading, startReload] = useTransition();
   const schedHref = useSchedHref();
 
   // Adopt fresh server data after a router.refresh() (below) or any navigation
@@ -152,7 +163,10 @@ export function RequestsPage({ canEdit, requests: initial, staffName, shiftCode,
   // Latest list for the sequential part actions (each awaits the server before the next).
   const requestsRef = useRef(requests);
   useEffect(() => { requestsRef.current = requests; }, [requests]);
-  const byId = useMemo(() => new Map(requests.map((r) => [r.id, r])), [requests]);
+  const showsDeleted = view === "archive" ? archiveShows === "deleted" : filter === "deleted";
+  const deletedById = useMemo(() => new Map(deleted.map((r) => [r.id, r])), [deleted]);
+  const liveById = useMemo(() => new Map(requests.map((r) => [r.id, r])), [requests]);
+  const byId: Map<string, RequestRow> = showsDeleted ? deletedById : liveById;
 
   // Card #332: notes on archived lines, keyed "staffId|date". Adopt fresh server data like the list.
   const [notes, setNotes] = useState(archive.notes);
@@ -181,7 +195,14 @@ export function RequestsPage({ canEdit, requests: initial, staffName, shiftCode,
       },
     });
   }, [requests, archive]);
-  const lines = view === "archive" ? archiveLines : currentLines;
+  const deletedLines = useMemo(() => {
+    const archived = (d: string) => isArchivedDay(d, archive.today, archive.archiveDays);
+    return {
+      current: groupDeletedLines(deleted, { includeDate: (d) => !archived(d) }),
+      archive: archive.month ? groupDeletedLines(deleted, { includeDate: (d) => d.startsWith(archive.month + "-") && archived(d) }) : [],
+    };
+  }, [deleted, archive]);
+  const lines: RequestLine[] = showsDeleted ? deletedLines[view] : view === "archive" ? archiveLines : currentLines;
 
   const partRequests = (p: LinePart) => p.requestIds.map((id) => byId.get(id)).filter((r): r is RequestRow => !!r);
   const lineRequests = (l: RequestLine) => l.parts.flatMap(partRequests);
@@ -196,8 +217,13 @@ export function RequestsPage({ canEdit, requests: initial, staffName, shiftCode,
   const counts = useMemo(() => {
     const c: Record<string, number> = { all: currentLines.length };
     for (const l of currentLines) for (const st of new Set(l.parts.map((p) => p.status))) c[st] = (c[st] ?? 0) + 1;
+    c.deleted = deletedLines.current.length;
     return c;
-  }, [currentLines]);
+  }, [currentLines, deletedLines]);
+
+  /** The last deletion among a line's requests: when, and by whom (editors only). */
+  const lastDeletion = (reqs: RequestRow[]): DeletedRow | undefined =>
+    reqs.map((r) => deletedById.get(r.id)).filter((d): d is DeletedRow => !!d).sort((a, b) => a.deletedAt.localeCompare(b.deletedAt)).at(-1);
 
   // Click a header to sort by it (ascending); click the same header again to
   // reverse the direction. A different header always starts ascending.
@@ -208,8 +234,9 @@ export function RequestsPage({ canEdit, requests: initial, staffName, shiftCode,
   // Status tab (current list: a line with any part of that status) → pure search + sort
   // (lib/request-list). Each line is projected with the same display helpers that render it.
   const rows = useMemo(() => {
-    const statusFiltered = view === "archive" || filter === "all" ? lines : lines.filter((l) => l.parts.some((p) => p.status === filter));
-    const ordered = [...statusFiltered].sort((a, b) => a.startDate.localeCompare(b.startDate) || (staffName[a.staffId]?.name ?? "").localeCompare(staffName[b.staffId]?.name ?? ""));
+    const statusFiltered = showsDeleted || view === "archive" || filter === "all" ? lines : lines.filter((l) => l.parts.some((p) => p.status === filter));
+    // Deleted lines come newest deletion first; the other lists by date.
+    const ordered = showsDeleted ? statusFiltered : [...statusFiltered].sort((a, b) => a.startDate.localeCompare(b.startDate) || (staffName[a.staffId]?.name ?? "").localeCompare(staffName[b.staffId]?.name ?? ""));
     return filterAndSortRequests(
       ordered,
       (l) => {
@@ -217,7 +244,8 @@ export function RequestsPage({ canEdit, requests: initial, staffName, shiftCode,
         const reqs = lineRequests(l);
         const received = reqs.map((r) => r.receivedAt).sort().at(-1) ?? "";
         const approved = reqs.map((r) => r.approvedAt).filter((x): x is string => !!x).sort().at(-1) ?? null;
-        const note = lineNote(l);
+        const note = showsDeleted ? { text: null } : lineNote(l);
+        const gone = showsDeleted ? lastDeletion(reqs) : undefined;
         const haystack = [
           prov?.name,
           prov?.initials,
@@ -228,6 +256,7 @@ export function RequestsPage({ canEdit, requests: initial, staffName, shiftCode,
           note.text,
           fmtDateTime(received),
           approved ? fmtDateTime(approved) : "",
+          gone ? `${fmtDateTime(gone.deletedAt)} ${gone.deleterLabel ? `by ${gone.deleterLabel}` : ""}` : "",
         ]
           .filter(Boolean)
           .join(" ");
@@ -238,17 +267,17 @@ export function RequestsPage({ canEdit, requests: initial, staffName, shiftCode,
           request: l.parts.map(describePart).join(" · "),
           // Rank by the status-tab order (pending → … → fulfilled), not alphabetical.
           // Archive: the Outcome column sorts by outcome (card #333).
-          statusRank: view === "archive" ? outcomeRank(l.parts) : Math.min(...l.parts.map((p) => STATUS_FILTERS.indexOf(p.status))),
+          statusRank: view === "archive" && !showsDeleted ? outcomeRank(l.parts) : Math.min(...l.parts.map((p) => STATUS_FILTERS.indexOf(p.status))),
           source: [...new Set(reqs.map((r) => r.source))].sort().join(", "),
           receivedAt: received,
-          approvedAt: approved,
+          approvedAt: gone ? gone.deletedAt : approved, // the same column shows when it was deleted
           haystack,
         };
       },
       { query: search, sort },
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lines, view, filter, search, sort, staffName, shiftCode, df, notes, byId]);
+  }, [lines, view, filter, showsDeleted, search, sort, staffName, shiftCode, df, notes, byId]);
 
   // Card #332: one button acts on every request behind a part, one after another.
   // Card #333: every failure and every still-scheduled day is reported, not just the last one's.
@@ -271,6 +300,37 @@ export function RequestsPage({ canEdit, requests: initial, staffName, shiftCode,
     setError(batchErrorText(failures, ids.length));
     const cells = mergeStillCells(still);
     if (cells.length) setStillPrompt({ staffId, cells });
+    if (status === "delete") startReload(() => router.refresh()); // the Deleted tab shows it at once
+  }
+
+  // Card #1308: bring back every request of a deleted line, one after another. The server restores from
+  // its own record; a request it could not approve again comes back pending, with the reason.
+  async function restoreLine(l: RequestLine) {
+    setError(null);
+    const ids = [...new Set(l.parts.flatMap((p) => p.requestIds))];
+    const failures: string[] = [];
+    const pending = new Set<string>();
+    for (const id of ids) {
+      setBusyId(id);
+      try {
+        const res = await fetch(`/api/requests/${id}/restore`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ fromDeleted: deletedById.get(id)?.deletionId ?? "" }),
+        });
+        const body = await res.json().catch(() => null);
+        if (!res.ok) failures.push(typeof body?.error === "string" ? body.error : "Failed to restore request.");
+        else if (body?.flagged && typeof body.flaggedReason === "string") {
+          const why: string = body.flaggedReason.replace(/\.$/, "");
+          pending.add(why.startsWith("Restored as pending") ? `${why}.` : `Restored as pending: ${why}.`);
+        }
+      } catch {
+        failures.push("Failed to restore request.");
+      }
+    }
+    setBusyId(null);
+    setError([batchErrorText(failures, ids.length), ...pending].filter(Boolean).join(" ") || null);
+    startReload(() => router.refresh());
   }
 
   // A part's requests that also cover days outside this line (the action acts on the whole request).
@@ -422,7 +482,11 @@ export function RequestsPage({ canEdit, requests: initial, staffName, shiftCode,
     const [y, mo] = m.split("-").map(Number);
     return new Date(y, mo - 1, 1).toLocaleString("en-US", { month: "long", year: "numeric" });
   };
-  const colCount = view === "archive" ? 6 : canEdit ? 7 : 6;
+  // Archived lines have an outcome and notes; deleted ones do not, and only a current one can be restored.
+  const showsOutcome = view === "archive" && !showsDeleted;
+  const showsLastColumn = !showsOutcome; // Approved, or Deleted
+  const showsActions = view === "current" && canEdit;
+  const colCount = 6 + (showsLastColumn ? 1 : 0) + (showsActions ? 1 : 0);
 
   return (
     <div className="flex-1 overflow-auto p-6">
@@ -480,7 +544,22 @@ export function RequestsPage({ canEdit, requests: initial, staffName, shiftCode,
                     <option key={m} value={m}>{monthLabel(m)}</option>
                   ))}
                 </select>
-                <span className="text-xs text-slate-500">Met or not met is read from the schedule as it stands now.</span>
+                <div className="flex items-center gap-1" role="group" aria-label="Show">
+                  {(["requests", "deleted"] as const).map((v) => (
+                    <button
+                      key={v}
+                      aria-pressed={archiveShows === v}
+                      onClick={() => setArchiveShows(v)}
+                      className={[
+                        "px-3 py-1 text-sm rounded transition-colors",
+                        archiveShows === v ? "bg-slate-700 text-slate-100 font-medium" : "text-slate-400 hover:text-slate-200",
+                      ].join(" ")}
+                    >
+                      {v === "requests" ? "Requests" : "Deleted"}
+                    </button>
+                  ))}
+                </div>
+                {showsOutcome && <span className="text-xs text-slate-500">Met or not met is read from the schedule as it stands now.</span>}
               </>
             )}
           </div>
@@ -527,7 +606,8 @@ export function RequestsPage({ canEdit, requests: initial, staffName, shiftCode,
       <table className="w-full text-sm border-collapse">
         <thead>
           <tr className="text-left text-xs uppercase tracking-wider text-slate-500 border-b border-slate-700">
-            {SORTABLE_COLUMNS.filter((c) => view === "current" || c.key !== "approved").map(({ key, label }) => {
+            {SORTABLE_COLUMNS.filter((c) => showsLastColumn || c.key !== "approved").map(({ key, label: plain }) => {
+              const label = showsOutcome && key === "status" ? "Outcome" : showsDeleted && key === "approved" ? "Deleted" : plain;
               const active = sort?.key === key;
               return (
                 <th key={key} className="px-3 py-2">
@@ -536,7 +616,7 @@ export function RequestsPage({ canEdit, requests: initial, staffName, shiftCode,
                     className={`inline-flex items-center gap-1 hover:text-slate-300 ${active ? "text-slate-200" : ""}`}
                     title={`Sort by ${label}${active ? " (click to reverse)" : ""}`}
                   >
-                    {view === "archive" && key === "status" ? "Outcome" : label}
+                    {label}
                     <span className={`text-[9px] ${active ? "text-slate-300" : "text-slate-600"}`}>
                       {active ? (sort!.dir === "asc" ? "▲" : "▼") : "↕"}
                     </span>
@@ -544,18 +624,20 @@ export function RequestsPage({ canEdit, requests: initial, staffName, shiftCode,
                 </th>
               );
             })}
-            {view === "current" && canEdit && <th className="px-3 py-2 text-right">Actions</th>}
+            {showsActions && <th className="px-3 py-2 text-right">Actions</th>}
           </tr>
         </thead>
         <tbody>
           {rows.length === 0 && (
             <tr>
-              <td colSpan={colCount + 1} className="px-3 py-8 text-center text-slate-500">
+              <td colSpan={colCount} className="px-3 py-8 text-center text-slate-500">
                 {search.trim()
                   ? "No requests match your search."
-                  : view === "archive"
-                    ? archive.month ? "No requests in this month." : "Nothing archived yet."
-                    : `No ${filter === "all" ? "" : filter} requests.`}
+                  : showsDeleted
+                    ? view === "current" || archive.month ? `No deleted requests${view === "archive" ? " in this month" : ""}.` : "Nothing archived yet."
+                    : view === "archive"
+                      ? archive.month ? "No requests in this month." : "Nothing archived yet."
+                      : `No ${filter === "all" ? "" : filter} requests.`}
               </td>
             </tr>
           )}
@@ -566,8 +648,9 @@ export function RequestsPage({ canEdit, requests: initial, staffName, shiftCode,
             const received = reqs.map((r) => r.receivedAt).sort().at(-1);
             const approvedReq = reqs.filter((r) => r.approvedAt).sort((a, b) => a.approvedAt!.localeCompare(b.approvedAt!)).at(-1);
             const sources = [...new Set(reqs.map((r) => r.source))].sort().join(", ");
-            const note = view === "archive" ? lineNote(l) : null;
-            const editing = noteEdit?.key === l.key;
+            const note = showsOutcome ? lineNote(l) : null;
+            const editing = showsOutcome && noteEdit?.key === l.key;
+            const gone = showsDeleted ? lastDeletion(reqs) : undefined;
             return (
               <tr key={l.key} className={`border-b border-slate-800 hover:bg-slate-800/40 align-top ${busy ? "opacity-50" : ""}`}>
                 <td className="px-3 py-2 font-medium text-slate-200" title={prov?.name}>
@@ -595,7 +678,7 @@ export function RequestsPage({ canEdit, requests: initial, staffName, shiftCode,
                       </div>
                     );
                   })}
-                  {view === "archive" && l.got !== undefined && <span className="block text-xs text-rose-300/90">{gotText(l)}</span>}
+                  {showsOutcome && l.got !== undefined && <span className="block text-xs text-rose-300/90">{gotText(l)}</span>}
                   {note && !editing && (note.text || note.differ) && (
                     <span className="block text-xs text-slate-300 mt-0.5">
                       Note:{" "}
@@ -604,7 +687,7 @@ export function RequestsPage({ canEdit, requests: initial, staffName, shiftCode,
                         : note.text}
                     </span>
                   )}
-                  {view === "archive" && canEdit && !editing && (
+                  {showsOutcome && canEdit && !editing && (
                     <button
                       onClick={() => setNoteEdit({ key: l.key, staffId: l.staffId, dates: l.dates, text: note?.text ?? "" })}
                       className={`${buttonClass("secondary", "small")} mt-1`}
@@ -635,13 +718,13 @@ export function RequestsPage({ canEdit, requests: initial, staffName, shiftCode,
                     const flagged = partRequests(p).find((r) => r.status === "pending" && r.flaggedReason)?.flaggedReason;
                     return (
                       <div key={p.key} className="py-0.5">
-                        {view === "archive" && p.outcome ? (
+                        {showsOutcome && p.outcome ? (
                           <>
                             <span className={`inline-block text-xs px-2 py-0.5 rounded border ${OUTCOME_BADGE[p.outcome]}`}>{OUTCOME_LABEL[p.outcome]}</span>
                             {p.outcome !== "withdrawn" && <span className="ml-1 text-xs text-slate-500">was {p.status}</span>}
                           </>
                         ) : (
-                          <span className={`inline-block text-xs px-2 py-0.5 rounded border capitalize ${STATUS_BADGE[p.status]}`}>{p.status}</span>
+                          <span className={`inline-block text-xs px-2 py-0.5 rounded border ${showsDeleted ? "" : "capitalize"} ${STATUS_BADGE[p.status]}`}>{showsDeleted ? `was ${p.status}` : p.status}</span>
                         )}
                         {view === "current" && flagged && (
                           <>
@@ -655,7 +738,13 @@ export function RequestsPage({ canEdit, requests: initial, staffName, shiftCode,
                 </td>
                 <td className="px-3 py-2 text-slate-400 capitalize">{sources}</td>
                 <td className="px-3 py-2 text-slate-400 whitespace-nowrap">{received ? fmtDateTime(received) : "—"}</td>
-                {view === "current" && (
+                {showsDeleted && (
+                  <td className="px-3 py-2 text-slate-400 whitespace-nowrap text-xs">
+                    {gone ? fmtDateTime(gone.deletedAt) : "—"}
+                    {gone?.deleterLabel && <span className="block text-slate-500">by {gone.deleterLabel}</span>}
+                  </td>
+                )}
+                {showsLastColumn && !showsDeleted && (
                   <td className="px-3 py-2 text-slate-400 whitespace-nowrap text-xs">
                     {approvedReq?.approvedAt ? (
                       <>
@@ -667,7 +756,19 @@ export function RequestsPage({ canEdit, requests: initial, staffName, shiftCode,
                     )}
                   </td>
                 )}
-                {view === "current" && canEdit && (
+                {showsActions && showsDeleted && (
+                  <td className="px-3 py-2 text-right">
+                    <button
+                      disabled={busyId !== null || reloading}
+                      onClick={() => restoreLine(l)}
+                      title={`Restore ${l.parts.map((p) => `"${describePart(p)}"${alsoCovers(l, p)}`).join(" and ")}`}
+                      className={buttonClass("secondary", "small")}
+                    >
+                      Restore
+                    </button>
+                  </td>
+                )}
+                {showsActions && !showsDeleted && (
                   <td className="px-3 py-2">
                     {l.parts.map((p) => {
                       const also = alsoCovers(l, p);
