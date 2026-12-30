@@ -1742,6 +1742,21 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     return maxDeficit;
   }
 
+  /** Card #1302: does this window of a minimum end by the run's last day? Rolling windows have no fixed end. */
+  function windowEndsInRun(t: { window: string }, b: { end: string }): boolean {
+    return t.window !== "days" && b.end <= dates[dates.length - 1];
+  }
+  /** Card #1302: an unmet HARD minimum for this shift whose window ends in this run: missed now, it is missed for good.
+   *  Each minimum by its own window; `also`: days about to be given. */
+  function hardMinimumDue(staff: ScheduleStaff, st: ScheduleShiftType, date: string, also: readonly string[] = []): boolean {
+    return (staff.shiftMinimumTargets ?? []).some((t) => {
+      if (t.shiftTypeId !== st.id || !targetIsHard(t)) return false;
+      const b = targetBounds(t, date);
+      if (!b || !windowEndsInRun(t, b)) return false;
+      return !checkMinimumTargetMet(t, [...countingDates(staff.id, st), ...also].filter((d) => d >= b.start && d <= b.end)).met;
+    });
+  }
+
   // A staff member with an unmet hard minimum for this shift takes precedence over
   // the soft pay-period hours cap. The configured minimum (e.g. "1 ORC per 28 days")
   // is a stronger signal than hour-target protection, so these staff must not be
@@ -2290,9 +2305,10 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
   // Each calendar month of the run has its own balance over its own days. The days of the next month that come
   // along with a whole pay period never add to this month's share.
   // Card #1301: earlier months only break ties. `months` (the month alone) decides everything; `full` (the same
-  // month and all days since shiftBalanceFrom) is read to rank people the month leaves level (rankShares), and to see
-  // that a shift traded across a month's end inside the run is no extra one: a month refuses only what adds to the total.
-  type ShareLoad = { ids: ReadonlySet<string>; months: ReadonlyMap<string, ShareLedger>; full: ReadonlyMap<string, ShareLedger> };
+  // month and all days since shiftBalanceFrom) is read only to rank people the month leaves level (rankShares).
+  // `whole` (all days through the run's last month) shows that a shift traded across a month's end inside the run,
+  // either way, is no extra one: a month refuses only what adds to the total.
+  type ShareLoad = { ids: ReadonlySet<string>; months: ReadonlyMap<string, ShareLedger>; full: ReadonlyMap<string, ShareLedger>; whole: ShareLedger | undefined };
   let shareLoads: Map<string, ShareLoad> | null = null; // by limited shift; one load for linked shifts
   function buildShareLoads(): Map<string, ShareLoad> {
     const out = new Map<string, ShareLoad>();
@@ -2321,7 +2337,9 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       const inMonth = (month: string) => (d: string) => monthOf(d) === month;
       const months = new Map(spans.map(({ month, fixed, days }) => [month, new ShareLedger({ shifts, staffIds: activeIds, cal, fixed: fixed.filter(inMonth(month)), days: days.filter(inMonth(month)) })] as const));
       const full = new Map(spans.map(({ month, fixed, days }) => [month, new ShareLedger({ shifts, staffIds: activeIds, cal, fixed, days, month, extra })] as const));
-      for (const x of ids) if (limitedIds.has(x)) out.set(x, { ids, months, full });
+      // The last month's days (`spans` is in date order), with every request counted: a discount would hide an added shift.
+      const last = spans.at(-1), whole = last && (extra ? new ShareLedger({ shifts, staffIds: activeIds, cal, fixed: last.fixed, days: last.days }) : full.get(last.month));
+      for (const x of ids) if (limitedIds.has(x)) out.set(x, { ids, months, full, whole });
     }
     return out;
   }
@@ -2417,7 +2435,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     if (!limitedIds.has(stId)) return undefined;
     if (!shareLoads) {
       shareLoads = buildShareLoads();
-      const ledgers = [...new Set([...shareLoads.values()].flatMap((l) => [...l.months.values(), ...l.full.values()]))];
+      const ledgers = [...new Set([...shareLoads.values()].flatMap((l) => [...l.months.values(), ...l.full.values(), ...(l.whole ? [l.whole] : [])]))];
       grid.onChange = (date) => { for (const l of ledgers) l.touch(date); };
     }
     return shareLoads.get(stId);
@@ -2430,7 +2448,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       const load = to === null ? undefined : shareLoadOf(to), ledger = load?.months.get(monthOf(date)); // the month the shift falls in
       if (!load || !ledger || seen.has(ledger)) continue;
       seen.add(ledger);
-      const full = load.full.get(monthOf(date))!;
+      const full = load.whole!;
       if (raisesExcess(ledger.balance(staffId), ledger.balanceWith(staffId, changes)) && addsLoad(full.balance(staffId), full.balanceWith(staffId, changes))) return true;
     }
     return false;
@@ -2512,7 +2530,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
   /** Everyone's balance in every limited load and month now, for shareWorse. Empty without a limited shift. */
   function shareSnapshot(): Map<string, readonly [month: number, total: number]> {
     const out = new Map<string, readonly [number, number]>();
-    for (const stId of limitedIds) for (const [m, l] of shareLoadOf(stId)!.months) for (const id of activeIds) out.set(`${id}|${stId}|${m}`, [l.balance(id), shareLoadOf(stId)!.full.get(m)!.balance(id)]);
+    for (const stId of limitedIds) for (const [m, l] of shareLoadOf(stId)!.months) for (const id of activeIds) out.set(`${id}|${stId}|${m}`, [l.balance(id), shareLoadOf(stId)!.whole!.balance(id)]);
     return out;
   }
   /** Has any of these people ended (further) over a share than in the snapshot? For repairs, which judge an end state. */
@@ -2520,7 +2538,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     if (limitedIds.size === 0) return false;
     for (const id of ids) for (const stId of limitedIds) for (const [m, l] of shareLoadOf(stId)!.months) {
       const [month, total] = before.get(`${id}|${stId}|${m}`) ?? [0, 0];
-      if (raisesExcess(month, l.balance(id)) && addsLoad(total, shareLoadOf(stId)!.full.get(m)!.balance(id))) return true;
+      if (raisesExcess(month, l.balance(id)) && addsLoad(total, shareLoadOf(stId)!.whole!.balance(id))) return true;
     }
     return false;
   }
@@ -2530,9 +2548,9 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     let rise = 0;
     for (const id of new Set(changes.map((c) => c[0]))) {
       const mine = changes.filter((c) => c[0] === id);
-      for (const [months, full] of new Map([...limitedIds].map((x) => [shareLoadOf(x)!.months, shareLoadOf(x)!.full] as const))) for (const [m, l] of months) {
+      for (const [months, whole] of new Map([...limitedIds].map((x) => [shareLoadOf(x)!.months, shareLoadOf(x)!.whole!] as const))) for (const l of months.values()) {
         const more = Math.max(0, l.balanceWith(id, mine)) - Math.max(0, l.balance(id));
-        rise += Math.max(0, Math.min(more, full.get(m)!.balanceWith(id, mine) - full.get(m)!.balance(id)));
+        rise += Math.max(0, Math.min(more, whole.balanceWith(id, mine) - whole.balance(id)));
       }
     }
     return Math.round(rise * 1e6) / 1e6;
@@ -2924,9 +2942,10 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       return n / shareWeight(p);
     };
     const keyOf = (p: ScheduleStaff) => {
-      let hard = 0, soft = 0, over = 0, av = 0, bias = 0, pref = 0, share = 0, mix = 0, spread = 0, carried = 0, hist = 0;
+      let due = 1, hard = 0, soft = 0, over = 0, av = 0, bias = 0, pref = 0, share = 0, mix = 0, spread = 0, carried = 0, hist = 0;
       for (const s of open) {
         const st = stById.get(s.shiftTypeId)!;
+        if (hardMinimumDue(p, st, s.date)) due = 0;
         hard += getMinimumDeficit(p, st, s.date, "rule");
         soft += getMinimumDeficit(p, st, s.date, "preference");
         over += isOverSoftMaximum(p, st, s.date) ? 1 : 0;
@@ -2954,7 +2973,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
         if (!parts.has(part)) parts.set(part, sharePart(p.id, st, s.date));
       }
       return {
-        id: p.id, ahead: [-hard, parts.size > 0 ? -bias : 0, ...own], parts: [...parts.values()],
+        id: p.id, ahead: [due, -hard, parts.size > 0 ? -bias : 0, ...own], parts: [...parts.values()],
         rest: [-soft, over, av, -bias, -pref, share, mix, spread, carried, hist, seedTie(p.id)],
       };
     };
@@ -3130,9 +3149,12 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
         for (const p of pool) avoidOf.set(p.id, (datesFor(p) ?? [date]).reduce((n, d) => n + avoidedPairs(p.id, d, st.id), 0));
       }
       // Card #1261: a limited shift goes to whoever is owed most of its load (got − owed, lowest first).
-      const owedOf = limitedIds.has(st.id) ? shareOrder(pool, st, date, (p) => (date ? [-getMinimumDeficit(p, st, date, "rule"), -requestBias(p.id, date, st)] : [])) : null;
+      const owedOf = limitedIds.has(st.id) ? shareOrder(pool, st, date, (p) => (date ? [hardMinimumDue(p, st, date) ? 0 : 1, -getMinimumDeficit(p, st, date, "rule"), -requestBias(p.id, date, st)] : [])) : null;
       pool.sort((a, b) => {
         if (date) {
+          // Card #1302: a hard minimum that can only be met in this run comes before one that can wait.
+          const dueA = hardMinimumDue(a, st, date), dueB = hardMinimumDue(b, st, date);
+          if (dueA !== dueB) return dueA ? -1 : 1;
           // Hard minimum deficit first — a staff who MUST reach a required minimum
           // outranks everyone (overrides the hours cap via hasUnmetMinimum too).
           const hardA = getMinimumDeficit(a, st, date, "rule");
@@ -3801,6 +3823,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
           // What of a person's own comes before exact hours on a day, lowest first: a hard minimum, a request, and a preferred
           // minimum where the shift says so. Each day in its own window; `also`: days the person is about to get.
           const ownNeeds = (p: ScheduleStaff, d: string, also: readonly string[]): number[] => [
+            hardMinimumDue(p, st, d, also) ? 0 : 1,
             -getMinimumDeficit(p, st, d, "rule", also),
             requestBias(p.id, d, st) > 0 ? -1 : 0,
             st.sharePreferredFirst ? -getMinimumDeficit(p, st, d, "preference", also) : 0,
@@ -5898,9 +5921,11 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       // the minimum, takes S on `d` from its holder B, and B may take S on another day in return, from A or a third
       // person. When no trade does it, B may get one more of them instead, as the min-target step places one. Each may then
       // gain or lose one fill day for their hours. Kept only when a hard minimum is missed less, none more in any window, and
-      // nobody's hours get further from target on a side the hard limits don't outrank. Best hours first.
-      /** How far one person is short of each hard minimum, window by window (days outside the run count too); `gets` / `gives`: as if S were theirs, or not, on those days. */
-      function hardShort(p: ScheduleStaff, S?: ScheduleShiftType, gets: readonly string[] = [], gives: readonly string[] = []): number[] {
+      // nobody's hours get further from target on a side the hard limits don't outrank. First the trades that meet a minimum
+      // whose window ends in this run (card #1302), then best hours first.
+      /** How far one person is short of each hard minimum, window by window (days outside the run count too); `gets` / `gives`: as if S were theirs, or not, on those days.
+       *  `closing`: only the windows that end in this run (card #1302). */
+      function hardShort(p: ScheduleStaff, S?: ScheduleShiftType, gets: readonly string[] = [], gives: readonly string[] = [], closing = false): number[] {
         const out: number[] = [];
         for (const t of p.shiftMinimumTargets ?? []) {
           const st = targetIsHard(t) && t.minCount > 0 ? stById.get(t.shiftTypeId) : undefined;
@@ -5910,6 +5935,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
             const b = targetBounds(t, d);
             if (!b || seen.has(b.start)) continue;
             seen.add(b.start);
+            if (closing && !windowEndsInRun(t, b)) continue;
             const within = (on: readonly string[]) => (st.id === S?.id ? on.filter((x) => x >= b.start && x <= b.end).length : 0);
             out.push(Math.max(0, t.minCount - countingIn(p.id, st, b.start, b.end) - within(gets) + within(gives)));
           }
@@ -5954,7 +5980,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       function minimumPhase(): boolean {
         for (let it = 0, any = false; ; it++, any = true) {
           if (it >= LIMITS.phaseMIters) { capHit.add("minimums"); return any; }
-          type Cand = { more: number; off: number; over: number; avoid: number; even: [number, number]; spread: [number, number]; size: number; tag: string; hands: Hand[]; S: ScheduleShiftType; ids: ScheduleStaff[]; short: number[][] };
+          type Cand = { closing: number; more: number; off: number; over: number; avoid: number; even: [number, number]; spread: [number, number]; size: number; tag: string; hands: Hand[]; S: ScheduleShiftType; ids: ScheduleStaff[]; short: number[][] };
           const cands: Cand[] = [];
           let looked = 0;
           for (const S of shiftTypes) {
@@ -5967,6 +5993,8 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
               const short = ids.map((p) => hardShort(p));
               const after = ids.map((p) => hardShort(p, S, hands.filter((h) => h.to === p).map((h) => h.d), hands.filter((h) => h.from === p).map((h) => h.d)));
               if (!lessShort(short, after)) return;
+              const lastCall = (get: (p: ScheduleStaff) => number[]) => ids.reduce((n, p) => n + get(p).reduce((k, x) => k + x, 0), 0);
+              const closing = lastCall((p) => hardShort(p, S, hands.filter((h) => h.to === p).map((h) => h.d), hands.filter((h) => h.from === p).map((h) => h.d), true)) - lastCall((p) => hardShort(p, S, [], [], true));
               const dev = new Map(ids.map((p) => [p, devOf(p)]));
               const ch: Change[] = [];
               for (const { d, from, to } of hands) {
@@ -5978,7 +6006,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
               }
               const skip = hands.map((h) => h.d);
               const off = ids.reduce((n, p) => n + (fillFixes(p, dev.get(p)!, skip)[0]?.off ?? Math.abs(dev.get(p)!)) - Math.abs(devOf(p)), 0);
-              cands.push({ more: hands.some((h) => !h.from) ? 1 : 0, off, avoid: avoidDelta(ch), ...evenSpread(ch), size: hands.length, tag: `m${S.id}${hands.map((h) => h.d + (h.from?.id ?? "") + h.to.id).join("")}`, hands, S, ids, short });
+              cands.push({ closing, more: hands.some((h) => !h.from) ? 1 : 0, off, avoid: avoidDelta(ch), ...evenSpread(ch), size: hands.length, tag: `m${S.id}${hands.map((h) => h.d + (h.from?.id ?? "") + h.to.id).join("")}`, hands, S, ids, short });
             };
             for (const A of people) for (const { d, from: B } of loose) {
               if (looked > LIMITS.phaseMTrades) break;
@@ -5988,7 +6016,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
               for (const e of ppDates) if (e !== d && (isFillCell(B, e) || isOpen(B, e))) consider([{ d, from: B, to: A }, { d: e, from: null, to: B }]);
             }
           }
-          cands.sort((a, b) => a.more - b.more || a.off - b.off || a.over - b.over || a.avoid - b.avoid || cmpTuple(a.even, b.even) || cmpTuple(a.spread, b.spread) || a.size - b.size || (a.tag < b.tag ? -1 : 1));
+          cands.sort((a, b) => a.closing - b.closing || a.more - b.more || a.off - b.off || a.over - b.over || a.avoid - b.avoid || cmpTuple(a.even, b.even) || cmpTuple(a.spread, b.spread) || a.size - b.size || (a.tag < b.tag ? -1 : 1));
           let ok = false, checks = 0;
           for (const { hands, S, ids, short } of cands) {
             if (++checks > LIMITS.checksPerStep) { capHit.add("checks"); break; }

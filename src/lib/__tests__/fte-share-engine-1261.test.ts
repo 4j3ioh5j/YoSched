@@ -107,6 +107,41 @@ describe("a shift shared by FTE (cards #1261, #1264)", () => {
     expect(count("half", "one")).toBe(3);
   });
 
+  describe("a hard minimum whose window ends in this run goes first (card #1302)", () => {
+    // One shift, on Wednesday June 4. `now` needs one by Sunday June 8; `later` has all of June and is owed more (from May).
+    const LONG_WEEK = [...WEEK, "2025-06-07", "2025-06-08"];
+    const least = (...t: ["week" | "month", number][]) => ({ shiftMinimumTargets: t.flatMap(([window, minCount]) => target({ minCount, maxCount: null })!.map((x) => ({ ...x, window }))) });
+    const who = (now: Partial<ScheduleStaff>, later: Partial<ScheduleStaff>, o: Partial<AutoScheduleInput> = {}) => run({
+      staff: [staff("later", later), staff("now", now)], dates: LONG_WEEK, staffingRequirements: need("one", [3]),
+      historicalAssignments: [cell("now", "2025-05-19"), cell("now", "2025-05-20"), cell("later", "2025-05-21", "off")], ...o,
+    }).r.suggestions.filter((s) => s.shiftTypeId === "one" && s.step !== "min-target").map((s) => s.staffId); // the minimum pass may add one on a day that needs none
+
+    it("before someone equally short who has until later, and before someone further short", () => {
+      expect(who(least(["week", 1]), least(["month", 1]))).toEqual(["now"]);
+      expect(who(least(["week", 1]), least(["month", 2]))).toEqual(["now"]);
+    });
+
+    it("only when its window ends by the run's last day", () => {
+      expect(who(least(["week", 1]), least(["month", 1]), { dates: LONG_WEEK.slice(0, 6) })).toEqual(["later"]);
+    });
+
+    it("judges each of a person's minimums by its own window", () => {
+      expect(who(least(["month", 1], ["week", 1]), least(["month", 1]))).toEqual(["now"]);
+      // Monday's shift met the week's minimum of `later`; what they still miss has until the end of June.
+      const met = { existingAssignments: [{ ...cell("later", "2025-06-02"), isLocked: true }], staffingRequirements: need("one", [1, 3]) };
+      expect(who(least(["week", 1]), least(["week", 1], ["month", 3]), met)).toEqual(["now"]);
+    });
+
+    it("also for days a holiday rule keeps together, when any of them counts for it", () => {
+      const o = {
+        staffingRequirements: [...need("one", [3]), { ...need("one", [1])[0], dayKey: "holiday" }], holidays: [{ date: WEEK[0], holidayTypeId: "t" }],
+        holidayRules: [{ id: "h", name: "Long weekend", holidayTypeId: "t", sortOrder: 0, days: [{ offset: 0, shiftTypeId: "one" }, { offset: 2, shiftTypeId: "one" }] }],
+      };
+      expect(who(least(["week", 2]), least(["month", 2]), o)).toEqual(["now", "now"]);
+      expect(who(least(["week", 2]), least(["month", 2]), { ...o, dates: LONG_WEEK.slice(0, 6) })).toEqual(["later", "later"]);
+    });
+  });
+
   it("holds a preferred minimum to the share for every shift it places", () => {
     // Nothing needs covering, so nobody is owed more than a part of what is placed; the preference asks for three.
     const { count } = run({ staff: [staff("half", { ftePercentage: 0.5, shiftMinimumTargets: [{ ...target({ minCount: 3, maxCount: null })![0], strength: "preference" }] }), staff("a"), staff("b")], staffingRequirements: [] });
@@ -393,6 +428,16 @@ describe("a shift shared by FTE (cards #1261, #1264)", () => {
       expect(first(true, more, false)).toBe("b"); // extra nobody asked for still counts
       // Due 4 and 2 in May: without a's extra one they are even, and then the extra decides, though a is owed more today.
       expect(first(true, { a: 5, b: 2, c: 3 }, true, 0.5)).toBe("b");
+      // A run into July: June's seven are placed, four of them a's and two of those asked for. A fifth nobody asked for is
+      // over a's June share, though the discount for extra requests would even it out (card #1302).
+      const june = [...WEEK, "2025-06-09", "2025-06-10"];
+      const more5 = run({
+        staff: [staff("a", { shiftMinimumTargets: target({ minCount: 5, maxCount: null })!.map((t) => ({ ...t, strength: "preference" as const })) }), staff("b")], ...on({ shareExtraRequestsTie: true }),
+        dates: [...june, "2025-07-01"], payPeriods: [], balancePayPeriods: [...PPS, { startDate: "2025-06-15", endDate: "2025-06-28" }, { startDate: "2025-06-29", endDate: "2025-07-12" }].map(({ startDate, endDate }) => ({ startDate, endDate })),
+        staffingRequirements: need("one", [1, 2, 3, 4, 5]).map((n) => ({ ...n, maxCount: 2 })), scheduleRequests: wants("a", ...june.slice(0, 2)),
+        existingAssignments: june.map((d, i) => ({ ...cell(i < 4 ? "a" : "b", d), isLocked: true })),
+      });
+      expect(more5.r.suggestions.filter((q) => q.staffId === "a" && q.shiftTypeId === "one" && q.date < "2025-07-01")).toEqual([]);
     });
 
     describe("a single long shift for exact hours", () => {
@@ -520,6 +565,23 @@ describe("a shift shared by FTE (cards #1261, #1264)", () => {
           expect(x.of("c")).toEqual(["06-30"]);
           expect(x.of("d")).toHaveLength(4);
           expect(x.missed).toEqual([]);
+        });
+
+        it("first to someone whose minimum ends in this run, before someone who has until later (card #1302)", () => {
+          // Thursday July 3: c (Thursdays and Fridays) needs two that week, b (Thursdays only) one by the end of July.
+          const people = [odd("a", least(2, "month")), staff("b", { ...el, ...weekdays(4), ...least(1, "month") }), odd("d", least(1, "month")), odd("c", { ...weekdays(4, 5), ...least(2, "week") }), staff("e", { ...el, ...weekdays(2, 3), ...least(1, "pay_period") })];
+          const x = days(people, [1, 2, 4, 5], {
+            shiftTypes: [OFF, { ...LONG, singleForHours: true }, FILL], historicalAssignments: [...spring("a", 1), ...spring("b", 3), ...spring("d", 1), cell("d", "2025-07-21"), ...spring("c", 2), ...spring("e", 2)],
+          });
+          expect(x.of("c")).toEqual(expect.arrayContaining(["07-03", "07-04"]));
+        });
+
+        it("and a single long shift for exact hours goes by the same order (card #1302)", () => {
+          // Tuesday July 1: c needs two that week, a two by the end of July; both work Tuesdays and Wednesdays.
+          const x = days([staff("a", { ...el, ...weekdays(2, 3), ...least(2, "month") }), odd("b", { ...weekdays(2, 4, 5), ...least(2, "month") }), odd("c", { ...weekdays(2, 3), ...least(2, "week") })], [1, 2, 3, 5], {
+            historicalAssignments: [...spring("a", 3), ...spring("b", 0), ...spring("c", 0)],
+          });
+          expect(x.of("c")).toEqual(expect.arrayContaining(["07-01", "07-02"]));
         });
 
         it("but never when over target is prohibited and it would take them over", () => {
