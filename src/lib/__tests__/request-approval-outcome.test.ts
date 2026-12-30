@@ -544,6 +544,34 @@ describe("decideApproval — card #1303: requested ORC, then requested OR", () =
     expectImpossible(decide(own("no", o), wantORC(), "st-orc", "flag"), "a required X after ORC could not be placed");
   });
 
+  it("card #1307: giving up a day never splits a stretch into a gap that isn't allowed", () => {
+    const o = {
+      shiftTypes: [{ ...OR, minGapDays: 3, minGapStrength: "rule" }, OFF, { ...ORC, defaultHours: 16, ownRequestsOverNext: "approve" }, ADM, AL],
+      existingAssignments: week([cell("p1", FRI, "st-or", "auto", true)]),
+    } as Partial<AutoScheduleInput>;
+    // Thursday would split Wednesday to Friday; Wednesday would split Tuesday to Friday.
+    const d = expectOk(decide(own("approve", o), tue, "st-or", "flag"));
+    expect(d.writes).toEqual([{ staffId: "p1", date: TUE, shiftTypeId: "st-or", source: "request" }]);
+    expect(d.warnings.join()).toMatch(/8h over their target/);
+  });
+
+  it("card #1307: no warning about hours the given-up day has put right", () => {
+    const d = expectOk(decide(own("approve"), tue, "st-or", "flag"));
+    expect(d.warnings.filter((w) => w.startsWith("AB: "))).toEqual([expect.stringContaining("given up to make room")]);
+    // 38 of 40 hours, 46 with the OR, 38 again without another: still short, and it says so.
+    const short = own("approve", { shiftTypes: [OR, OFF, { ...ORC, defaultHours: 14, ownRequestsOverNext: "approve" }, ADM, AL] } as Partial<AutoScheduleInput>);
+    expect(expectOk(decide(short, tue, "st-or", "flag")).warnings.filter((w) => w.startsWith("AB: "))).toEqual(
+      [expect.stringContaining("given up to make room"), expect.stringContaining("2h under their target")]);
+  });
+
+  it("card #1307: an ORC on the last day of the range is approved beside a saved OR just after it", () => {
+    const SAT = "2025-05-17";
+    const next: ContextCell[] = [{ staffId: "p1", date: SAT, shiftTypeId: "st-or", isLocked: false, source: "request" }];
+    const o = { dates: DATES, existingAssignments: [], scheduleRequests: [], edgeRequests: [asked(SAT, "st-or")] };
+    expectOk(decide(own("approve", o), wantORC("r1", "p1", FRI), "st-orc", "flag", next));
+    expectImpossible(decide(own("no", o), wantORC("r1", "p1", FRI), "st-orc", "flag", next), "outside the scheduling range");
+  });
+
   it("an ORC just before the range counts when it was asked for (the edge requests)", () => {
     const sunOrc: ContextCell[] = [{ staffId: "p1", date: SUN, shiftTypeId: "st-orc", isLocked: false, source: "request" }];
     const o = { existingAssignments: [], scheduleRequests: [] };

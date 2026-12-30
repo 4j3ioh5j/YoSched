@@ -33,6 +33,7 @@ import { dayCapViolations } from "./max-per-day";
 import { buildFollowRuleMap, isShiftAllowedAfter } from "./follow-rules";
 import { giveUpChoices, ownRequestPair, type OwnRequestRules } from "./own-request-next-day";
 import { buildHolidayGroups } from "./holiday-rules";
+import { gapBreaks } from "./shift-gap";
 import { matchesWhen, standingToWhen } from "./recurrence";
 import { availableForShift, type PayPeriodRange } from "./availability";
 import { getWindowBounds, checkMinimumTargetMet, isAtRollingMaximum } from "./shift-eligibility";
@@ -549,12 +550,12 @@ export function decideApproval(
     for (const fd of [...followerDates].sort()) {
       const fail = (why: string) => impossible(`a required ${F.code} after ${placementSt.code} could not be placed on ${dayLabel(fd)} (${why})`);
       const k = keyOf(req.staffId, fd);
+      const cell = w0.get(k);
+      if (cell && ownPair(req.staffId, shiftDate(fd, -1), placement, cell.shiftTypeId)) continue; // card #1303: no day off owed, also just past the range
       if (!dateSet.has(fd)) {
         if (contextMap.get(k)?.shiftTypeId === F.id) continue; // already there, outside the range
         return fail("outside the scheduling range");
       }
-      const cell = w0.get(k);
-      if (cell && ownPair(req.staffId, shiftDate(fd, -1), placement, cell.shiftTypeId)) continue; // card #1303: no day off owed
       if (cell?.shiftTypeId === F.id) {
         // Already holds the follower: pin the same value so no free can take it.
         if (!pinnedKeys.has(k)) { pins.push({ staffId: req.staffId, date: fd, shiftTypeId: F.id, away: isAway(F.id) }); pinnedKeys.add(k); }
@@ -602,7 +603,18 @@ export function decideApproval(
   // that nobody asked for go: the hour-filling shift, placed by the scheduler, tied to nothing, on a day that can
   // spare it. The whole result is verified again; when nothing fits the approval stands, as ever, with a warning.
   const hoursOf = countedHoursFn(input);
-  const makeRoom = (W: Map<string, Cell>, writes: ApprovalWrite[]): { writes: ApprovalWrite[]; warnings: string[] } => {
+  /** Would giving up `dates` leave two stretches of a shift closer than its hard minimum gap, where they weren't before? */
+  const splitsGap = (before: Map<string, Cell>, after: Map<string, Cell>, dates: string[]): boolean => {
+    if (dates.length === 0) return false;
+    const sorted = [...dates].sort();
+    return input.shiftTypes.some((st) => {
+      const gap = st.minGapStrength === "rule" ? Math.floor(st.minGapDays ?? 0) : 0;
+      const pairs = (G: Map<string, Cell>) => gapBreaks((d) => G.get(keyOf(req.staffId, d))?.shiftTypeId === st.id, sorted[0], sorted[sorted.length - 1], gap);
+      const old = pairs(before);
+      return [...pairs(after)].some((p) => !old.has(p));
+    });
+  };
+  const makeRoom = (W: Map<string, Cell>, writes: ApprovalWrite[], engineWarnings: readonly string[]): { writes: ApprovalWrite[]; warnings: string[] } => {
     const isPair = (d: string): boolean => {
       const a = W.get(keyOf(req.staffId, d)), b = W.get(keyOf(req.staffId, shiftDate(d, 1)));
       return !!a && !!b && ownPair(req.staffId, d, a.shiftTypeId, b.shiftTypeId);
@@ -610,6 +622,7 @@ export function decideApproval(
     const pairDays = covered.filter((d) => isPair(d) || isPair(shiftDate(d, -1)));
     const fill = input.shiftTypes.find((s) => s.isFillShift);
     const warnings: string[] = [];
+    const settled: string[] = []; // the pay periods a day was given up in
     const mine = input.standingCommitments.filter((c) => c.staffId === req.staffId);
     const groupSlots = new Set(buildHolidayGroups(input.holidays, input.holidayRules ?? [], input.dates[0], input.dates[input.dates.length - 1])
       .flatMap((g) => g.slots.map((x) => `${x.shiftTypeId}:${x.date}`)));
@@ -641,16 +654,20 @@ export function decideApproval(
           if (f.shiftTypeId === null) G.delete(keyOf(f.staffId, f.date));
           else G.set(keyOf(f.staffId, f.date), { shiftTypeId: f.shiftTypeId, isLocked: false, source: "auto" });
         }
-        if (verify(G, [...writes, ...freed]) !== null) return false;
+        if (verify(G, [...writes, ...freed]) !== null || splitsGap(W, G, dates)) return false;
         writes = [...writes, ...freed];
         W = G;
         return true;
       });
+      if (picked && picked.length > 0) settled.push(pp.startDate);
       if (picked && picked.length > 0) warnings.push(`${requester.initials}: ${codeOf(fill!.id)} on ${[...picked].sort().map(dayLabel).join(" and ")} given up to make room`);
       const now = hoursIn(W);
       if (now > target) warnings.push(`${requester.initials}: ${now - target}h over their target in the pay period from ${dayLabel(pp.startDate)}`);
+      else if (now < target && settled.includes(pp.startDate)) warnings.push(`${requester.initials}: ${target - now}h under their target in the pay period from ${dayLabel(pp.startDate)}`);
     }
-    return { writes, warnings };
+    // The engine's own hours warnings for such a period describe the grid before the day was given up.
+    const stale = (w: string) => w.startsWith(`${requester.initials}: `) && w.includes(" target — ") && settled.some((start) => w.includes(`in PP ${start}`));
+    return { writes, warnings: [...engineWarnings.filter((w) => !stale(w)), ...warnings] };
   };
 
   // ── F. the ladder ──
@@ -719,8 +736,8 @@ export function decideApproval(
     }
     const reason = verify(W, writes);
     if (reason === null) {
-      const room = makeRoom(W, writes);
-      return { ok: true, writes: room.writes, warnings: [...outcome.softWarnings, ...room.warnings], ring };
+      const room = makeRoom(W, writes, outcome.softWarnings);
+      return { ok: true, writes: room.writes, warnings: room.warnings, ring };
     }
     lastReason = reason;
   }
