@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { decideApproval, dayLabel, reasonFromRejection, type ApprovalRequest, type ContextCell } from "../request-approval-outcome";
+import { decideApproval, dayLabel, reasonFromRejection, verifyRippleRestore, type ApprovalRequest, type ContextCell } from "../request-approval-outcome";
 import { type AutoScheduleInput, type ScheduleStaff, type ScheduleAssignment } from "../auto-scheduler";
 import { whenToColumns, legacyPatternToWhen } from "../recurrence";
 import { buildDayCapLookup } from "../day-cap";
@@ -482,5 +482,72 @@ describe("decideApproval — card #183: leave on a day a conditional rule rules 
     const monThu = weekdays.slice(0, 4);
     expect(abFri(decide(withAB([...monThu, onlyWhenCdWorks], [cell("p2", FRI, "st-off", "manual", true)]), wantLeave("r1", "p1", FRI), "st-al"))).toBe("st-off");
     expect(abFri(decide(withAB([...monThu, onlyWhenCdWorks], [cell("p2", FRI, "st-or", "manual", true)]), wantLeave("r1", "p1", FRI), "st-al"))).toBe("st-al");
+  });
+});
+
+describe("decideApproval — card #1303: requested ORC, then requested OR", () => {
+  const SUN = "2025-05-11";
+  const ORC_TO_X = [{ sourceShiftId: "st-orc", followerShiftId: "st-off", scope: "each_day", countsTowardTargets: true }];
+  const asked = (date: string, shiftId: string, status: "approved" | "pending" = "approved") => approvedData(`a-${date}`, "p1", "REQUEST_SHIFT", date, { shiftTypeIds: [shiftId], status });
+  // 40 h: ORC 16, X, OR, OR and an OR in week two; the OR on Tuesday makes it 48.
+  const MON2 = "2025-05-19";
+  const week = (over: ScheduleAssignment[] = []) => {
+    const base = [cell("p1", MON, "st-orc", "request"), cell("p1", TUE, "st-off"), cell("p1", WED, "st-or"), cell("p1", THU, "st-or"), cell("p1", FRI, "st-or")];
+    return [...base.filter((b) => !over.some((o) => o.staffId === b.staffId && o.date === b.date)), ...over];
+  };
+  const own = (mode: string, o: Partial<AutoScheduleInput> = {}) => makeInput({
+    dates: [...DATES, MON2],
+    shiftTypes: [OR, OFF, { ...ORC, defaultHours: 16, ownRequestsOverNext: mode }, ADM, AL],
+    followRules: ORC_THEN_OFF_ONLY, requiredFollowers: ORC_TO_X, existingAssignments: week(), scheduleRequests: [asked(MON, "st-orc")], ...o,
+  } as Partial<AutoScheduleInput>);
+  const tue = wantOR("r1", "p1", TUE);
+
+  it("approves the OR and gives up the person's own latest unrequested OR; Undo passes the same checks", () => {
+    for (const mode of ["approve", "auto"]) {
+      const input = own(mode);
+      const d = expectOk(decide(input, tue, "st-or", "flag"));
+      expect(d.writes).toEqual([
+        { staffId: "p1", date: TUE, shiftTypeId: "st-or", source: "request" },
+        { staffId: "p1", date: FRI, shiftTypeId: "st-off", source: "auto" },
+      ]);
+      expect(d.warnings.join()).toContain(`AB: OR on ${dayLabel(FRI)} given up to make room`);
+      const after = own(mode, { existingAssignments: week([cell("p1", TUE, "st-or", "request"), cell("p1", FRI, "st-off")]) });
+      const ripple = [
+        { staffId: "p1", date: TUE, before: { shiftTypeId: "st-off", source: "auto", autoMonth: null }, after: { shiftTypeId: "st-or", source: "request" } },
+        { staffId: "p1", date: FRI, before: { shiftTypeId: "st-or", source: "auto", autoMonth: null }, after: { shiftTypeId: "st-off", source: "auto" } },
+      ];
+      expect(verifyRippleRestore(after, [], ripple, { requestId: "r1", staffId: "p1", dates: [TUE] })).toBeNull();
+    }
+  });
+
+  it("with the setting at No, or an ORC nobody asked for, the reason is today's", () => {
+    expectImpossible(decide(own("no"), tue, "st-or"), `OR cannot follow ORC for AB on ${dayLabel(TUE)}`);
+    expectImpossible(decide(own("auto", { scheduleRequests: [] }), tue, "st-or"), `OR cannot follow ORC for AB on ${dayLabel(TUE)}`);
+  });
+
+  it("never gives up a locked, hand-placed, requested, standing or needed day; then it warns about the hours", () => {
+    const input = own("approve", {
+      dates: [...DATES, MON2, "2025-05-20"],
+      existingAssignments: week([cell("p1", WED, "st-or", "manual"), cell("p1", THU, "st-or", "auto", true), cell("p1", FRI, "st-or"), cell("p1", MON2, "st-or"), cell("p1", "2025-05-20", "st-or")]),
+      scheduleRequests: [asked(MON, "st-orc"), asked(FRI, "st-or", "pending")],
+      standingCommitments: [{ staffId: "p1", shiftTypeId: "st-or", ...wEvery(1) }] as unknown as AutoScheduleInput["standingCommitments"],
+      staffingRequirements: [{ shiftTypeId: "st-or", shiftCode: "OR", dayKey: "2", minCount: 1, preferredCount: 1, maxCount: null }] as unknown as AutoScheduleInput["staffingRequirements"],
+    });
+    const d = expectOk(decide(input, tue, "st-or", "flag"));
+    expect(d.writes).toEqual([{ staffId: "p1", date: TUE, shiftTypeId: "st-or", source: "request" }]);
+    expect(d.warnings.join()).toMatch(/AB: \d+h over their target/);
+  });
+
+  it("approving the ORC beside a saved OR owes no day off", () => {
+    const o = { existingAssignments: [cell("p1", TUE, "st-or", "request")], scheduleRequests: [asked(TUE, "st-or")] };
+    expect(keys(expectOk(decide(own("approve", o), wantORC(), "st-orc", "flag")).writes)).toEqual([`p1:${MON}`]);
+    expectImpossible(decide(own("no", o), wantORC(), "st-orc", "flag"), "a required X after ORC could not be placed");
+  });
+
+  it("an ORC just before the range counts when it was asked for (the edge requests)", () => {
+    const sunOrc: ContextCell[] = [{ staffId: "p1", date: SUN, shiftTypeId: "st-orc", isLocked: false, source: "request" }];
+    const o = { existingAssignments: [], scheduleRequests: [] };
+    expectImpossible(decide(own("approve", o), wantOR(), "st-or", "flag", sunOrc), "OR cannot follow ORC");
+    expectOk(decide(own("approve", { ...o, edgeRequests: [asked(SUN, "st-orc")] }), wantOR(), "st-or", "flag", sunOrc));
   });
 });

@@ -665,6 +665,11 @@ an **Undo** toast.
 - **Required follower** — automatically place another shift after this one (e.g., `ADM`
   after `CALL`, or a day off after `ORC`), either *after each day* or *after a run*, and
   optionally counting toward staffing/targets.
+- **The person's own requests can override this** (shown for a shift that only a day off may
+  follow) — for someone who asked for this shift *and* for a working shift the day after.
+  *No*: the day off stays. *Only when I approve*: the second day stays pending until you
+  approve it. *Automatically*: the scheduler gives both when nobody else is affected, and
+  may drop one or two of that person's own unrequested days to keep their hours.
 - Printing options: **Print background** color and **Bold on schedule**.
 
 Drag rows to reorder; **Add Shift Type** / **Delete Shift Type** (delete is disabled

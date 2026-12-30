@@ -25,9 +25,9 @@ async function call(route: "shift-types" | "scheduling-preferences" | "shift-typ
   const res = await inSchedule(() => mod[method]({ json: async () => body } as unknown as NextRequest));
   return { status: res.status, body: await res.json() };
 }
-const row = async (id: string) => (await q(`SELECT code, "shareLimit", "shareWithShiftId", "shareRequestsOver", "pairedWeekendCount", "shareAllDays", "sharePreferredFirst", "shareFewDaysFirst", "shareExtraRequestsTie", "singleForHours" FROM public.shift_types WHERE id = $1`, [id])).rows[0];
-const HOW = { shareAllDays: true, sharePreferredFirst: true, shareFewDaysFirst: true, shareExtraRequestsTie: true, singleForHours: true }; // card #1266
-const OFF = { shareLimit: false, shareWithShiftId: null, shareRequestsOver: true, pairedWeekendCount: 1, shareAllDays: false, sharePreferredFirst: false, shareFewDaysFirst: false, shareExtraRequestsTie: false, singleForHours: false };
+const row = async (id: string) => (await q(`SELECT code, "shareLimit", "shareWithShiftId", "shareRequestsOver", "pairedWeekendCount", "shareAllDays", "sharePreferredFirst", "shareFewDaysFirst", "shareExtraRequestsTie", "singleForHours", "ownRequestsOverNext" FROM public.shift_types WHERE id = $1`, [id])).rows[0];
+const HOW = { shareAllDays: true, sharePreferredFirst: true, shareFewDaysFirst: true, shareExtraRequestsTie: true, singleForHours: true, ownRequestsOverNext: "auto" }; // cards #1266, #1303
+const OFF = { shareLimit: false, shareWithShiftId: null, shareRequestsOver: true, pairedWeekendCount: 1, shareAllDays: false, sharePreferredFirst: false, shareFewDaysFirst: false, shareExtraRequestsTie: false, singleForHours: false, ownRequestsOverNext: "no" };
 
 beforeAll(async () => {
   pg = await startTestPg(["public"]);
@@ -60,6 +60,24 @@ describe("sharing by FTE: the settings (card #1261)", () => {
     expect(input.shiftTypes.find((s) => s.id === "a")).toMatchObject(on);
     expect(input.shiftTypes.find((s) => s.id === "b")).toMatchObject(OFF);
     expect(input.schedulingPreferences.requestsBeatWeekdays).toBe(true);
+  });
+
+  it("requests just before and just after the range come separately, for the day-after setting only (card #1303)", async () => {
+    const { buildAutoScheduleInput } = await import("@/lib/build-auto-schedule-input");
+    const { prisma } = await import("@/lib/prisma");
+    const { dates } = await inSchedule(() => buildAutoScheduleInput("2027-03-01", "2027-03-31"));
+    const day = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86_400_000);
+    const [first, last] = [dates[0], dates[dates.length - 1]];
+    const staff = await inSchedule(() => prisma.staff.create({ data: { name: "Test Person", initials: "TP", employmentType: { create: { name: "Test type" } } } }));
+    try {
+      const asks = [["far", day(first, -2)], ["before", day(first, -1)], ["inside", day(first, 0)], ["after", day(last, 1)], ["later", day(last, 2)]] as const;
+      for (const [id, d] of asks) await inSchedule(() => prisma.scheduleRequest.create({ data: { id, staffId: staff.id, kind: "REQUEST_SHIFT", shiftTypeIds: ["a"], startDate: d, endDate: d, status: "pending", source: "manual" } }));
+      const input = await inSchedule(() => buildAutoScheduleInput("2027-03-01", "2027-03-31"));
+      expect(input.edgeRequests!.map((r) => r.id).sort()).toEqual(["after", "before"]);
+      expect(input.scheduleRequests!.map((r) => r.id)).toEqual(["inside"]);
+    } finally {
+      await inSchedule(() => prisma.staff.delete({ where: { id: staff.id } }));
+    }
   });
 
   it("a rename, and a save that doesn't mention them, keep them", async () => {

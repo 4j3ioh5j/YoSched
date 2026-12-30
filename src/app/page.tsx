@@ -66,7 +66,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
   // permission (default-granted to level-1+ groups), and the /manual route it opens
   // re-checks the same permission server-side.
   const canViewManual = permissions!.includes("manual:view");
-  const [staff, shiftTypes, assignments, payPeriods, holidays, staffOverrides, desirabilityWeights, staffingReqs, schedPrefs, equityFactors, followRules, countColumns, printColumnRules, printAggregateColumns, currentVersions, scheduleRequests, mutedAlerts] =
+  const [staff, shiftTypes, assignments, payPeriods, holidays, staffOverrides, desirabilityWeights, staffingReqs, schedPrefs, equityFactors, followRules, countColumns, printColumnRules, printAggregateColumns, currentVersions, scheduleRequests, mutedAlerts, requiredFollowers] =
     await Promise.all([
       prisma.staff.findMany({
         // Active roster + any inactive staff that has assignments, so the grid
@@ -103,6 +103,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
       // Muted alerts — shared across logins. Keys seed the grid's mute state so
       // silenced alerts stay out of the counts for everyone.
       prisma.mutedAlert.findMany({ select: { alertKey: true } }),
+      prisma.requiredFollower.findMany({ select: { sourceShiftId: true, followerShiftId: true, scope: true } }), // card #1303
     ]);
   // Card #210: holiday-rule groups for the grid's "rule pairs these days" warning.
   const holidayRuleGroups = buildHolidayGroups(
@@ -253,6 +254,8 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
           hotkey: st.hotkey,
           dedicatedColumn: st.dedicatedColumn,
           boldOnSchedule: st.boldOnSchedule,
+          weekendPaired: st.weekendPaired,
+          ownRequestsOverNext: st.ownRequestsOverNext, // card #1303
         }))}
         payPeriods={payPeriods.map((pp) => ({
           startDate: pp.startDate.toISOString().split("T")[0],
@@ -290,6 +293,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
           allowOffShifts: r.allowOffShifts,
           mode: r.mode,
         }))}
+        requiredFollowers={requiredFollowers}
         countColumns={countColumns.map((c) => ({
           id: c.id,
           label: c.label,

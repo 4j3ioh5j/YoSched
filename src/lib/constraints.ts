@@ -1,6 +1,7 @@
 import { isWeekendDow } from "./scheduler-tuning";
 import { FollowRuleMap, isShiftAllowedAfter } from "./follow-rules";
 import { checkRequestConflict, type ScheduleRequestData } from "./schedule-requests";
+import { ownRequestPair, type OwnRequestRules } from "./own-request-next-day";
 import { ruleToWhen } from "./recurrence";
 import { staffPpTarget } from "./fte";
 
@@ -36,6 +37,9 @@ type ShiftType = {
   countsTowardFte: boolean;
   isOffShift: boolean;
   ignoresWorkingDays: boolean;
+  isLeave?: boolean;
+  weekendPaired?: boolean;
+  ownRequestsOverNext?: string; // card #1303
 };
 
 type AvailabilityRuleData = {
@@ -119,6 +123,7 @@ export function checkCellWarnings({
   holidaySet,
   followRuleMap,
   scheduleRequests,
+  requiredFollowers,
 }: {
   staffId: string;
   date: string;
@@ -132,6 +137,8 @@ export function checkCellWarnings({
   staffingMins?: StaffingMinimum[];
   followRuleMap?: FollowRuleMap;
   scheduleRequests?: ScheduleRequestData[]; // approved requests for this staff (optional)
+  /** Card #1303: needed to know whether a shift's "own requests can override this" is in force; missing = it isn't. */
+  requiredFollowers?: { sourceShiftId: string; followerShiftId: string; scope: string }[];
 }): Warning[] {
   const warnings: Warning[] = [];
   if (!shiftTypeId) return warnings;
@@ -157,12 +164,22 @@ export function checkCellWarnings({
     });
   }
 
+  // Card #1303: both days were asked for and approved, and the first shift's setting lets that stand.
+  const ownRules: OwnRequestRules | null = followRuleMap && requiredFollowers ? {
+    shiftOf: (id) => shiftTypeMap.get(id),
+    followMap: followRuleMap,
+    followerOf: (id) => { const f = requiredFollowers.find((r) => r.sourceShiftId === id); return f && { shiftId: f.followerShiftId, scope: f.scope }; },
+  } : null;
+  const ownPair = (day: string, sourceId: string, nextDay: string, nextId: string): boolean =>
+    !!ownRules && ownRequestPair(ownRules, scheduleRequests ?? [], "off", staffId, day, sourceId, nextDay, nextId) !== null;
+
   // Follow rules: check if PREVIOUS day's shift restricts what can follow
   const prevDate = prevDateStr(date);
   const prevAssignment = assignmentMap.get(`${staffId}:${prevDate}`);
   if (prevAssignment && followRuleMap) {
     const prevSt = shiftTypeMap.get(prevAssignment.shiftTypeId);
-    if (prevSt && !isShiftAllowedAfter(followRuleMap, prevAssignment.shiftTypeId, shiftTypeId!, st.isOffShift)) {
+    if (prevSt && !isShiftAllowedAfter(followRuleMap, prevAssignment.shiftTypeId, shiftTypeId!, st.isOffShift)
+      && !ownPair(prevDate, prevAssignment.shiftTypeId, date, shiftTypeId)) {
       warnings.push({
         type: "post-shift",
         message: `${st.code} cannot follow ${prevSt.code} — ${staff.initials} had ${prevSt.code} yesterday`,
@@ -176,7 +193,8 @@ export function checkCellWarnings({
     const nextAssignment = assignmentMap.get(`${staffId}:${nextDate}`);
     if (nextAssignment) {
       const nextSt = shiftTypeMap.get(nextAssignment.shiftTypeId);
-      if (nextSt && !isShiftAllowedAfter(followRuleMap, shiftTypeId!, nextAssignment.shiftTypeId, nextSt.isOffShift)) {
+      if (nextSt && !isShiftAllowedAfter(followRuleMap, shiftTypeId!, nextAssignment.shiftTypeId, nextSt.isOffShift)
+        && !ownPair(date, shiftTypeId, nextDate, nextAssignment.shiftTypeId)) {
         warnings.push({
           type: "post-shift",
           message: `${nextSt.code} cannot follow ${st.code} — ${staff.initials} has ${nextSt.code} tomorrow`,

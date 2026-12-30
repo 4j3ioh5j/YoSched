@@ -96,6 +96,7 @@ async function handlePOST(req: NextRequest) {
       shareFewDaysFirst: data.shareFewDaysFirst ?? false,
       shareExtraRequestsTie: data.shareExtraRequestsTie ?? false,
       singleForHours: data.singleForHours ?? false,
+      ownRequestsOverNext: data.ownRequestsOverNext ?? "no", // card #1303
       minGapDays: data.minGapDays ?? null,
       minGapStrength: data.minGapStrength ?? "preference",
       ignoresWorkingDays: data.ignoresWorkingDays ?? false,

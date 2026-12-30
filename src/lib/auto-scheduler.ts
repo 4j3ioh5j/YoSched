@@ -1,6 +1,7 @@
 import { computeFairness, type FairnessSummary, type EquityFactor } from "./fairness";
 import { availableForShift, evaluateAvailability, getBaseWorkDays, type AvailabilityRule, type PayPeriodRange } from "./availability";
 import { type FollowRuleRow, buildFollowRuleMap, isShiftAllowedAfter } from "./follow-rules";
+import { giveUpChoices, ownRequestMode, ownRequestPair, type OwnRequestPair, type OwnRequestRules } from "./own-request-next-day";
 import { buildDayCapLookup } from "./day-cap";
 import { evaluateShiftEligibility, getWindowBounds, checkMinimumTargetMet, isAtRollingMaximum, type ShiftEligibilityRule, type ShiftMinTarget } from "./shift-eligibility";
 import { foldRequestsForDate, detectRequestConflicts, coversDate, parseOffStrategyOrder, LEAVE_STRATEGY_PREFIX, type ScheduleRequestData, type FoldedRequests, type PendingRequestMode, type RequestConflictPolicy } from "./schedule-requests";
@@ -80,6 +81,8 @@ export type ScheduleShiftType = {
   shareFewDaysFirst?: boolean; // someone due a shift with no more possible days than shifts due goes first
   shareExtraRequestsTie?: boolean; // requested shifts above the number due only break ties in later months
   singleForHours?: boolean; // a shift that comes in groups may be given alone when that makes a person's hours exact
+  // Card #1303: "no" (missing) | "approve" | "auto" — read only through own-request-next-day.ts.
+  ownRequestsOverNext?: string;
   pairedWeekendCount?: number; // a paired weekend is 1 (default) or 2 of the share
   // Card #260: for one person, at least this many days between two of this shift (days in a
   // row are one stretch). null/absent = off. "rule" = Hard (never closer), else Prefer.
@@ -694,6 +697,9 @@ export type AutoScheduleInput = {
   // Card #177: soft follow rules — "avoid `avoidShiftId` the day after `sourceShiftId`".
   followAvoids?: { sourceShiftId: string; avoidShiftId: string }[];
   scheduleRequests?: ScheduleRequestData[];
+  // Card #1303: requests on the day before the first date and the day after the last one that touch no date of the
+  // run. Read ONLY to see whether both days of a pair were asked for (ownRequestPair): never placed or counted.
+  edgeRequests?: ScheduleRequestData[];
   // Card #648 slice 6: file values waiting on the schedule (Settings › File merge "prefer"). Read ONLY
   // as a soft tie-break inside requestBias: never a request, never blocks, freezes or protects a day.
   // shiftTypeId null = the file says no shift that day. An older engine ignores the field.
@@ -810,6 +816,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
   followRules,
   followAvoids,
   scheduleRequests,
+  edgeRequests,
   fileProposals,
   inputNotes,
   requiredFollowers,
@@ -904,6 +911,30 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       foldCache.set(key, folded);
     }
     return folded;
+  }
+
+  // Card #1303: "The person's own requests can override this" (own-request-next-day.ts). With the setting at "no"
+  // on every shift, none of this is read.
+  const ownRules: OwnRequestRules = {
+    shiftOf: (id) => stById.get(id),
+    followMap,
+    followerOf: (id) => { const f = followerBySource.get(id); return f && { shiftId: f.follower.id, scope: f.scope }; },
+  };
+  const ownRequestsOn = shiftTypes.some((st) => ownRequestMode(ownRules, st.id) !== "no");
+  const pairRequests = [...requestList, ...(edgeRequests ?? [])];
+  /** Both days asked for, `sourceId` on `date` and `nextId` the day after, on a shift whose setting allows that. */
+  function ownPair(staffId: string, date: string, sourceId: string, nextId: string): OwnRequestPair | null {
+    return ownRequestsOn ? ownRequestPair(ownRules, pairRequests, pendingMode, staffId, date, sourceId, nextDate(date), nextId) : null;
+  }
+  // What each cell held before the run. Never changed: a cell this run writes is never "already decided".
+  const savedShift = new Map(existingAssignments.map((a) => [`${a.staffId}:${a.date}`, a.shiftTypeId] as const));
+  /**
+   * The follow rule between two real cells. A pair the person asked for stands when its second day was there before
+   * the run (saved, approved, set by hand): it is already decided. A new one is placed only by grantOwnNextDays.
+   */
+  function followOk(staffId: string, sourceDate: string, sourceId: string, nextId: string, nextOff: boolean): boolean {
+    if (isShiftAllowedAfter(followMap, sourceId, nextId, nextOff)) return true;
+    return savedShift.get(`${staffId}:${nextDate(sourceDate)}`) === nextId && ownPair(staffId, sourceDate, sourceId, nextId) !== null;
   }
 
   // Card #1261: availability for one shift. Where the department says so, a request in force for this very
@@ -1509,7 +1540,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
   // `gapGroup` (card #260): the whole group the day belongs to (a weekend pair, a paired group),
   // so a Hard gap judges it as one stretch; `skipGap` leaves the gap to a caller that checks
   // the whole group itself (completeGroupFor).
-  function isAvailable(staff: ScheduleStaff, date: string, st: ScheduleShiftType, opts?: { ignoreHardMax?: boolean; gapGroup?: string[]; skipGap?: boolean; overShare?: boolean }): boolean {
+  function isAvailable(staff: ScheduleStaff, date: string, st: ScheduleShiftType, opts?: { ignoreHardMax?: boolean; gapGroup?: string[]; skipGap?: boolean; overShare?: boolean; ownPair?: boolean }): boolean {
     if (isFrozen(date)) return false;
     if (isAssigned(staff.id, date)) return false;
     // Approved hard requests (OFF / NEGATE_SHIFT) gate every placement that flows
@@ -1526,12 +1557,13 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     const prev = getCell(staff.id, prevDate(date));
     if (prev) {
       const prevSt = stById.get(prev.shiftTypeId);
-      if (prevSt && !isShiftAllowedAfter(followMap, prev.shiftTypeId, st.id, st.isOffShift)) return false;
+      if (prevSt && !followOk(staff.id, prevDate(date), prev.shiftTypeId, st.id, st.isOffShift)
+        && !(opts?.ownPair && ownPair(staff.id, prevDate(date), prev.shiftTypeId, st.id))) return false; // card #1303
     }
     const next = getCell(staff.id, nextDate(date));
     if (next) {
       const nextSt = stById.get(next.shiftTypeId);
-      if (nextSt && !isShiftAllowedAfter(followMap, st.id, next.shiftTypeId, nextSt.isOffShift)) return false;
+      if (nextSt && !followOk(staff.id, date, st.id, next.shiftTypeId, nextSt.isOffShift)) return false;
     }
     if (dayFull(st, date)) return false;
     if (!opts?.ignoreHardMax && isAtMaximum(staff, st, date)) return false;
@@ -2578,7 +2610,28 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
   // can't be honored (ineligible, capped, or no legal slot).
   // Card #1261: an approved request always stands. A pending one over the person's share is placed
   // only where the shift allows it, judged once every approved request is on the grid.
-  if (requestList.length > 0) for (const pass of limitedIds.size > 0 ? (["approved", "pending"] as const) : (["all"] as const)) {
+  // Card #1303: a day asked for right after a shift whose day off the person's own requests may give up waits until
+  // that shift is decided, in either pass. With the shift placed it is left to grantOwnNextDays, at the end.
+  const ownWaiting = new Set<string>();
+  const warnNotHonored = (p: ScheduleStaff, date: string): void => {
+    // Name pending vs approved when unambiguous (all contributing hard
+    // REQUEST_SHIFTs share a status); stay generic when mixed.
+    const reqs = foldFor(p.id, date).contributing.filter((c) => c.kind === "REQUEST_SHIFT" && c.effective === "hard");
+    const label = reqs.length > 0 && reqs.every((c) => c.status === "pending") ? "pending "
+      : reqs.length > 0 && reqs.every((c) => c.status === "approved") ? "approved "
+      : "";
+    warnings.push(`${p.initials}: could not honor ${label}shift request on ${date} (ineligible or no legal slot)`);
+  };
+  const waitsForSource = (staffId: string, date: string, wanted: Iterable<string>): boolean => {
+    const prev = prevDate(date);
+    if (!ownRequestsOn || !dateSet.has(prev)) return false;
+    const held = getCell(staffId, prev);
+    const sources = held ? [held.shiftTypeId] : [...foldFor(staffId, prev).forcedShiftIds];
+    return [...wanted].some((n) => sources.some((src) => ownPair(staffId, prev, src, n) !== null));
+  };
+  const requestPasses: ("approved" | "pending" | "all" | "waiting")[] = limitedIds.size > 0 ? ["approved", "pending"] : ["all"];
+  if (ownRequestsOn) requestPasses.push("waiting");
+  if (requestList.length > 0) for (const pass of requestPasses) {
     for (const staff of activeStaff) {
       const eligSet = eligibleShiftSets.get(staff.id);
       for (const date of dates) {
@@ -2586,7 +2639,14 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
         const forced = foldFor(staff.id, date).forcedShiftIds;
         if (forced.size === 0) continue;
         const wants = foldFor(staff.id, date).contributing.filter((c) => c.kind === "REQUEST_SHIFT" && c.effective === "hard");
-        if (pass !== "all" && (pass === "approved") !== wants.some((c) => c.status === "approved")) continue;
+        if (pass === "waiting") {
+          if (!ownWaiting.has(`${staff.id}:${date}`)) continue;
+          if (getCell(staff.id, prevDate(date)) && waitsForSource(staff.id, date, forced)) continue; // its source was placed
+          ownWaiting.delete(`${staff.id}:${date}`);
+        } else {
+          if (pass !== "all" && (pass === "approved") !== wants.some((c) => c.status === "approved")) continue;
+          if (waitsForSource(staff.id, date, forced)) { ownWaiting.add(`${staff.id}:${date}`); continue; }
+        }
         let overShareSt: ScheduleShiftType | null = null;
         // Resolve the OR set deterministically by configured sortOrder (then code),
         // not arbitrary id. A requested WORK shift is preferred when it's legal
@@ -2640,13 +2700,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
         if (!placed && overShareSt) {
           warnings.push(`${staff.initials}: request for ${overShareSt.code} on ${date} stays pending — it would take them over their FTE share`);
         } else if (!placed) {
-          // Name pending vs approved when unambiguous (all contributing hard
-          // REQUEST_SHIFTs share a status); stay generic when mixed.
-          const reqs = foldFor(staff.id, date).contributing.filter((c) => c.kind === "REQUEST_SHIFT" && c.effective === "hard");
-          const label = reqs.length > 0 && reqs.every((c) => c.status === "pending") ? "pending "
-            : reqs.length > 0 && reqs.every((c) => c.status === "approved") ? "approved "
-            : "";
-          warnings.push(`${staff.initials}: could not honor ${label}shift request on ${date} (ineligible or no legal slot)`);
+          warnNotHonored(staff, date);
         }
       }
     }
@@ -4076,7 +4130,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
             return f.avoidWorking || f.avoidedShiftIds.has(st.id) ? 1 : 0;
           };
           // Follow rules around a cell as the grid now stands; an emptied in-range day reads as off.
-          const followOk = (id: string, d: string): boolean => {
+          const daysFollow = (id: string, d: string): boolean => {
             const at = (x: string): { id: string; off: boolean } | null => {
               const c = grid.get(`${id}:${x}`);
               if (!c) return offShift && dateSet.has(x) ? { id: offShift.id, off: true } : null;
@@ -4084,8 +4138,8 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
             };
             const me = at(d), prev = at(prevDate(d)), next = at(nextDate(d));
             if (!me) return true;
-            if (prev && !isShiftAllowedAfter(followMap, prev.id, me.id, me.off)) return false;
-            if (next && !isShiftAllowedAfter(followMap, me.id, next.id, next.off)) return false;
+            if (prev && !followOk(id, prevDate(d), prev.id, me.id, me.off)) return false;
+            if (next && !followOk(id, d, me.id, next.id, next.off)) return false;
             return true;
           };
           // Hard minimum windows of this shift touching the changed days: never left lower when below.
@@ -4137,7 +4191,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
             grid.set(kA2, { ...cA });
             if (!isAvailable(B, d1, st, { overShare: true })) return undo();
             grid.set(kB1, { ...cB });
-            for (const [id, d] of [[A.id, d1], [A.id, d2], [B.id, d1], [B.id, d2]] as const) if (!followOk(id, d)) return undo();
+            for (const [id, d] of [[A.id, d1], [A.id, d2], [B.id, d1], [B.id, d2]] as const) if (!daysFollow(id, d)) return undo();
             for (let i = 0; i < wins.length; i++) {
               const now = countIn(wins[i].id, wins[i].w);
               if (now < wins[i].w.min && now < winBefore[i]) return undo();
@@ -4830,11 +4884,11 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     if (requestBlocksWork(staff.id, date, st)) return false;
     if (!st.ignoresWorkingDays && !canWork(staff, date, st)) return false;
     const prev = getCell(staff.id, prevDate(date));
-    if (prev && !isShiftAllowedAfter(followMap, prev.shiftTypeId, st.id, st.isOffShift)) return false;
+    if (prev && !followOk(staff.id, prevDate(date), prev.shiftTypeId, st.id, st.isOffShift)) return false;
     const next = getCell(staff.id, nextDate(date));
     if (next) {
       const nextSt = stById.get(next.shiftTypeId);
-      if (nextSt && !isShiftAllowedAfter(followMap, st.id, next.shiftTypeId, nextSt.isOffShift)) return false;
+      if (nextSt && !followOk(staff.id, date, st.id, next.shiftTypeId, nextSt.isOffShift)) return false;
     }
     if (isAtMaximum(staff, st, date)) return false;
     // Card #260: the cell it replaces is judged gone (it is replaced); the end state is
@@ -5275,8 +5329,8 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
         };
         const me = shiftAt(d), prev = shiftAt(prevDate(d)), next = shiftAt(nextDate(d));
         if (!me) return true;
-        if (prev && !isShiftAllowedAfter(followMap, prev.id, me.id, me.off)) return false;
-        if (next && !isShiftAllowedAfter(followMap, me.id, next.id, next.off)) return false;
+        if (prev && !followOk(p.id, prevDate(d), prev.id, me.id, me.off)) return false;
+        if (next && !followOk(p.id, d, me.id, next.id, next.off)) return false;
         return true;
       }
       type Before = { devs: Map<string, number>; cover: Map<string, number>; avail: Set<string>; gap: GapSnap | null; share: ReturnType<typeof shareSnapshot> };
@@ -6427,6 +6481,11 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     owed: SharePart; // their share of a limited shift's load before the move (zeros otherwise)
   };
 
+  /** Card #1303: the day after `date` was saved before the run and both days were asked for, so no day off is owed. */
+  function keepsOwnNextDay(staffId: string, date: string, sourceId: string): boolean {
+    const next = getCell(staffId, nextDate(date));
+    return !!next && savedShift.get(`${staffId}:${nextDate(date)}`) === next.shiftTypeId && ownPair(staffId, date, sourceId, next.shiftTypeId) !== null;
+  }
   // Which cells `p` must give up to take `st` on `date`, or null if a protected cell is in the way.
   function releasesNeeded(p: ScheduleStaff, date: string, st: ScheduleShiftType): string[] | null {
     const release: string[] = [];
@@ -6439,8 +6498,8 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     const nextCell = getCell(p.id, nd);
     if (nextCell) {
       const nst = stById.get(nextCell.shiftTypeId);
-      const conflicts = !!nst && !isShiftAllowedAfter(followMap, st.id, nextCell.shiftTypeId, nst.isOffShift);
-      const followerWantsDay = follower?.scope === "each_day" && dateSet.has(nd) && nextCell.shiftTypeId !== follower.follower.id;
+      const conflicts = !!nst && !followOk(p.id, date, st.id, nextCell.shiftTypeId, nst.isOffShift);
+      const followerWantsDay = follower?.scope === "each_day" && dateSet.has(nd) && nextCell.shiftTypeId !== follower.follower.id && !keepsOwnNextDay(p.id, date, st.id);
       if (conflicts || followerWantsDay) {
         if (releasableCellAt(p.id, nd, false)) release.push(nd);
         else if (conflicts) return null;
@@ -6448,7 +6507,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     }
     const pd = prevDate(date);
     const prevCell = getCell(p.id, pd);
-    if (prevCell && !isShiftAllowedAfter(followMap, prevCell.shiftTypeId, st.id, st.isOffShift)) {
+    if (prevCell && !followOk(p.id, pd, prevCell.shiftTypeId, st.id, st.isOffShift)) {
       if (!releasableCellAt(p.id, pd, false)) return null;
       release.push(pd);
     }
@@ -6496,7 +6555,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     const follower = followerBySource.get(st.id);
     if (follower?.scope === "each_day" && dateSet.has(nextDate(date))) {
       const fc = grid.get(`${p.id}:${nextDate(date)}`);
-      if (fc && fc.shiftTypeId !== follower.follower.id && !isFillableOffCell(fc)) return null;
+      if (fc && fc.shiftTypeId !== follower.follower.id && !isFillableOffCell(fc) && !keepsOwnNextDay(p.id, date, st.id)) return null;
     }
     let over = false;
     if (pp && target > 0) {
@@ -6851,6 +6910,137 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
   // After every placement, repair and leave cleanup, before the audits and STEP 4, so each move
   // is judged on the finished grid (a blank day reads as its eventual X).
   if (fillShift && !skipDayBalancePass) compoundHoursRepair(fillShift, "balance");
+
+  // ── Card #1303: a requested working day after a requested shift that owes a day off ──
+  // The person asked for both, so they may give up their own day off where the shift's setting allows it. Tried once
+  // everything else is settled: only this person's cells change, and nothing anyone else has may get worse. If it
+  // doesn't fit, all of it is put back, the day off stays and one line says why.
+  function grantOwnNextDays(): void {
+    const owners = staff.filter((q) => q.isActive && q.availabilityRules.some((r) => r.conditionStaffId && r.conditionType));
+    const worksFinally = (sid: string, d: string): boolean | undefined => {
+      const c = grid.get(`${sid}:${d}`);
+      return c ? !isAwayShift(c.shiftTypeId) : dateSet.has(d) ? false : undefined;
+    };
+    /** Days on which someone's conditional rule is broken; leave is listed with what its rule says, so any change shows. */
+    const brokenRules = (days: string[]): Set<string> => {
+      const out = new Set<string>();
+      for (const q of owners) for (const d of days) {
+        const c = grid.get(`${q.id}:${d}`), cst = c && stById.get(c.shiftTypeId);
+        if (!c || !cst) continue;
+        if (c.step === "request-leave" || c.step === LEAVE_OFF_STEP) out.add(`${q.id}:${d}:${couldWorkOn(q.availabilityRules, d, payPeriods, worksFinally)}`);
+        else if (!isAwayShift(cst.id) && !cst.ignoresWorkingDays && !canWork(q, d, cst)) out.add(`${q.id}:${d}`);
+      }
+      return out;
+    };
+    const hardMinimums = (p: ScheduleStaff, days: string[]) => {
+      const out = new Map<string, { code: string; met: boolean; current: number }>();
+      for (const t of p.shiftMinimumTargets ?? []) {
+        const tst = stById.get(t.shiftTypeId);
+        if (!tst || !targetIsHard(t) || !(t.minCount > 0)) continue;
+        for (const d of days) {
+          const b = targetBounds(t, d);
+          if (!b) continue;
+          const { met, current } = checkMinimumTargetMet(t, countingDates(p.id, tst).filter((x) => x >= b.start && x <= b.end));
+          out.set(`${tst.id}|${b.start}|${b.end}|${t.minCount}`, { code: tst.code, met, current });
+        }
+      }
+      return out;
+    };
+    /** Places `st` on `date` for `p`, giving up their own days as needed. Null = done, else why not (all put back). */
+    const grant = (p: ScheduleStaff, date: string, st: ScheduleShiftType, sourceCode: string, approved: boolean): string | null => {
+      const pp = findPPForDate(date), target = pp ? targetFor(p, pp) : 0;
+      const days = pp ? dates.filter((d) => d >= pp.startDate && d <= pp.endDate) : [date];
+      const near = [...days, nextDate(date)];
+      const snap = snapshotFor(p.id, [nextDate(date)]);
+      const before = pp ? ppHoursForStaff(p.id, pp) : 0;
+      const minimums = hardMinimums(p, near), broken = brokenRules(near), gaps = gapSnapshot([p.id], near);
+      const refuse = (why: string): string => { restoreSnapshot(snap); return why; };
+      if (grid.get(`${p.id}:${date}`)?.step === "follower") releaseEngineCell(p.id, date);
+      if (!eligibleShiftSets.get(p.id)?.has(st.id)) return refuse(`they are not eligible for ${st.code}`);
+      if (dayFull(st, date)) return refuse(`that day already has its ${capOf(st.id, date)} ${st.code}`);
+      if (isAtMaximum(p, st, date)) return refuse(`they are at their maximum for ${st.code}`);
+      if (!approved && st.shareRequestsOver === false && shareRefuses(p, st, [date])) return refuse("it would take them over their FTE share");
+      if (hardGapBlocks(p.id, st, [date])) return refuse(hardGapWhy(st));
+      if (!isAvailable(p, date, st, { overShare: true, ownPair: true })) return refuse("their availability, another request or the day after rules it out");
+      assign(p.id, date, st, `Requested ${st.code} after a requested ${sourceCode}: gives up their own day off`, "request-shift", 1.0);
+      const spec = followerBySource.get(st.id), next = nextDate(date);
+      if (spec && dateSet.has(next) && !(spec.scope === "each_run" && getCell(p.id, next)?.shiftTypeId === st.id)) {
+        placeFollowerAfter(p.id, date, st);
+        const after = getCell(p.id, next), away = isAwayShift(spec.follower.id);
+        if (after ? after.shiftTypeId !== spec.follower.id && !(away && isAwayShift(after.shiftTypeId)) && !keepsOwnNextDay(p.id, date, st.id) : !away) {
+          return refuse(`the ${spec.follower.code} owed after it doesn't fit`);
+        }
+      }
+      const endingAs = (d: string): string | null => grid.get(`${p.id}:${d}`)?.shiftTypeId ?? (dateSet.has(d) ? offShift?.id ?? null : null);
+      const problem = (given: string[]): string | null => {
+        const now = pp ? ppHoursForStaff(p.id, pp) : 0;
+        if (target > 0 && overHoursPolicy === "prohibited" && Math.max(0, now - target) > Math.max(0, before - target)) return "it would take them over their hours";
+        if (target > 0 && underHoursPolicy === "prohibited" && Math.max(0, target - now) > Math.max(0, target - before)) return "it would leave them short of their hours";
+        if (gapNewSince(gaps)) return "it would break a minimum gap between two of a shift";
+        for (const d of given) {
+          const a = endingAs(prevDate(d)), b = endingAs(nextDate(d)), bst = b ? stById.get(b) : undefined;
+          if (offShift && ((a && !isShiftAllowedAfter(followMap, a, offShift.id, true)) || (bst && !isShiftAllowedAfter(followMap, offShift.id, bst.id, bst.isOffShift)))) {
+            return `a day off on ${d}, to make room, isn't allowed next to the days around it`;
+          }
+        }
+        for (const [k, m] of hardMinimums(p, near)) if (!m.met && m.current < (minimums.get(k)?.current ?? 0)) return `it would leave them short of their required ${m.code}`;
+        for (const k of brokenRules(near)) if (!broken.has(k)) return "it would break a rule about who works with whom";
+        return null;
+      };
+      // Their own days that may go: the shift that fills hours, placed by this run for no reason of its own, on a day that can spare one.
+      const own = days.filter((d) => {
+        const c = grid.get(`${p.id}:${d}`);
+        if (d === date || isFrozen(d) || !c || !fillShift || c.shiftTypeId !== fillShift.id || !releasableCellAt(p.id, d, false) || cellInGroup(c, d)) return false;
+        const f = foldFor(p.id, d);
+        return !f.forcedShiftIds.has(c.shiftTypeId) && !f.preferredShiftIds.has(c.shiftTypeId) && countCoverage(c.code, d) > getRequiredCount(fillShift, d);
+      }).map((d) => ({ date: d, hours: getShiftHours(p.id, fillShift!, overrideMap, dayTypeOf(d, holidaySet)) }));
+      const choices = pp && target > 0 && st.countsTowardFte ? giveUpChoices(own, { before, after: ppHoursForStaff(p.id, pp), target }) : [[]];
+      let why = "it would take them over their hours, and they have no day of their own to give up for it";
+      const placed = snapshotFor(p.id, [next]);
+      for (const given of choices) {
+        for (const d of given) releaseEngineCell(p.id, d);
+        const bad = problem(given);
+        if (bad === null) {
+          if (given.length > 0) warnings.push(`${p.initials}: ${fillShift!.code} on ${[...given].sort().join(" and ")} given up to make room for their requested ${st.code} on ${date}`);
+          return null;
+        }
+        why = bad;
+        restoreSnapshot(placed);
+      }
+      return refuse(why);
+    };
+    for (const date of dates) {
+      for (const p of activeStaff) {
+        const waited = ownWaiting.has(`${p.id}:${date}`);
+        const forced = foldFor(p.id, date).forcedShiftIds;
+        const cell = grid.get(`${p.id}:${date}`);
+        if (forced.size === 0 || (cell && forced.has(cell.shiftTypeId))) continue;
+        // A closed day, one set by hand, leave, or a day off that isn't theirs to give: never touched.
+        if (isFrozen(date) || (cell && !isFillableOffCell(cell) && !(cell.step === "follower" && !cell.locked && isAwayShift(cell.shiftTypeId)))) {
+          if (waited) warnNotHonored(p, date);
+          continue;
+        }
+        const source = getCell(p.id, prevDate(date));
+        // A source given back since (reconciliation) leaves an ordinary request, which still gets its try.
+        const wanted = [...forced].map((id) => stById.get(id)).filter((x): x is ScheduleShiftType => !!x && !isAwayShift(x.id))
+          .sort((a, b) => a.sortOrder - b.sortOrder || a.code.localeCompare(b.code));
+        let why: string | null = null, code = "", anyApproved = false;
+        for (const st of wanted) {
+          const pair = source ? ownPair(p.id, prevDate(date), source.shiftTypeId, st.id) : null;
+          if (!pair && !waited) continue;
+          const approved = foldFor(p.id, date).contributing.some((c) => c.kind === "REQUEST_SHIFT" && c.status === "approved" && c.shiftTypeIds.includes(st.id));
+          code = st.code;
+          anyApproved = approved;
+          why = pair?.mode === "approve" && !pair.nextApproved
+            ? `it comes right after a requested ${source!.code}, so it waits for approval`
+            : grant(p, date, st, source?.code ?? "shift", approved);
+          if (why === null) break;
+        }
+        if (why !== null) warnings.push(`${p.initials}: ${anyApproved ? "approved " : ""}request for ${code} on ${date} ${anyApproved ? "not placed" : "stays pending"} — ${why}`);
+      }
+    }
+  }
+  if (ownRequestsOn && requestList.length > 0) grantOwnNextDays();
 
   // ── Post-repair hours audit ──
   // Emit one warning per residual nonzero PP-hour deviation, AFTER the repair so

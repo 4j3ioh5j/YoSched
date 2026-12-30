@@ -8,6 +8,8 @@ import { formatClock, wallClock, zoneChoices } from "@/lib/time-zone";
 import { orderSpecialColumns, specialColumnKey } from "@/lib/special-columns";
 import { loadUdWidthSnapshot, UD_WIDTH_SNAPSHOT_KEY, type UdWidthSnapshot } from "@/lib/ud-width-snapshot";
 import { followAvoidsChanged, type FollowAvoidData } from "@/lib/follow-avoids";
+import { buildFollowRuleMap } from "@/lib/follow-rules";
+import { ownRequestSettingApplies, parseOwnRequestMode } from "@/lib/own-request-next-day";
 import { saveErrorMessage } from "@/lib/stale-client";
 import { activationAlreadyCommitted, type CommittedActivation } from "@/lib/activation-retry";
 import { appliedDiff, undoList, type ListApplied } from "@/lib/eligibility-undo";
@@ -124,6 +126,7 @@ type ShiftType = {
   shareFewDaysFirst?: boolean;
   shareExtraRequestsTie?: boolean;
   singleForHours?: boolean;
+  ownRequestsOverNext?: string; // card #1303: "no" | "approve" | "auto"
   minGapDays?: number | null; // card #260
   minGapStrength?: string; // "rule" | "preference"
   ignoresWorkingDays: boolean;
@@ -1335,6 +1338,7 @@ function ShiftTypesSection({ shifts, onShiftsChange: setShifts, pushUndo, initia
         shareFewDaysFirst: created.shareFewDaysFirst ?? false,
         shareExtraRequestsTie: created.shareExtraRequestsTie ?? false,
         singleForHours: created.singleForHours ?? false,
+        ownRequestsOverNext: created.ownRequestsOverNext ?? "no",
         minGapDays: created.minGapDays ?? null,
         minGapStrength: created.minGapStrength ?? "preference",
         ignoresWorkingDays: created.ignoresWorkingDays ?? false,
@@ -1589,6 +1593,28 @@ function ShiftTypesSection({ shifts, onShiftsChange: setShifts, pushUndo, initia
                 state={requiredFollowerState}
                 onChange={setRequiredFollowerState}
               />
+              {ownRequestSettingApplies({
+                shiftOf: (id) => shifts.find((s) => s.id === id),
+                followMap: buildFollowRuleMap(followRuleState.enabled ? [
+                  ...(followRuleState.allowOffShifts ? [{ sourceShiftId: editingShift.id, allowedShiftId: null, allowOffShifts: true, mode: followRuleState.mode }] : []),
+                  ...[...followRuleState.checkedIds].map((id) => ({ sourceShiftId: editingShift.id, allowedShiftId: id, allowOffShifts: false, mode: followRuleState.mode })),
+                ] : []),
+                followerOf: () => requiredFollowerState.enabled && requiredFollowerState.followerShiftId
+                  ? { shiftId: requiredFollowerState.followerShiftId, scope: requiredFollowerState.scope } : undefined,
+              }, editingShift.id) && (
+                <FieldRow label="The person's own requests can override this" description="For someone who asked for this shift and also for a working shift the day after: may they give up their own day off? Automatically: the scheduler places both when nobody else is affected, and may drop one or two of that person's own unrequested days to keep their hours. Only when I approve: the second day stays pending until you approve it.">
+                  <select
+                    disabled={!canEdit}
+                    value={parseOwnRequestMode(editingShift.ownRequestsOverNext)}
+                    onChange={(e) => updateField(editingShift.id, "ownRequestsOverNext", e.target.value)}
+                    className="bg-slate-700 border border-slate-600 rounded px-2 py-1 text-sm disabled:opacity-50"
+                  >
+                    <option value="no">No</option>
+                    <option value="approve">Only when I approve</option>
+                    <option value="auto">Automatically</option>
+                  </select>
+                </FieldRow>
+              )}
             </div>
 
             <div className="px-6 py-4 border-t border-slate-700">

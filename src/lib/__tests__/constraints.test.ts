@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { checkCellWarnings, checkDayStaffing, checkStaffPPHours, type Warning } from "../constraints";
+import type { ScheduleRequestData } from "../schedule-requests";
 import { buildFollowRuleMap, type FollowRuleRow } from "../follow-rules";
 
 function makeShiftType(id: string, code: string, overrides: Record<string, unknown> = {}) {
@@ -147,6 +148,27 @@ describe("checkCellWarnings", () => {
         allStaff, holidaySet, staffingMins, followRuleMap,
       });
       expect(w.some((w) => w.type === "post-shift" && w.message.includes("tomorrow"))).toBe(true);
+    });
+
+    it("no warning when both days were asked for and approved, and the shift's setting allows it (card #1303)", () => {
+      const req = (date: string, id: string, status: "approved" | "pending" = "approved") =>
+        ({ id: `r-${date}`, staffId: "p1", kind: "REQUEST_SHIFT", strength: "hard", shiftTypeIds: [id], startDate: date, endDate: date, status }) as unknown as ScheduleRequestData;
+      const both = [req("2025-05-12", "st-call"), req("2025-05-13", "st-or")];
+      const warned = (o: { mode?: string; requests?: ScheduleRequestData[]; followers?: { sourceShiftId: string; followerShiftId: string; scope: string }[] | null }) => {
+        const types = new Map([...stMap].map(([k, v]) => [k, k === "st-call" ? { ...v, ownRequestsOverNext: o.mode ?? "approve" } : v]));
+        const cells = { "p1:2025-05-12": { shiftTypeId: "st-call", code: "CALL" }, "p1:2025-05-13": { shiftTypeId: "st-or", code: "OR" } };
+        return Object.entries(cells).map(([k, c]) => checkCellWarnings({
+          staffId: "p1", date: k.slice(3), shiftTypeId: c.shiftTypeId, staff, shiftTypeMap: types, assignmentMap: makeAssignmentMap(cells),
+          allStaff, holidaySet, followRuleMap, scheduleRequests: o.requests ?? both, requiredFollowers: o.followers === null ? undefined : o.followers ?? [],
+        }).some((w) => w.type === "post-shift"));
+      };
+      expect(warned({})).toEqual([false, false]);
+      expect(warned({ mode: "auto" })).toEqual([false, false]);
+      expect(warned({ mode: "no" })).toEqual([true, true]);
+      expect(warned({ requests: [both[0]] })).toEqual([true, true]);
+      expect(warned({ requests: [both[0], req("2025-05-13", "st-or", "pending")] })).toEqual([true, true]);
+      expect(warned({ followers: [{ sourceShiftId: "st-call", followerShiftId: "st-admin", scope: "each_day" }] })).toEqual([true, true]);
+      expect(warned({ followers: null })).toEqual([true, true]); // unknown: the warning stays
     });
 
     it("no follow-rule warnings when followRuleMap not provided", () => {

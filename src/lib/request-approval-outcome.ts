@@ -28,9 +28,12 @@
 import { countedHoursFn, targetFor, type AutoScheduleInput, type ScheduleShiftType } from "./auto-scheduler";
 import { couldWorkOn, excessLeaveDays } from "./leave-policy";
 import { applyScenario, freesForRing, pinHardLegality, type ScenarioFree, type ScenarioPin, type ScenarioPinRejection } from "./scenario";
-import { buildDayCapLookup, type DayCapLookup } from "./day-cap";
+import { buildDayCapLookup, dayKeyOf, type DayCapLookup } from "./day-cap";
 import { dayCapViolations } from "./max-per-day";
 import { buildFollowRuleMap, isShiftAllowedAfter } from "./follow-rules";
+import { giveUpChoices, ownRequestPair, type OwnRequestRules } from "./own-request-next-day";
+import { buildHolidayGroups } from "./holiday-rules";
+import { matchesWhen, standingToWhen } from "./recurrence";
 import { availableForShift, type PayPeriodRange } from "./availability";
 import { getWindowBounds, checkMinimumTargetMet, isAtRollingMaximum } from "./shift-eligibility";
 import { targetPayPeriods } from "./shift-balance";
@@ -213,6 +216,16 @@ function buildApprovalVerifier(
     if (f) followerBySource.set(r.sourceShiftId, { follower: f, scope: r.scope });
   }
   const followMap = buildFollowRuleMap(input.followRules ?? []);
+  // Card #1303: a shift whose day off the person's own requests may give up. Approving is the department's yes, so
+  // "Only when I approve" and "Automatically" count alike here.
+  const ownRules: OwnRequestRules = {
+    shiftOf: (id) => stById.get(id),
+    followMap,
+    followerOf: (id) => { const f = followerBySource.get(id); return f && { shiftId: f.follower.id, scope: f.scope }; },
+  };
+  const pairRequests = [...requests, ...(input.edgeRequests ?? []).filter((r) => r.id !== reqId)];
+  const ownPair = (staffId: string, date: string, sourceId: string, nextId: string): boolean =>
+    ownRequestPair(ownRules, pairRequests, pendingMode, staffId, date, sourceId, shiftDate(date, 1), nextId) !== null;
 
   // ── G. verify the written grid, rule by rule ──
   function verify(W: Map<string, Cell>, writes: ApprovalWrite[]): string | null {
@@ -264,12 +277,14 @@ function buildApprovalVerifier(
       if (!w.shiftTypeId) continue;
       const ini = initialsOf(w.staffId);
       const prev = W.get(keyOf(w.staffId, shiftDate(w.date, -1)));
-      if (prev && !isShiftAllowedAfter(followMap, prev.shiftTypeId, w.shiftTypeId, isOff(w.shiftTypeId))) {
+      if (prev && !isShiftAllowedAfter(followMap, prev.shiftTypeId, w.shiftTypeId, isOff(w.shiftTypeId))
+        && !ownPair(w.staffId, shiftDate(w.date, -1), prev.shiftTypeId, w.shiftTypeId)) {
         return `${codeOf(w.shiftTypeId)} cannot follow ${codeOf(prev.shiftTypeId)} for ${ini} on ${dayLabel(w.date)}`;
       }
       const nd = shiftDate(w.date, 1);
       const next = W.get(keyOf(w.staffId, nd));
-      if (next && !isShiftAllowedAfter(followMap, w.shiftTypeId, next.shiftTypeId, isOff(next.shiftTypeId))) {
+      if (next && !isShiftAllowedAfter(followMap, w.shiftTypeId, next.shiftTypeId, isOff(next.shiftTypeId))
+        && !ownPair(w.staffId, w.date, w.shiftTypeId, next.shiftTypeId)) {
         return `${codeOf(next.shiftTypeId)} cannot follow ${codeOf(w.shiftTypeId)} for ${ini} on ${dayLabel(nd)}`;
       }
     }
@@ -285,7 +300,8 @@ function buildApprovalVerifier(
       if (!runEnd) continue;
       const F = spec.follower;
       // A work follower must be there; an off/leave follower is satisfied by any non-working next day.
-      const satisfied = next?.shiftTypeId === F.id || (!isWorkingShift(F) && (!next || isAway(next.shiftTypeId)));
+      const satisfied = next?.shiftTypeId === F.id || (!isWorkingShift(F) && (!next || isAway(next.shiftTypeId)))
+        || (!!next && ownPair(staffId, date, cell.shiftTypeId, next.shiftTypeId)); // card #1303
       if (!satisfied) return `a required ${F.code} after ${st.code} is missing for ${initialsOf(staffId)} on ${dayLabel(nd)}`;
     }
 
@@ -370,7 +386,7 @@ function buildApprovalVerifier(
   return {
     stById, staffById, codeOf, initialsOf, isOff, isAway, isWorkingShift, ppRanges, pendingMode, holidaySet, capOf,
     dateSet, names, offShiftId, approved, approvedCovering, heldDayOff, baseline, contextMap, knownDates, base, isNW,
-    followerBySource, followMap, verify,
+    followerBySource, followMap, ownPair, verify,
   };
 }
 
@@ -405,8 +421,8 @@ export function decideApproval(
   const V = buildApprovalVerifier(input, requests, context, coveredKeys, req.id);
   const {
     stById, staffById, codeOf, initialsOf, isOff, isAway, isWorkingShift, holidaySet, capOf,
-    dateSet, names, approvedCovering, heldDayOff, baseline, contextMap, base, isNW,
-    followerBySource, verify,
+    dateSet, names, offShiftId, approvedCovering, heldDayOff, baseline, contextMap, base, isNW,
+    followerBySource, ownPair, verify,
   } = V;
 
 
@@ -538,6 +554,7 @@ export function decideApproval(
         return fail("outside the scheduling range");
       }
       const cell = w0.get(k);
+      if (cell && ownPair(req.staffId, shiftDate(fd, -1), placement, cell.shiftTypeId)) continue; // card #1303: no day off owed
       if (cell?.shiftTypeId === F.id) {
         // Already holds the follower: pin the same value so no free can take it.
         if (!pinnedKeys.has(k)) { pins.push({ staffId: req.staffId, date: fd, shiftTypeId: F.id, away: isAway(F.id) }); pinnedKeys.add(k); }
@@ -579,6 +596,62 @@ export function decideApproval(
     const freeable = holders.filter((h) => !isNF(h.staffId, h.date));
     for (const h of freeable) frees0.set(keyOf(h.staffId, h.date), { staffId: h.staffId, date: h.date });
   }
+
+  // ── Card #1303: the hours of a pair of requested days ──
+  // The second day replaces a day off, so it may take the person over their hours. Then one or two of their OWN days
+  // that nobody asked for go: the hour-filling shift, placed by the scheduler, tied to nothing, on a day that can
+  // spare it. The whole result is verified again; when nothing fits the approval stands, as ever, with a warning.
+  const hoursOf = countedHoursFn(input);
+  const makeRoom = (W: Map<string, Cell>, writes: ApprovalWrite[]): { writes: ApprovalWrite[]; warnings: string[] } => {
+    const isPair = (d: string): boolean => {
+      const a = W.get(keyOf(req.staffId, d)), b = W.get(keyOf(req.staffId, shiftDate(d, 1)));
+      return !!a && !!b && ownPair(req.staffId, d, a.shiftTypeId, b.shiftTypeId);
+    };
+    const pairDays = covered.filter((d) => isPair(d) || isPair(shiftDate(d, -1)));
+    const fill = input.shiftTypes.find((s) => s.isFillShift);
+    const warnings: string[] = [];
+    const mine = input.standingCommitments.filter((c) => c.staffId === req.staffId);
+    const groupSlots = new Set(buildHolidayGroups(input.holidays, input.holidayRules ?? [], input.dates[0], input.dates[input.dates.length - 1])
+      .flatMap((g) => g.slots.map((x) => `${x.shiftTypeId}:${x.date}`)));
+    for (const pp of input.payPeriods.filter((p) => pairDays.some((d) => d >= p.startDate && d <= p.endDate))) {
+      const days = input.dates.filter((d) => d >= pp.startDate && d <= pp.endDate);
+      const hoursIn = (G: Map<string, Cell>) => days.reduce((n, d) => {
+        const c = G.get(keyOf(req.staffId, d));
+        return c ? n + hoursOf(req.staffId, c.shiftTypeId, d) : n;
+      }, 0);
+      const target = targetFor(requester, pp), before = hoursIn(base), after = hoursIn(W);
+      if (!(target > 0) || after <= target || after <= before) continue;
+      const spare = days.filter((d) => {
+        const k = keyOf(req.staffId, d), cell = baseline.get(k);
+        if (!fill || !cell || cell.isLocked || cell.source !== "auto" || cell.shiftTypeId !== fill.id) return false;
+        if (pinnedKeys.has(k) || W.get(k)?.shiftTypeId !== fill.id || writes.some((w) => keyOf(w.staffId, w.date) === k)) return false;
+        if (requests.some((r) => r.staffId === req.staffId && coversDate(r, d))) return false;
+        if (mine.some((c) => c.shiftTypeId === fill.id && matchesWhen(standingToWhen(c), d, input.payPeriods))) return false;
+        if (fill.weekendPaired || followerBySource.has(fill.id) || groupSlots.has(`${fill.id}:${d}`)) return false;
+        const prev = W.get(keyOf(req.staffId, shiftDate(d, -1)));
+        if (prev && followerBySource.get(prev.shiftTypeId)?.follower.id === fill.id) return false;
+        const need = input.staffingRequirements.find((r) => r.shiftTypeId === fill.id && r.dayKey === dayKeyOf(d, holidaySet))?.minCount ?? 0;
+        return input.staff.filter((s) => W.get(keyOf(s.id, d))?.shiftTypeId === fill.id).length > need;
+      });
+      const choices = giveUpChoices(spare.map((d) => ({ date: d, hours: hoursOf(req.staffId, fill!.id, d) })), { before, after, target });
+      const picked = choices.find((dates) => {
+        const freed = dates.map((d): ApprovalWrite => ({ staffId: req.staffId, date: d, shiftTypeId: offShiftId, source: "auto" }));
+        const G = new Map(W);
+        for (const f of freed) {
+          if (f.shiftTypeId === null) G.delete(keyOf(f.staffId, f.date));
+          else G.set(keyOf(f.staffId, f.date), { shiftTypeId: f.shiftTypeId, isLocked: false, source: "auto" });
+        }
+        if (verify(G, [...writes, ...freed]) !== null) return false;
+        writes = [...writes, ...freed];
+        W = G;
+        return true;
+      });
+      if (picked && picked.length > 0) warnings.push(`${requester.initials}: ${codeOf(fill!.id)} on ${[...picked].sort().map(dayLabel).join(" and ")} given up to make room`);
+      const now = hoursIn(W);
+      if (now > target) warnings.push(`${requester.initials}: ${now - target}h over their target in the pay period from ${dayLabel(pp.startDate)}`);
+    }
+    return { writes, warnings };
+  };
 
   // ── F. the ladder ──
   const ceiling = policy === "flag" ? 0 : policy === "resolve-day" ? 1 : 2;
@@ -645,7 +718,10 @@ export function decideApproval(
       else W.set(k, { shiftTypeId: w.shiftTypeId, isLocked: baseline.get(k)?.isLocked ?? false, source: w.source });
     }
     const reason = verify(W, writes);
-    if (reason === null) return { ok: true, writes, warnings: outcome.softWarnings, ring };
+    if (reason === null) {
+      const room = makeRoom(W, writes);
+      return { ok: true, writes: room.writes, warnings: [...outcome.softWarnings, ...room.warnings], ring };
+    }
     lastReason = reason;
   }
   return impossible(lastReason ?? `no legal re-arrangement within the ${ceiling >= 2 ? "pay period" : "day"}`);

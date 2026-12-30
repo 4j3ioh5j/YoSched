@@ -1,3 +1,4 @@
+import { ownRequestFieldError } from "./own-request-next-day";
 import { shareFieldsError } from "./shift-share-link";
 import { normalizeSpreadGroup, spreadGroupError } from "./spread-groups";
 // Shared by the shift-type PUT and the activation POST (card #75).
@@ -12,6 +13,7 @@ export const SHIFT_TYPE_EDITABLE_FIELDS = [
   "schedulePriority", "isOffShift", "isFillShift", "weekendPaired", "holidayWeekendPaired", "spreadOverMonth", "spreadGroup", "evenAcrossMonths",
   "shareLimit", "shareWithShiftId", "shareRequestsOver", "pairedWeekendCount", // card #1261
   "shareAllDays", "sharePreferredFirst", "shareFewDaysFirst", "shareExtraRequestsTie", "singleForHours", // card #1266
+  "ownRequestsOverNext", // card #1303
   "minGapDays", "minGapStrength",
   "ignoresWorkingDays", "autoSchedulable", "hotkey", "dedicatedColumn",
   "boldOnSchedule",
@@ -45,7 +47,7 @@ export function minGapError(data: Record<string, unknown>): string | null {
 // Card #854: one check for every shift write (PUT, create, the activation save), and the stored
 // form of the fields that are normalized on the way in.
 export function shiftFieldsError(data: Record<string, unknown>): string | null {
-  return minGapError(data) ?? spreadGroupError(data) ?? shareFieldsError(data);
+  return minGapError(data) ?? spreadGroupError(data) ?? shareFieldsError(data) ?? ownRequestFieldError(data);
 }
 
 /** Normalizes, in place, the fields of an (already checked) update that have a stored form. */

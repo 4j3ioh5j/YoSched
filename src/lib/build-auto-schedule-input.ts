@@ -168,6 +168,7 @@ export async function buildAutoScheduleInput(
     requiredFollowers,
     autoGenFactors,
     followAvoids,
+    edgeRequestRows,
   ] = await Promise.all([
     db.staff.findMany({ where: { isActive: true }, include: { employmentType: true } }),
     db.shiftType.findMany(),
@@ -211,6 +212,17 @@ export async function buildAutoScheduleInput(
     db.requiredFollower.findMany(),
     db.autoGenFactor.findMany({ orderBy: { sortOrder: "asc" } }),
     db.shiftFollowAvoid.findMany(), // card #177: soft "avoid B after A"
+    // Card #1303: requests that end the day before the range or start the day after it.
+    db.scheduleRequest.findMany({
+      where: {
+        status: { in: ["approved", "pending"] },
+        kind: "REQUEST_SHIFT",
+        OR: [
+          { endDate: addDaysUtc(effectiveStart, -1) },
+          { startDate: addDaysUtc(effectiveEnd, 1) },
+        ],
+      },
+    }),
   ]);
 
   const payPeriods = allPayPeriods;
@@ -513,6 +525,7 @@ export async function buildAutoScheduleInput(
       shareFewDaysFirst: st.shareFewDaysFirst,
       shareExtraRequestsTie: st.shareExtraRequestsTie,
       singleForHours: st.singleForHours,
+      ownRequestsOverNext: st.ownRequestsOverNext, // card #1303
       minGapDays: st.minGapDays ?? null,
       minGapStrength: st.minGapStrength,
       ignoresWorkingDays: st.ignoresWorkingDays,
@@ -633,6 +646,7 @@ export async function buildAutoScheduleInput(
     })),
     followAvoids: followAvoids.map((r) => ({ sourceShiftId: r.sourceShiftId, avoidShiftId: r.avoidShiftId })),
     scheduleRequests: scheduleRequests.map(requestData),
+    edgeRequests: edgeRequestRows.map(requestData), // card #1303
     requiredFollowers: requiredFollowers.map((r) => ({
       sourceShiftId: r.sourceShiftId,
       followerShiftId: r.followerShiftId,

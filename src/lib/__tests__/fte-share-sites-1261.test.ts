@@ -32,7 +32,7 @@ const SITES: Record<string, [text: string, count?: number][]> = {
     ["repairSet(A.id, next, spec.follower,"],
     ["repairSet(to.id, d, S,"], // card #1267: except for whoever is short of a hard minimum, which beats the share
   ],
-  "a request: an approved one stands, a pending one as shareRequestsOver says": [["assign(staff.id, date, st, `Approved shift request:", 2]],
+  "a request: an approved one stands, a pending one as shareRequestsOver says": [["assign(staff.id, date, st, `Approved shift request:", 2], ["assign(p.id, date, st, `Requested ${st.code} after a requested"]],
   "a required follower: judged with the shift that brings it (shareChanges)": [["assign(staffId, next, spec.follower,"]],
   "a trade of two days of one shift: nobody's count changes": [["grid.set(kA2, { ...cA })"], ["grid.set(kB1, { ...cB })"]],
   "always stands: set by hand, leave, or a day off": [

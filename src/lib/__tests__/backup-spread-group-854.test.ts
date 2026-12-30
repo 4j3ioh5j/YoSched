@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { validatePayload, type Catalog, type BackupPayload } from "@/lib/backup/tables";
 
-const HOW = ["shareAllDays", "sharePreferredFirst", "shareFewDaysFirst", "shareExtraRequestsTie", "singleForHours"]; // card #1266
+const HOW = ["shareAllDays", "sharePreferredFirst", "shareFewDaysFirst", "shareExtraRequestsTie", "singleForHours", "ownRequestsOverNext"]; // cards #1266, #1303
 const catalog: Catalog = [
   { name: "groups", columns: [{ name: "id", nullable: false, hasDefault: false }, { name: "permissions", nullable: false, hasDefault: true }], fks: [], uniques: [] },
   { name: "users", columns: [{ name: "id", nullable: false, hasDefault: false }, { name: "groupId", nullable: false, hasDefault: false }, { name: "isActive", nullable: false, hasDefault: true }], fks: [{ columns: ["groupId"], refTable: "groups", refColumns: ["id"] }], uniques: [] },
@@ -34,7 +34,7 @@ const payload = (withNew: boolean): BackupPayload => ({
   tables: {
     groups: [{ id: "g1", permissions: ["users:edit", "groups:edit", "data:backup"] }],
     users: [{ id: "u1", groupId: "g1", isActive: true }],
-    shift_types: [{ id: "st-orc", spreadOverMonth: true, ...(withNew ? { spreadGroup: "ORC only", shareLimit: true, shareWithShiftId: "st-gone", shareRequestsOver: false, pairedWeekendCount: 2, shareAllDays: true, singleForHours: true } : {}) }],
+    shift_types: [{ id: "st-orc", spreadOverMonth: true, ...(withNew ? { spreadGroup: "ORC only", shareLimit: true, shareWithShiftId: "st-gone", shareRequestsOver: false, pairedWeekendCount: 2, shareAllDays: true, singleForHours: true, ownRequestsOverNext: "auto" } : {}) }],
     scheduling_preferences: [{ id: "default", spreadRadiusDays: 14, ...(withNew ? { spreadMixGapDays: 5, requestsBeatWeekdays: true } : {}) }],
   },
 });
@@ -63,7 +63,11 @@ describe("backups and spacing groups (card #854)", () => {
   });
   it("card #1266's migration gives its columns defaults that mean off", () => {
     const sql = readFileSync(path.join(__dirname, "../../../prisma/migrations/20270111000000_fte_month_share_1266/migration.sql"), "utf8");
-    expect(sql.match(/^ALTER TABLE .*$/gm)).toEqual(HOW.map((c) => `ALTER TABLE "shift_types" ADD COLUMN "${c}" BOOLEAN NOT NULL DEFAULT false;`));
+    expect(sql.match(/^ALTER TABLE .*$/gm)).toEqual(HOW.filter((c) => c !== "ownRequestsOverNext").map((c) => `ALTER TABLE "shift_types" ADD COLUMN "${c}" BOOLEAN NOT NULL DEFAULT false;`));
+  });
+  it("card #1303's migration gives its column a default that means no", () => {
+    const sql = readFileSync(path.join(__dirname, "../../../prisma/migrations/20270112000000_own_requests_over_next_1303/migration.sql"), "utf8");
+    expect(sql.match(/^ALTER TABLE .*$/gm)).toEqual([`ALTER TABLE "shift_types" ADD COLUMN "ownRequestsOverNext" TEXT NOT NULL DEFAULT 'no';`]);
   });
   it("the restore inserts only the columns each row carries", () => {
     const engine = readFileSync(path.join(__dirname, "../backup/engine.ts"), "utf8");

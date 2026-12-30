@@ -120,6 +120,9 @@ model ShiftType {
   shareFewDaysFirst     Boolean @default(false)
   shareExtraRequestsTie Boolean @default(false)
   singleForHours        Boolean @default(false)
+  // Card #1303: "no" | "approve" | "auto" — may the person's own requests give up the day off owed after this shift?
+  // Read only through src/lib/own-request-next-day.ts (an unknown value is "no").
+  ownRequestsOverNext   String  @default("no")
   spreadOverMonth    Boolean  @default(false) // card #178: for each person, marked shifts are spread across the weeks (within their spacing group)
   spreadGroup        String   @default("") // card #854: the spacing group of a marked shift ('' = Main; key = trimmed, case-blind; see src/lib/spread-groups.ts)
   minGapDays         Int? // card #260: at least N days between two of this shift for one person (null = off)

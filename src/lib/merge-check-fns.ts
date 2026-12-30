@@ -38,7 +38,8 @@ export function serverCheckFns(auto: AutoScheduleInput): Pick<SoftCheckInput, "c
       if (!p || !cell) return [];
       return checkCellWarnings({
         staffId, date, shiftTypeId: cell.shiftTypeId, staff: p, shiftTypeMap, assignmentMap: map, allStaff: staff, holidaySet, followRuleMap,
-        scheduleRequests: approved.filter((r) => r.staffId === staffId),
+        scheduleRequests: [...approved, ...(auto.edgeRequests ?? []).filter((r) => r.status === "approved")].filter((r) => r.staffId === staffId),
+        requiredFollowers: auto.requiredFollowers ?? [], // card #1303
       }).map((w) => w.message);
     },
     dayCheck: (date, map: GridMap) =>

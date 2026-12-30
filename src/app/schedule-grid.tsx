@@ -207,6 +207,8 @@ type ShiftType = {
   countsTowardFte: boolean;
   hotkey?: string | null;
   dedicatedColumn?: boolean;
+  weekendPaired?: boolean;
+  ownRequestsOverNext?: string; // card #1303
   boldOnSchedule?: boolean;
   printBackgroundColor?: string | null;
 };
@@ -305,6 +307,7 @@ type Props = {
   /** Card #222: the shifts Equity Factors track, in Settings order (the hover's shift lines). */
   equityShiftCodes?: string[];
   followRules?: FollowRuleRow[];
+  requiredFollowers?: { sourceShiftId: string; followerShiftId: string; scope: string }[]; // card #1303
   countColumns?: { id?: string; label: string; shiftTypeIds: string[] }[];
   /** Card #300: admin-set order of the special columns ("agg:<id>" | "ded:<id>" | "count:<id>"); null = built-in. */
   specialColumnOrder?: string[] | null;
@@ -539,6 +542,7 @@ export function ScheduleGrid({
   fairnessAverages,
   equityShiftCodes,
   followRules,
+  requiredFollowers,
   countColumns = [],
   specialColumnOrder = null,
   printColumnRules = [],
@@ -1706,6 +1710,7 @@ export function ScheduleGrid({
           holidaySet,
           followRuleMap,
           scheduleRequests: approvedRequests,
+        requiredFollowers,
         });
         if (warnings.length > 0) {
           map.set(`${p.id}:${date}`, warnings);
@@ -1713,7 +1718,7 @@ export function ScheduleGrid({
       }
     }
     return map;
-  }, [dates, staff, effectiveAssignmentMap, shiftTypeMap, holidaySet, followRuleMap, approvedRequests]);
+  }, [dates, staff, effectiveAssignmentMap, shiftTypeMap, holidaySet, followRuleMap, approvedRequests, requiredFollowers]);
 
   // Compute per-day staffing warnings
   const dayWarnings = useMemo(() => {
@@ -4317,13 +4322,14 @@ export function ScheduleGrid({
         holidaySet,
         followRuleMap,
         scheduleRequests: approvedRequests,
+        requiredFollowers,
       });
       if (warnings.length > 0) {
         result.set(st.id, warnings);
       }
     }
     return result;
-  }, [picker, staffMap, shiftTypes, shiftTypeMap, assignmentMap, staff, holidaySet, followRuleMap, approvedRequests]);
+  }, [picker, staffMap, shiftTypes, shiftTypeMap, assignmentMap, staff, holidaySet, followRuleMap, approvedRequests, requiredFollowers]);
 
   // Selection count for picker header
   const selectionCount = selection.size;

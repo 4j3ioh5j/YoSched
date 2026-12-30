@@ -145,6 +145,7 @@ export default async function Settings() {
           shareFewDaysFirst: st.shareFewDaysFirst,
           shareExtraRequestsTie: st.shareExtraRequestsTie,
           singleForHours: st.singleForHours,
+          ownRequestsOverNext: st.ownRequestsOverNext, // card #1303
           minGapDays: st.minGapDays,
           minGapStrength: st.minGapStrength,
           ignoresWorkingDays: st.ignoresWorkingDays,
