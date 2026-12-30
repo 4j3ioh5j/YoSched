@@ -11,7 +11,7 @@ import { buildHolidayGroups, type HolidayRuleSpec, type HolidayGroup, type Holid
 import { couldWorkOn, excessLeaveDays, type LeavePolicy } from "./leave-policy";
 import { parseHoursPolicy, type HoursPolicy } from "./autogen-hours-policy";
 import { tallyBalances, sharesOf, spacingLoad, spacingChange, addDays, targetPayPeriods, type BalanceTally } from "./shift-balance";
-import { isOverShare, raisesExcess, ShareLedger, type CellChange } from "./fte-share";
+import { addsLoad, isOverShare, raisesExcess, ShareLedger, type CellChange } from "./fte-share";
 import { shareGroupIds, shiftGroupSize } from "./shift-share-link";
 import { spreadGroupKey } from "./spread-groups";
 import { closingPairBlock, secondDayHolders, type ClosingCell, type ClosingInput, type ClosingWorld } from "./closing-weekend";
@@ -2287,9 +2287,12 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
   // month is filled. Card #1264: the share is a goal. It ranks people, and it refuses a placement that would
   // leave someone a whole shift or more over (overShare) only while nothing else asks for that placement: not
   // when their hours need it (needsForHours, shareWaived), and not on the paths that say `overShare: true`.
-  // Each calendar month of the run has its own balance: its days, and what carries over from before it. The
-  // days of the next month that come along with a whole pay period never add to this month's share.
-  type ShareLoad = { ids: ReadonlySet<string>; months: ReadonlyMap<string, ShareLedger> };
+  // Each calendar month of the run has its own balance over its own days. The days of the next month that come
+  // along with a whole pay period never add to this month's share.
+  // Card #1301: earlier months only break ties. `months` (the month alone) decides everything; `full` (the same
+  // month and all days since shiftBalanceFrom) is read to rank people the month leaves level (rankShares), and to see
+  // that a shift traded across a month's end inside the run is no extra one: a month refuses only what adds to the total.
+  type ShareLoad = { ids: ReadonlySet<string>; months: ReadonlyMap<string, ShareLedger>; full: ReadonlyMap<string, ShareLedger> };
   let shareLoads: Map<string, ShareLoad> | null = null; // by limited shift; one load for linked shifts
   function buildShareLoads(): Map<string, ShareLoad> {
     const out = new Map<string, ShareLoad>();
@@ -2315,8 +2318,10 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
         requested: (staffId: string, date: string, stId: string) => tie.has(stId) && requestedShift(staffId, date, stId),
         ownNumber: (staffId: string, month: string) => ownMinimumIn(staffId, ids, month),
       };
-      const months = new Map(spans.map(({ month, fixed, days }) => [month, new ShareLedger({ shifts, staffIds: activeIds, cal, fixed, days, month, extra })] as const));
-      for (const x of ids) if (limitedIds.has(x)) out.set(x, { ids, months });
+      const inMonth = (month: string) => (d: string) => monthOf(d) === month;
+      const months = new Map(spans.map(({ month, fixed, days }) => [month, new ShareLedger({ shifts, staffIds: activeIds, cal, fixed: fixed.filter(inMonth(month)), days: days.filter(inMonth(month)) })] as const));
+      const full = new Map(spans.map(({ month, fixed, days }) => [month, new ShareLedger({ shifts, staffIds: activeIds, cal, fixed, days, month, extra })] as const));
+      for (const x of ids) if (limitedIds.has(x)) out.set(x, { ids, months, full });
     }
     return out;
   }
@@ -2349,17 +2354,60 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     }
     return open > 0;
   }
-  /** The share's place in every ranking, lowest first. In brackets only where the shift says so (card #1266):
-   *  [own preferred minimum, own preferred maximum], [few days left], owed, [extra requests of earlier months]. */
-  function shareKeys(p: ScheduleStaff, st: ScheduleShiftType, date: string): number[] {
-    if (!limitedIds.has(st.id)) return [0, 0, 0, 0, 0];
+  /** What a shift may put before the share, lowest first, each only where the shift says so (card #1266):
+   *  [own preferred minimum, own preferred maximum, few days left]. */
+  function shareOwn(p: ScheduleStaff, st: ScheduleShiftType, date: string): number[] {
+    if (!limitedIds.has(st.id)) return [0, 0, 0];
     return [
       st.sharePreferredFirst ? -getMinimumDeficit(p, st, date, "preference") : 0,
       st.sharePreferredFirst && isOverSoftMaximum(p, st, date) ? 1 : 0,
       st.shareFewDaysFirst && lastChance(p, st, date) ? -1 : 0,
-      shareBehind(p.id, st.id, date),
-      st.shareExtraRequestsTie ? shareLoadOf(st.id)?.months.get(monthOf(date))?.setAside(p.id) ?? 0 : 0,
     ];
+  }
+  /** Card #1301: one load in one calendar month, in shifts. `run`: got − owed this month; `carried`: the same for the
+   *  months before it; `aside`: their extra requests that no longer count (card #1266). */
+  type SharePart = { run: number; carried: number; aside: number };
+  /** `run` is owed only for the days up to `date` (see balanceBy); without a date, for the run's whole month. */
+  function sharePart(staffId: string, st: ScheduleShiftType, date?: string): SharePart {
+    const month = date ? monthOf(date) : balanceMonth, load = shareLoadOf(st.id);
+    const alone = load?.months.get(month), full = load?.full.get(month);
+    if (!alone || !full) return { run: 0, carried: 0, aside: 0 };
+    return {
+      run: date ? alone.balanceBy(staffId, date) : alone.balance(staffId),
+      carried: full.balance(staffId) - alone.balance(staffId),
+      aside: st.shareExtraRequestsTie ? full.setAside(staffId) : 0,
+    };
+  }
+  /**
+   * Card #1301: the share's place in every ranking, lowest first: [this month, earlier months, their extra requests,
+   * this month exactly]. People within evenBandCalls of the lowest are level this month, and only among them do
+   * earlier months count. `ahead`: whatever the caller ranks before the share; the lowest is taken among people
+   * equal on it. Each part is judged on its own, so the band stays a number of shifts, also for a group of days.
+   */
+  function rankShares(people: readonly { id: string; ahead: readonly (number | string)[]; parts: readonly SharePart[] }[]): Map<string, number[]> {
+    const lowest = new Map<string, number[]>();
+    const cohort = (x: { ahead: readonly (number | string)[] }) => x.ahead.map((v) => (typeof v === "number" ? Math.round(v * 1e6) + 0 : v)).join("|");
+    for (const x of people) {
+      const low = lowest.get(cohort(x));
+      lowest.set(cohort(x), x.parts.map((q, i) => Math.min(q.run, low?.[i] ?? Infinity)));
+    }
+    const band = Math.max(tuning.evenBandCalls - EPS, EPS);
+    return new Map(people.map((x) => {
+      const low = lowest.get(cohort(x))!, key = [0, 0, 0, 0];
+      x.parts.forEach((q, i) => {
+        const level = q.run < low[i] + band;
+        key[0] += level ? low[i] : q.run;
+        if (level) { key[1] += q.carried; key[2] += q.aside; }
+        key[3] += q.run;
+      });
+      return [x.id, key.map((n) => Math.round(n * 1e6) / 1e6)] as const;
+    }));
+  }
+  /** One shift on one day: shareOwn, then rankShares. `before`: what the caller ranks above both. */
+  function shareOrder(pool: readonly ScheduleStaff[], st: ScheduleShiftType, date: string | undefined, before: (p: ScheduleStaff) => readonly (number | string)[]): Map<string, number[]> {
+    const own = new Map(pool.map((p) => [p.id, date ? shareOwn(p, st, date) : []] as const));
+    const shares = rankShares(pool.map((p) => ({ id: p.id, ahead: [...before(p), ...own.get(p.id)!], parts: [sharePart(p.id, st, date)] })));
+    return new Map(pool.map((p) => [p.id, [...own.get(p.id)!, ...shares.get(p.id)!]] as const));
   }
   function cmpShareKeys(a: readonly number[], b: readonly number[]): number {
     for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > EPS) return a[i] - b[i];
@@ -2369,28 +2417,21 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     if (!limitedIds.has(stId)) return undefined;
     if (!shareLoads) {
       shareLoads = buildShareLoads();
-      const ledgers = [...new Set([...shareLoads.values()].flatMap((l) => [...l.months.values()]))];
+      const ledgers = [...new Set([...shareLoads.values()].flatMap((l) => [...l.months.values(), ...l.full.values()]))];
       grid.onChange = (date) => { for (const l of ledgers) l.touch(date); };
     }
     return shareLoads.get(stId);
-  }
-  /** The person's got − owed in the run's month for a limited shift's load (0 for any other shift). */
-  function shareBalance(staffId: string, stId: string): number {
-    return shareLoadOf(stId)?.months.get(balanceMonth)?.balance(staffId) ?? 0;
-  }
-  /** The same, owed only for the days up to `date`: the order in which people are picked for that day. */
-  function shareBehind(staffId: string, stId: string, date: string): number {
-    return shareLoadOf(stId)?.months.get(monthOf(date))?.balanceBy(staffId, date) ?? 0;
   }
   /** Would these cells for one person place a limited shift that takes them (further) over their share? */
   function overShare(staffId: string, changes: readonly CellChange[]): boolean {
     if (limitedIds.size === 0) return false;
     const seen = new Set<ShareLedger>();
     for (const [, date, to] of changes) {
-      const ledger = to === null ? undefined : shareLoadOf(to)?.months.get(monthOf(date)); // the month the shift falls in
-      if (!ledger || seen.has(ledger)) continue;
+      const load = to === null ? undefined : shareLoadOf(to), ledger = load?.months.get(monthOf(date)); // the month the shift falls in
+      if (!load || !ledger || seen.has(ledger)) continue;
       seen.add(ledger);
-      if (raisesExcess(ledger.balance(staffId), ledger.balanceWith(staffId, changes))) return true;
+      const full = load.full.get(monthOf(date))!;
+      if (raisesExcess(ledger.balance(staffId), ledger.balanceWith(staffId, changes)) && addsLoad(full.balance(staffId), full.balanceWith(staffId, changes))) return true;
     }
     return false;
   }
@@ -2469,16 +2510,17 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     return out.length > 0 ? out : eligible.filter((p) => canFillCoverageOverLimits(p, date, st));
   }
   /** Everyone's balance in every limited load and month now, for shareWorse. Empty without a limited shift. */
-  function shareSnapshot(): Map<string, number> {
-    const out = new Map<string, number>();
-    for (const stId of limitedIds) for (const [m, l] of shareLoadOf(stId)!.months) for (const id of activeIds) out.set(`${id}|${stId}|${m}`, l.balance(id));
+  function shareSnapshot(): Map<string, readonly [month: number, total: number]> {
+    const out = new Map<string, readonly [number, number]>();
+    for (const stId of limitedIds) for (const [m, l] of shareLoadOf(stId)!.months) for (const id of activeIds) out.set(`${id}|${stId}|${m}`, [l.balance(id), shareLoadOf(stId)!.full.get(m)!.balance(id)]);
     return out;
   }
   /** Has any of these people ended (further) over a share than in the snapshot? For repairs, which judge an end state. */
-  function shareWorse(before: ReadonlyMap<string, number>, ids: Iterable<string>): boolean {
+  function shareWorse(before: ReadonlyMap<string, readonly [month: number, total: number]>, ids: Iterable<string>): boolean {
     if (limitedIds.size === 0) return false;
     for (const id of ids) for (const stId of limitedIds) for (const [m, l] of shareLoadOf(stId)!.months) {
-      if (raisesExcess(before.get(`${id}|${stId}|${m}`) ?? 0, l.balance(id))) return true;
+      const [month, total] = before.get(`${id}|${stId}|${m}`) ?? [0, 0];
+      if (raisesExcess(month, l.balance(id)) && addsLoad(total, shareLoadOf(stId)!.full.get(m)!.balance(id))) return true;
     }
     return false;
   }
@@ -2487,8 +2529,10 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     if (!shareWaived) return 0;
     let rise = 0;
     for (const id of new Set(changes.map((c) => c[0]))) {
-      for (const l of new Set([...limitedIds].flatMap((x) => [...shareLoadOf(x)!.months.values()]))) {
-        rise += Math.max(0, Math.max(0, l.balanceWith(id, changes.filter((c) => c[0] === id))) - Math.max(0, l.balance(id)));
+      const mine = changes.filter((c) => c[0] === id);
+      for (const [months, full] of new Map([...limitedIds].map((x) => [shareLoadOf(x)!.months, shareLoadOf(x)!.full] as const))) for (const [m, l] of months) {
+        const more = Math.max(0, l.balanceWith(id, mine)) - Math.max(0, l.balance(id));
+        rise += Math.max(0, Math.min(more, full.get(m)!.balanceWith(id, mine) - full.get(m)!.balance(id)));
       }
     }
     return Math.round(rise * 1e6) / 1e6;
@@ -2879,7 +2923,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       }
       return n / shareWeight(p);
     };
-    const keyOf = (p: ScheduleStaff): number[] => {
+    const keyOf = (p: ScheduleStaff) => {
       let hard = 0, soft = 0, over = 0, av = 0, bias = 0, pref = 0, share = 0, mix = 0, spread = 0, carried = 0, hist = 0;
       for (const s of open) {
         const st = stById.get(s.shiftTypeId)!;
@@ -2900,18 +2944,22 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
           hist += historicalCount(p.id, st.code);
         }
       }
-      // Card #1261: for limited shifts, who is owed most comes right after hard minimums and requests.
-      const loads = new Map(open.filter((s) => limitedIds.has(s.shiftTypeId)).map((s) => [shareLoadOf(s.shiftTypeId)!, s] as const));
-      // Owed and set aside once per load; the person's own numbers and few days left for every day of the group.
-      const own = [0, 0, 0, 0, 0];
+      // Card #1261: for limited shifts, who is owed most comes right after hard minimums and requests. The person's own
+      // numbers and few days left count for every day of the group; the share once per load and calendar month.
+      const own = [0, 0, 0], parts = new Map<string, SharePart>();
       for (const s of open) {
         if (!limitedIds.has(s.shiftTypeId)) continue;
-        const once = loads.get(shareLoadOf(s.shiftTypeId)!) === s;
-        shareKeys(p, stById.get(s.shiftTypeId)!, s.date).forEach((n, i) => { if (i < 3 || once) own[i] += n; });
+        const st = stById.get(s.shiftTypeId)!, part = `${[...shareLoadOf(st.id)!.ids].sort().join()}|${monthOf(s.date)}`;
+        shareOwn(p, st, s.date).forEach((n, i) => { own[i] += n; });
+        if (!parts.has(part)) parts.set(part, sharePart(p.id, st, s.date));
       }
-      return [-hard, loads.size > 0 ? -bias : 0, ...own, -soft, over, av, -bias, -pref, share, mix, spread, carried, hist, seedTie(p.id)];
+      return {
+        id: p.id, ahead: [-hard, parts.size > 0 ? -bias : 0, ...own], parts: [...parts.values()],
+        rest: [-soft, over, av, -bias, -pref, share, mix, spread, carried, hist, seedTie(p.id)],
+      };
     };
-    const keys = new Map(pool.map((p) => [p.id, keyOf(p)] as const));
+    const rows = pool.map(keyOf), shares = rankShares(rows);
+    const keys = new Map(rows.map((x) => [x.id, [...x.ahead, ...shares.get(x.id)!, ...x.rest]] as const));
     return [...pool].sort((a, b) => cmpTuple(keys.get(a.id)!, keys.get(b.id)!));
   }
 
@@ -3082,7 +3130,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
         for (const p of pool) avoidOf.set(p.id, (datesFor(p) ?? [date]).reduce((n, d) => n + avoidedPairs(p.id, d, st.id), 0));
       }
       // Card #1261: a limited shift goes to whoever is owed most of its load (got − owed, lowest first).
-      const owedOf = limitedIds.has(st.id) ? new Map(pool.map((p) => [p.id, date ? shareKeys(p, st, date) : [shareBalance(p.id, st.id)]] as const)) : null;
+      const owedOf = limitedIds.has(st.id) ? shareOrder(pool, st, date, (p) => (date ? [-getMinimumDeficit(p, st, date, "rule"), -requestBias(p.id, date, st)] : [])) : null;
       pool.sort((a, b) => {
         if (date) {
           // Hard minimum deficit first — a staff who MUST reach a required minimum
@@ -5208,7 +5256,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
         if (next && !isShiftAllowedAfter(followMap, me.id, next.id, next.off)) return false;
         return true;
       }
-      type Before = { devs: Map<string, number>; cover: Map<string, number>; avail: Set<string>; gap: GapSnap | null; share: ReadonlyMap<string, number> };
+      type Before = { devs: Map<string, number>; cover: Map<string, number>; avail: Set<string>; gap: GapSnap | null; share: ReturnType<typeof shareSnapshot> };
       // Card #185: every active person's rules, hand-scheduled ones too — a trade that takes BC's
       // day off must not leave a hand-placed 'EF only when BC works' day standing alone.
       const condOwners = staff.filter((p) => p.isActive && p.availabilityRules.some((r) => r.conditionStaffId && r.conditionType));
@@ -5251,7 +5299,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
         // judged with removals included (a swap/move/drop that splits a stretch is refused).
         const gap: GapSnap | null = hardGapShifts.length ? { from: ppFrom, to: ppTo, pairs: new Map() } : null;
         let avail: Set<string> | null = null;
-        let share: Map<string, number> | null = null; // card #1261
+        let share: ReturnType<typeof shareSnapshot> | null = null; // card #1261
         beforeRepairWrite = (staffId, date) => {
           if (avail === null) avail = availBroken();
           if (share === null) share = shareSnapshot();
@@ -6348,7 +6396,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     refill: string[]; // dates that received a fill shift back
     over: boolean; // the move pushed the staffer further over target (only where coverage may)
     share: boolean; // card #1261: it takes them over their FTE share (only for an unmet minimum)
-    owed: number; // got − owed for a limited shift, before the move (0 otherwise)
+    owed: SharePart; // their share of a limited shift's load before the move (zeros otherwise)
   };
 
   // Which cells `p` must give up to take `st` on `date`, or null if a protected cell is in the way.
@@ -6393,7 +6441,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     const gapSnap = gapSnapshot([p.id], pp ? dates.filter((d) => d >= pp.startDate && d <= pp.endDate).concat(release, [date]) : [...release, date]);
     for (const d of release) releaseEngineCell(p.id, d);
     if (!isAvailable(p, date, st, { overShare: hasUnmetCoverageMinimum(date, st) })) return null;
-    const share = shareRefuses(p, st, [date]), owed = shareBehind(p.id, st.id, date);
+    const share = shareRefuses(p, st, [date]), owed = sharePart(p.id, st, date);
     assign(p.id, date, st, reason, step, confidence);
     placeEachDayFollower(p.id, date, st);
     const refill: string[] = [];
@@ -6468,9 +6516,10 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     }
     // Card #1261: the coverage tiers again (over the share comes before over the hours), then who is owed most.
     const tier = (x: RearrangePlan): number => (x.over ? 2 : x.share ? 1 : 0);
+    const shares = rankShares(plans.map(({ plan }) => ({ id: plan.staff.id, ahead: [tier(plan)], parts: [plan.owed] })));
     plans.sort((a, b) =>
       tier(a.plan) - tier(b.plan)
-      || (Math.abs(a.plan.owed - b.plan.owed) > EPS ? a.plan.owed - b.plan.owed : 0)
+      || cmpShareKeys(shares.get(a.plan.staff.id)!, shares.get(b.plan.staff.id)!)
       || a.plan.release.length - b.plan.release.length
       || a.plan.refill.length - b.plan.refill.length
       || b.deficit - a.deficit
@@ -6587,7 +6636,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       }
       const pp = findPPForDate(date);
       const cands = eligibleStaff(st, date).filter((p) => p.id !== excludeId && canTake(p, date, st));
-      const shares = new Map(cands.map((p) => [p.id, shareKeys(p, st, date)] as const));
+      const shares = shareOrder(cands, st, date, (p) => [recvByStaff.get(p.id) ?? ""]);
       cands.sort((a, b) => {
         const ra = recvByStaff.get(a.id);
         const rb = recvByStaff.get(b.id);

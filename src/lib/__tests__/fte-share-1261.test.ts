@@ -117,6 +117,22 @@ describe("shares of a load (card #1261)", () => {
     expect(moved > 0).toBe(aside);
   });
 
+  it("follows a change in the month before into this month's weekend, and back (card #1301)", () => {
+    // Saturday, July 31 belongs to July, Sunday, August 1 to August.
+    const cells: Cells = { "full:2027-07-31": "w", "full:2027-08-01": "w" };
+    const w = shift("w", cells, { weights, paired: true });
+    const august = new ShareLedger({ shifts: [w], staffIds: ["full", "half"], cal: cal(), fixed: [], days: daysOf("2027-08-01", 7) });
+    const paired = august.balance("full");
+    expect(paired).toBeCloseTo(0); // the pair counts in July
+    // Only July changes: Sunday stands alone and is August's.
+    expect(august.balanceWith("full", [["full", "2027-07-31", null]])).toBeCloseTo(1 - 2 / 3);
+    delete cells["full:2027-07-31"]; august.touch("2027-07-31");
+    expect(august.balance("full")).toBeCloseTo(1 - 2 / 3);
+    expect(august.balance("half")).toBeCloseTo(-1 / 3);
+    cells["full:2027-07-31"] = "w"; august.touch("2027-07-31");
+    expect(august.balance("full")).toBeCloseTo(paired);
+  });
+
   it("sets aside the requested shifts above the number due, not the chosen dates and not other extra (card #1266)", () => {
     // Four February shifts for two equal people: two each were due.
     const after = (aGot: number, asked: boolean) => {

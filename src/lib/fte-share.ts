@@ -1,7 +1,7 @@
 // Card #1261: a person's share of a load of shifts ("Share by FTE"). A load is one shift, or the
 // shifts counted together (shareGroupIds). Like the balance of card #203 it is a pure function of the
-// cells: balance = got − expected, over the days since the department started counting, so part shares
-// and earlier months carry over by themselves. Two things differ from that balance:
+// cells: balance = got − expected over the days it is given: one calendar month, or all days since the
+// department started counting (card #1301: that one only breaks ties). Two things differ from that balance:
 //   • expected follows the DEMAND of the days still being scheduled (what is required, or what is
 //     there when that is more), so a share doesn't grow while the run fills the month;
 //   • a weekend worked as a pair is one unit of the load, or two (pairedWeekendCount).
@@ -115,6 +115,11 @@ export function isOverShare(balance: number): boolean {
 /** Does a change leave the person over their share, and further over than they were? */
 export function raisesExcess(before: number, after: number): boolean {
   return isOverShare(after) && after > before + EPS;
+}
+
+/** Card #1301: does a change leave the person with more of the load in all? A shift moved from one month to the next doesn't. */
+export function addsLoad(before: number, after: number): boolean {
+  return after > before + EPS;
 }
 
 /** Card #1266: what decides which requested shifts of earlier months stop counting. */
