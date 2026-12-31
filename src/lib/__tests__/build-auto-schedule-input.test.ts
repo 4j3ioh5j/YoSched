@@ -57,7 +57,7 @@ vi.mock("@/lib/prisma", () => {
     findMany: async () =>
       db.staff.map((p) => ({
         id: p.id, initials: p.id, isActive: true, isAutoScheduled: p.isAutoScheduled, ftePercentage: 1,
-        employmentType: { usesFtePercentage: true, includedInFairness: true, defaultFtePercentage: 1 },
+        allocations: [], employmentType: { usesFtePercentage: true, includedInFairness: true, defaultFtePercentage: 1 },
       })),
   };
   const prisma = new Proxy({ shiftType, staffingRequirement, equityFactor, assignment, staff } as Record<string, unknown>, {

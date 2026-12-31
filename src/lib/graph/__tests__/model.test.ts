@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { assembleEquityModel, computeStatsModel, type AssembleShiftType, type RawStatsData } from "../model";
+import { shapeBarSeries } from "../series";
 import type { FairnessSummary, FairnessMetrics, FairnessDeviation } from "../../fairness";
 
 const metric = (
@@ -142,7 +143,7 @@ describe("computeStatsModel — full engine wiring", () => {
   it("runs computeFairness + assembleEquityModel from the raw payload", () => {
     const raw: RawStatsData = {
       staff: [
-        { id: "p1", initials: "AA", name: "Alice", ftePercentage: 1.0, isActive: true, isAutoScheduled: true, inFairness: true, employmentTypeId: "et-fte", employmentTypeName: "FTE", eligibleShiftTypeIds: [] },
+        { id: "p1", initials: "AA", name: "Alice", ftePercentage: 1.0, isActive: true, isAutoScheduled: true, inFairness: true, employmentTypeId: "et-fte", employmentTypeName: "FTE", eligibleShiftTypeIds: [], allocated: 0 },
       ],
       assignments: [
         {
@@ -171,7 +172,7 @@ describe("computeStatsModel — full engine wiring", () => {
   it("excludes inactive / non-auto-scheduled staff (computeFairness gate)", () => {
     const raw: RawStatsData = {
       staff: [
-        { id: "p1", initials: "AA", name: "Alice", ftePercentage: 1.0, isActive: false, isAutoScheduled: true, inFairness: true, employmentTypeId: "et-fte", employmentTypeName: "FTE", eligibleShiftTypeIds: [] },
+        { id: "p1", initials: "AA", name: "Alice", ftePercentage: 1.0, isActive: false, isAutoScheduled: true, inFairness: true, employmentTypeId: "et-fte", employmentTypeName: "FTE", eligibleShiftTypeIds: [], allocated: 0 },
       ],
       assignments: [],
       shiftTypes: [],
@@ -182,6 +183,44 @@ describe("computeStatsModel — full engine wiring", () => {
       overrides: [],
     };
     expect(computeStatsModel(raw).data).toHaveLength(0);
+  });
+});
+
+describe("card #1327: counts per unallocated FTE", () => {
+  const call = { id: "call", code: "CALL", defaultHours: 10, countsTowardFte: true, countsAsHolidayWork: true, isLeave: false, isOffShift: false };
+  const person = (id: string, ftePercentage: number | null, allocated: number) => ({
+    id, initials: id, name: id, ftePercentage, isActive: true, isAutoScheduled: true, inFairness: true,
+    employmentTypeId: "et", employmentTypeName: "T", eligibleShiftTypeIds: ["call"], allocated,
+  });
+  const shifts = (id: string, n: number) => Array.from({ length: n }, (_, i) => ({ staffId: id, shiftTypeId: "call", date: `2026-06-0${i + 1}`, shiftType: call }));
+  const raw: RawStatsData = {
+    // AA 1.0, BB half allocated, CC 0.8 with a quarter allocated, DD all of it, EE has no FTE %.
+    staff: [person("AA", 1, 0), person("BB", 1, 0.5), person("CC", 0.8, 0.25), person("DD", 1, 1), person("EE", null, 0)],
+    assignments: [...shifts("AA", 4), ...shifts("BB", 2), ...shifts("CC", 3), ...shifts("DD", 5), ...shifts("EE", 1)],
+    shiftTypes: [{ id: "call", countsTowardFte: true, defaultHours: 10, defaultHoursWeekend: 10, defaultHoursHoliday: 10 }],
+    desirabilityWeights: [{ shiftTypeId: "call", dayOfWeek: 1, weight: -1 }],
+    holidays: [], weekendStartDow: 6, overrides: [],
+    equityFactors: [{ factorType: "shift", shiftTypeId: "call", shiftCode: "CALL", weight: 1, enabled: true }],
+  };
+  const bars = (m: ReturnType<typeof computeStatsModel>) =>
+    Object.fromEntries(shapeBarSeries(m.data, ["CALL"], false, true).map((r) => [r.initials, Math.round((r.CALL as number) * 1000) / 1000]));
+
+  it("charts, averages and z-scores all divide by it; a person with none is left out and named", () => {
+    const m = computeStatsModel(raw, "unallocated");
+    expect(bars(m)).toEqual({ AA: 4, BB: 4, CC: 5, EE: 1 });
+    expect(m.averages.perShift.CALL).toBeCloseTo(3.5);
+    expect(m.averages.totalHours).toBeCloseTo(35);
+    const z = (id: string) => m.data.find((d) => d.staffId === id)!.displayDeviation.perShift.CALL;
+    expect(z("BB")).toBeCloseTo(z("AA"));
+    expect(z("CC")).toBeGreaterThan(z("AA"));
+    expect(m.leftOut).toEqual([{ staffId: "DD", initials: "DD", employmentTypeId: "et", ftePercentage: 1, hasFte: true }]);
+    expect(m.data.find((d) => d.staffId === "CC")!.ftePercentage).toBe(0.8); // still their FTE
+  });
+
+  it("raw and per FTE don't look at allocations", () => {
+    const none = { ...raw, staff: raw.staff.map((p) => ({ ...p, allocated: 0 })) };
+    for (const per of ["raw", "fte"] as const) expect(computeStatsModel(raw, per)).toEqual(computeStatsModel(none, per));
+    expect(bars(computeStatsModel(raw, "fte"))).toEqual({ AA: 4, BB: 2, CC: 3.75, DD: 5, EE: 1 });
   });
 });
 

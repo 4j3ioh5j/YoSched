@@ -4,7 +4,6 @@ import { getSession } from "@/lib/auth-guard";
 import { prisma } from "@/lib/prisma";
 import { allocatedPart, distributionShares } from "@/lib/allocation";
 import { effectiveFte } from "@/lib/fte";
-import { shareGroupIds } from "@/lib/shift-share-link";
 import { gated } from "@/lib/write-gate";
 import { NextRequest, NextResponse } from "next/server";
 
@@ -22,13 +21,12 @@ async function handleGET(req: NextRequest) {
     }),
   ]);
   if (!shifts.some((s) => s.id === id)) return NextResponse.json({ error: "Shift type not found" }, { status: 404 });
-  // As if this load were distributed by unallocated FTE: a part allocated to the load itself would then not count.
-  const load = new Set([id, ...shareGroupIds(id, shifts)]);
-  const asUnallocated = shifts.map((s) => (load.has(s.id) ? { ...s, shareLimit: true, distributeBy: "unallocated" } : s));
+  // Their unallocated FTE as on the Staff page. A part allocated to this load counts too: while there is one, a save by
+  // unallocated FTE is refused.
   return NextResponse.json({
     people: distributionShares(staff.map((p) => {
       const fte = effectiveFte(p, p.employmentType);
-      return { id: p.id, initials: p.initials, fte: fte ?? 0, allocated: allocatedPart(p.allocations, fte, asUnallocated) };
+      return { id: p.id, initials: p.initials, fte: fte ?? 0, allocated: allocatedPart(p.allocations, fte, shifts) };
     })),
   });
 }

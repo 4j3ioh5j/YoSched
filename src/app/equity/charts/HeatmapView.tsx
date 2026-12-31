@@ -18,6 +18,7 @@ export function HeatmapView({
   opportunityAdjusted,
   includeHolidays = false,
   thresholds,
+  zBy,
   onSelect,
   setTip,
 }: {
@@ -26,6 +27,8 @@ export function HeatmapView({
   opportunityAdjusted: boolean;
   includeHolidays?: boolean;
   thresholds: EquityThresholds;
+  /** What the z-scores are by: "FTE" or "unallocated FTE" (card #1327). */
+  zBy: string;
   onSelect?: (initials: string) => void;
   setTip?: (t: { text: string; x: number; y: number } | null) => void;
 }) {
@@ -104,7 +107,7 @@ export function HeatmapView({
         </div>
 
         <p className="text-[10px] text-slate-600 mt-3">
-          Cell color = FTE-normalized z-score (yellow = below average, red = well above). Number = raw count.
+          Cell color = z-score by {zBy} (yellow = below average, red = well above). Number = raw count.
         </p>
       </div>
     </div>

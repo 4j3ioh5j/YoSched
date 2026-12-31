@@ -478,12 +478,12 @@ Admins set two policies in **Settings → Scheduling Preferences**:
   only if conflict-free, earliest request wins a contested slot — or *Honor always* —
   force every requested shift and keep it. Human-approved placements are never revoked
   either way.
-- **Scheduled shift share:** how the slots of a scheduled shift (CALL, ORC, ORL…) are
-  split across eligible staff within a run — *Proportional to FTE* (a 0.5 FTE carries
-  half as many as a 1.0 FTE; the default, matching the FTE-normalized equity report) or
-  *Equal per person*. Shifts a staffer already holds in the window (requests, manual
-  entries) count toward their share. Hard per-staff limits and requests always rank
-  above the share.
+- **Distribution rules:** four switches for every shift with a monthly share (see
+  *Distribute by* under [Shift Types](#101-shift-types)): *Share over the whole month*,
+  *Preferred numbers come before the share*, *People with few possible days go first* and
+  *Extra requested shifts don't count later*. A note says so when shifts differ.
+  Shifts a person already holds (requests, manual entries) count toward their share, and
+  hard limits always rank above it.
 - **Holiday pay (HOL):** who the auto-scheduler gives HOL on a holiday. *Scheduled
   workday* (the default) — anyone normally scheduled on the holiday's weekday gets HOL;
   it counts toward their pay-period hours and replaces a work day, never adds one. Staff
@@ -502,7 +502,8 @@ Open **Staff** (requires *View Staff*; editing requires *Edit Staff*).
 ### 8.1 The directory
 
 A sortable table of staff, with columns: **ID** (initials), **Name**, **Type**
-(employment type), **FTE**, **Availability** (a mini Sun–Sat grid; an amber dot means
+(employment type), **FTE**, **Allocated** and **Unallocated** (parts of that FTE, with a bar
+that shows the split), **Availability** (a mini Sun–Sat grid; an amber dot means
 advanced rules also apply that day), **Auto** (✓ if auto-scheduled), and **Login**
 (account status with a *manage →* link).
 
@@ -524,6 +525,11 @@ sections.
   FTE, eligible shifts, availability), replacing existing custom values.
 - **FTE** — for FTE types, a value like 0.75 or 1.0 (up to three decimals). Drives hour
   targets and statistics normalization.
+- **Allocated time** — fixed parts of the person's FTE set aside for work shifts, such as
+  40% for the ICU. Type *% of their FTE* or *% of a 1.0 FTE*; the other box follows. What is
+  left is their **unallocated FTE**. **Show what they actually worked** adds the last 12
+  months for comparison. Allocated time does not schedule anything by itself: it counts only
+  for shifts distributed by unallocated FTE. Not available for types with no FTE.
 - **Active** — uncheck to archive (hidden from the schedule, excluded from
   auto-scheduling).
 - **Auto-schedule** — uncheck to make this person manual-only.
@@ -597,6 +603,9 @@ fairness metrics with interactive charts.
   people **by name** (chips). Filters combine.
 - **Metric** — what to chart/measure: *All shifts*, a specific shift code, *Holiday*,
   or *Desirability*. Only equity factors your admin has enabled appear.
+- **Counts** — *Raw*, *Per 1.0 FTE* or *Per 1.0 unallocated FTE* (what is left after
+  allocated time). The unallocated view also uses it for the averages and z-scores, and
+  names anyone left out because all of their FTE is allocated.
 - **Chart type** — *Bar*, *Pie* (donut), or *Heatmap*. Incompatible metric/chart
   combinations are disabled and fall back to Bar.
 - **Hide/Show Charts** and **Hide/Show Tallies** declutter the view; tallies add raw
@@ -629,12 +638,13 @@ inward = less. Hover an axis for the exact z-score and a description.
 ### 9.4 The charts
 
 - **Bar — Shift Distribution:** stacked bars per staff by shift code (and Holidays).
-  Toggle codes on/off via the legend chips. Can be shown per 1.0 FTE.
+  Toggle codes on/off via the legend chips.
 - **Pie — Department Share:** a donut of each person's share of the chosen metric.
 - **Heatmap — Equity Grid:** staff (columns) × shift codes (rows); each cell shows the
   raw count colored by z-score (yellow = below average, red = well above).
 
-Summary cards above the charts show department averages per 1.0 FTE.
+Summary cards above the charts show department averages per 1.0 FTE, or per 1.0
+unallocated FTE in that view.
 
 ### 9.5 Saved views & export
 
@@ -677,6 +687,19 @@ an **Undo** toast.
   **Pair Saturday and Sunday**, **Pair with leading/following holiday**, **Can be
   assigned on days off**, **Default shift for filling hours**, **Represents a day off**,
   **Dedicated column**, **Maximum per day**.
+- **Distribute by** — how the shift is divided up each month:
+  - *Unallocated FTE* — by what is left of each person's FTE after their
+    [allocated time](#82-creating-and-editing-a-staff-member).
+  - *Total FTE* — a 0.5 FTE carries half as many as a 1.0 FTE.
+  - *Equal per person* — everyone the same number.
+  - *No monthly share.*
+
+  It is a goal: someone goes over their share only to reach their hours, to finish a pair of
+  long shifts, to cover a day nobody else can, or for a request. **See each person's share**
+  shows the numbers now and after saving. Shifts linked with **Count together with** are one
+  load and always have the same choice; the editor says when saving changes the other shift.
+  A shift can't be distributed by unallocated FTE while part of someone's FTE is allocated to
+  it.
 - **Shift follow rules** (per shift) — restrict what may be scheduled the *next* day, in
   **Allow** or **Block** mode, with an *any off-shift* toggle and per-shift checkboxes
   (e.g., after `CALL`, only `ADM` is allowed).
@@ -736,7 +759,9 @@ header menu; **Save Staffing Rules** to apply.
 - **Pending requests in the auto-schedule** — Only approved / As preferences / Full
   strength.
 - **Conflicting shift requests** — Reconcile (first-come) / Honor always.
-- **Scheduled shift share** — Proportional to FTE / Equal per person.
+- **Distribution rules** — four switches for every shift with a monthly share.
+- **Scheduled shift share** — an older setting for shifts with no monthly share. Shown only
+  while it is *Equal per person*.
 - **Holiday pay (HOL)** — Scheduled workday / Hours fill only / None.
 - **Default day-off fulfillment order** — a reorderable list of strategies (e.g., ORC
   adjacent, ORL pair, then specific leave types) the engine tries in order.
@@ -759,7 +784,8 @@ engine and auto-generator use these to bias placement and measure fairness.
 *Which metrics factor into the equity score, and their weights.* Enable/disable factors
 (built-in **Desirability** and **Holiday Work**, plus per-shift **counts**), set each
 factor's weight (auto-normalized to a percentage), and reorder them. All values are
-FTE-normalized.
+FTE-normalized; once a shift is distributed by unallocated FTE, the scheduler and the
+Schedule page's fairness use unallocated FTE.
 
 ### 10.8 Auto-Generation Priority
 
@@ -969,6 +995,8 @@ Confirmation receipts on the **My Requests** page print the same way.
 - **Desirability** — a −5…+5 rating of how pleasant a shift is on a given weekday.
 - **Equity / z-score** — an FTE-normalized fairness measure vs. the department average.
 - **FTE** — Full-Time Equivalent; scales hour targets and normalizes statistics.
+- **Allocated / unallocated FTE** — the part of a person's FTE set aside for certain shifts,
+  and what is left.
 - **Follow rule** — a restriction on what shift may come the day after another.
 - **Hard vs. soft** — a hard rule/request must be honored; a soft one is a preference.
 - **Lock** — protects a cell from auto-generation and accidental edits.

@@ -26,7 +26,7 @@ function client(rows: Record<string, unknown[]>) {
   }) as never;
 }
 const et = { id: "et", usesFtePercentage: true, defaultFtePercentage: 1, allowsFixedHours: false, includedInFairness: true };
-const person = (id: string) => ({ id, initials: id.toUpperCase(), ftePercentage: 1, fixedHoursPerPp: null, isActive: true, isAutoScheduled: true, specialQualifications: [], employmentType: et });
+const person = (id: string) => ({ id, initials: id.toUpperCase(), ftePercentage: 1, fixedHoursPerPp: null, isActive: true, isAutoScheduled: true, specialQualifications: [], allocations: [], employmentType: et });
 const when = { whenKind: "every", whenDays: [1], whenPpWeek: null, whenOrds: [], whenCycleUnit: null, whenCycleN: null, whenCycleOffset: null };
 
 describe("card #75 — hidden rows are inert", () => {

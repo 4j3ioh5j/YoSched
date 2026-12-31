@@ -4,11 +4,12 @@ import React, { useState, useMemo, useEffect, useRef } from "react";
 import { useEscape } from "@/lib/use-escape";
 import { filterStaff, filterAssignmentsByDate, type PayPeriodRef } from "@/lib/graph/filter";
 import { shapeBarSeries } from "@/lib/graph/series";
-import { encodeSpec, type GraphSpec } from "@/lib/graph/spec";
+import { encodeSpec, PER_UNIT, type GraphNormalize, type GraphSpec } from "@/lib/graph/spec";
 import { DateRangePicker } from "./controls/DateRangePicker";
 import { StaffPicker } from "./controls/StaffPicker";
 import { ChartTypePicker } from "./controls/ChartTypePicker";
 import { MetricPicker } from "./controls/MetricPicker";
+import { CountsPicker } from "./controls/CountsPicker";
 import { SavedViews } from "./saved/SavedViews";
 import { toCsvText, buildEquityCsvRows } from "@/lib/graph/export-csv";
 import { toPng } from "html-to-image";
@@ -39,6 +40,7 @@ type EquityRow = {
   isAutoScheduled: boolean;
   ftePercentage: number;
   hasFte: boolean;
+  divideBy: number;
   employmentTypeId: string;
   employmentTypeName: string;
   desirabilityScore: number;
@@ -121,12 +123,12 @@ function shiftColor(code: string, allCodes: string[]): string {
 
 const HOLIDAY_COLOR = "#ef4444";
 
-function OverviewCharts({ data, trackedShiftCodes, allShiftCodes, showHoliday, perFte }: {
+function OverviewCharts({ data, trackedShiftCodes, allShiftCodes, showHoliday, per }: {
   data: EquityRow[];
   trackedShiftCodes: string[];
   allShiftCodes: string[];
   showHoliday: boolean;
-  perFte: boolean;
+  per: GraphNormalize;
 }) {
   const allToggleCodes = [...(showHoliday ? ["Holidays"] : []), ...trackedShiftCodes];
   const [visibleShifts, setVisibleShifts] = useState<Set<string>>(() => new Set(allToggleCodes));
@@ -145,15 +147,15 @@ function OverviewCharts({ data, trackedShiftCodes, allShiftCodes, showHoliday, p
   const anyVisible = visibleCodes.length > 0 || holidayVisible;
 
   const shiftData = useMemo(
-    () => shapeBarSeries(data, visibleCodes, holidayVisible, perFte),
-    [data, visibleCodes, holidayVisible, perFte],
+    () => shapeBarSeries(data, visibleCodes, holidayVisible, per !== "raw"),
+    [data, visibleCodes, holidayVisible, per],
   );
 
   return (
     <div className="mb-6">
       <div className="bg-slate-800/40 border border-slate-700/50 rounded-lg p-4">
         <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">
-          Shift Distribution{perFte ? " — per 1.0 FTE" : ""}
+          Shift Distribution{per !== "raw" ? ` — ${PER_UNIT[per]}` : ""}
         </h3>
         <div className="flex items-center gap-1.5 mb-3">
           {allToggleCodes.map((code) => {
@@ -200,10 +202,11 @@ function radarParamTip(label: string): string {
   return RADAR_PARAM_TIPS[label] ?? `Count of ${label} shifts assigned. Tracked as an equity factor for fair distribution.`;
 }
 
-const RADAR_INFO = "This radar chart compares one staff member (blue) against the department average (dashed gray) across all tracked equity factors.\n\nValues are FTE-normalized z-scores: standard deviations from the department mean, adjusted for each person's FTE percentage. The dashed ring is 0σ (the department average); points outward from it = more burden than average. Hover any axis to read the exact z-score.";
+const radarInfo = (zBy: string) => `This radar chart compares one staff member (blue) against the department average (dashed gray) across all tracked equity factors.\n\nValues are z-scores by ${zBy}: standard deviations from the department mean, after dividing each person's counts by their ${zBy}. The dashed ring is 0σ (the department average); points outward from it = more burden than average. Hover any axis to read the exact z-score.`;
 
-function StaffDetailPanel({ row, globalMaxDev, onClose, setTip }: {
+function StaffDetailPanel({ row, zBy, globalMaxDev, onClose, setTip }: {
   row: EquityRow;
+  zBy: string;
   globalMaxDev: number;
   onClose: () => void;
   setTip: SetTip;
@@ -255,7 +258,7 @@ function StaffDetailPanel({ row, globalMaxDev, onClose, setTip }: {
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
                 Profile vs Department Average
-                <InfoTip text={RADAR_INFO} setTip={setTip} />
+                <InfoTip text={radarInfo(zBy)} setTip={setTip} />
               </h3>
             </div>
             <div className="bg-slate-800/40 border border-slate-700/50 rounded-lg p-4 flex flex-col" style={{ height: "calc(100vh - 240px)", minHeight: 500 }}>
@@ -293,7 +296,7 @@ function StaffDetailPanel({ row, globalMaxDev, onClose, setTip }: {
                 </RadarChart>
               </ResponsiveContainer>
               <div className="flex items-center justify-between mt-3">
-                <span className="text-sm font-medium text-slate-300">Raw Z-Scores (FTE-normalized)</span>
+                <span className="text-sm font-medium text-slate-300">Raw Z-Scores (by {zBy})</span>
                 <span className="text-xs text-slate-500">Dashed = dept average (0σ). Outward = more burden.</span>
               </div>
             </div>
@@ -363,14 +366,14 @@ function SortHeader({ label, sortId, className, title, sortKey, sortAsc, onSort,
   );
 }
 
-const COLUMN_FORMULAS: Record<string, string> = {
-  desirability: "FTE-normalized z-score of undesirable shift burden.\n\nFormula: -(count / FTE - dept_mean) / std_dev\n\nPositive = fewer undesirable shifts than average.",
-  oppAdj: "Opportunity-adjusted desirability z-score. Only counts shift types the staff is eligible for.\n\nFormula: -(count / FTE - expected) / std_dev\n\nControls for staff who can't work certain shifts.",
+const columnFormulas = (zBy: string): Record<string, string> => ({
+  desirability: `Z-score of undesirable shift burden, by ${zBy}.\n\nFormula: -(count / ${zBy} - dept_mean) / std_dev\n\nPositive = fewer undesirable shifts than average.`,
+  oppAdj: `Opportunity-adjusted desirability z-score. Only counts shift types the staff is eligible for.\n\nFormula: -(count / ${zBy} - expected) / std_dev\n\nControls for staff who can't work certain shifts.`,
   holiday: "Holidays worked",
   hours: "Total FTE-counted hours",
   workDays: "Total work days",
   leaveDays: "Total leave days",
-};
+});
 
 export function EquityPage({ raw, equityThresholds, payPeriods, initialSpec, dateFormat, canManageViews }: Props) {
   const [tip, setTip] = useState<TipState>(null);
@@ -410,10 +413,15 @@ export function EquityPage({ raw, equityThresholds, payPeriods, initialSpec, dat
   }, [raw, spec.dateRange, payPeriods]);
 
   // Whole Statistics computation runs in-browser from the (scoped) raw payload.
-  const { data, averages, trackedShiftCodes, dateRange, shiftCodes } = useMemo(
-    () => computeStatsModel(scopedRaw),
-    [scopedRaw],
+  const per = spec.normalize;
+  const { data, averages, trackedShiftCodes, dateRange, shiftCodes, leftOut } = useMemo(
+    () => computeStatsModel(scopedRaw, per),
+    [scopedRaw, per],
   );
+  // Card #1327: the unallocated view divides everything by unallocated FTE, the z-scores and averages too.
+  const zBy = per === "unallocated" ? "unallocated FTE" : "FTE";
+  const averagesPer = PER_UNIT[per === "unallocated" ? per : "fte"];
+  const formulas = columnFormulas(zBy);
   const activeFactors = useMemo(
     () => raw.equityFactors.map((f) => ({ factorType: f.factorType, shiftCode: f.shiftCode, enabled: f.enabled })),
     [raw.equityFactors],
@@ -432,6 +440,7 @@ export function EquityPage({ raw, equityThresholds, payPeriods, initialSpec, dat
   const [selectedStaff, setSelectedStaff] = useState<string | null>(null);
 
   const filteredData = useMemo(() => filterStaff(data, spec.staff), [data, spec.staff]);
+  const leftOutShown = filterStaff(leftOut, spec.staff).map((p) => p.initials);
   const isFiltered = filteredData.length !== data.length;
   const chartCodes = useMemo(
     () => activeShiftCodes.filter((c) => trackedShiftCodes.includes(c)),
@@ -485,7 +494,7 @@ export function EquityPage({ raw, equityThresholds, payPeriods, initialSpec, dat
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `statistics-${dateRange.min}_to_${dateRange.max}.csv`;
+    a.download = `statistics-${dateRange.min}_to_${dateRange.max}${per === "unallocated" ? "-by-unallocated-fte" : ""}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -493,7 +502,6 @@ export function EquityPage({ raw, equityThresholds, payPeriods, initialSpec, dat
   // The active chart, computed once so we can both render it and know whether a
   // chart exists (drives the Export PNG button's enabled state).
   const chartNode = (() => {
-    const perFte = spec.normalize === "fte";
     const oppAdj = spec.weighting === "opportunity";
     const codes = chartCodes;
     const metric = spec.metric;
@@ -510,6 +518,7 @@ export function EquityPage({ raw, equityThresholds, payPeriods, initialSpec, dat
           opportunityAdjusted={oppAdj}
           includeHolidays={showHoliday}
           thresholds={equityThresholds}
+          zBy={zBy}
           onSelect={(initials) => {
             const match = filteredData.find((d) => d.initials === initials);
             if (match) setSelectedStaff(match.staffId);
@@ -521,7 +530,7 @@ export function EquityPage({ raw, equityThresholds, payPeriods, initialSpec, dat
 
     // Pie — department share by staff; valid for the count metrics.
     if (spec.chart === "pie" && (metric === "shiftCount" || isCode || metric === "holidays" || metric === "hours")) {
-      return <PieView data={filteredData} metric={metric} codes={codes} perFte={perFte} />;
+      return <PieView data={filteredData} metric={metric} codes={codes} per={per} />;
     }
 
     // Bar / fallback. "All shifts" keeps the stacked-by-code distribution;
@@ -534,11 +543,11 @@ export function EquityPage({ raw, equityThresholds, payPeriods, initialSpec, dat
           trackedShiftCodes={codes}
           allShiftCodes={trackedShiftCodes}
           showHoliday={showHoliday}
-          perFte={perFte}
+          per={per}
         />
       );
     }
-    return <MetricBarView data={filteredData} metric={metric} perFte={perFte} opportunityAdjusted={oppAdj} />;
+    return <MetricBarView data={filteredData} metric={metric} per={per} opportunityAdjusted={oppAdj} />;
   })();
 
   // Rasterize the rendered chart (SVG recharts + the div-grid heatmap) to PNG.
@@ -621,6 +630,7 @@ export function EquityPage({ raw, equityThresholds, payPeriods, initialSpec, dat
             showDesirability={showDesirability}
             onChange={(metric) => setSpec((s) => ({ ...s, metric, chart: coerceChart(metric, s.chart) }))}
           />
+          <CountsPicker value={per} onChange={(normalize) => setSpec((s) => ({ ...s, normalize }))} />
           <ChartTypePicker value={spec.chart} metric={spec.metric} onChange={(chart) => setSpec((s) => ({ ...s, chart }))} />
           {isFiltered && (
             <span className="text-xs text-slate-500 pl-[72px]">{filteredData.length} of {data.length} staff shown</span>
@@ -635,7 +645,7 @@ export function EquityPage({ raw, equityThresholds, payPeriods, initialSpec, dat
                 <div className="text-lg font-semibold tabular-nums text-red-400">
                   {averages.holidayWorkCount.toFixed(1)}
                 </div>
-                <div className="text-[10px] text-slate-600">per 1.0 FTE</div>
+                <div className="text-[10px] text-slate-600">{averagesPer}</div>
               </div>
             )}
             {activeShiftCodes.filter((code) => code in averages.perShift).map((code) => (
@@ -644,7 +654,7 @@ export function EquityPage({ raw, equityThresholds, payPeriods, initialSpec, dat
                 <div className="text-lg font-semibold tabular-nums" style={{ color: shiftColor(code, trackedShiftCodes) }}>
                   {averages.perShift[code].toFixed(1)}
                 </div>
-                <div className="text-[10px] text-slate-600">per 1.0 FTE</div>
+                <div className="text-[10px] text-slate-600">{averagesPer}</div>
               </div>
             ))}
           </div>
@@ -660,21 +670,25 @@ export function EquityPage({ raw, equityThresholds, payPeriods, initialSpec, dat
           </div>
         )}
 
+        {leftOutShown.length > 0 && (
+          <p className="text-xs text-slate-400 mb-5">Not shown, because all of their FTE is allocated: {leftOutShown.join(", ")}.</p>
+        )}
+
         <div className="bg-slate-800/30 border border-slate-700 rounded-lg overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
                 <tr className="bg-slate-800/80 border-b border-slate-700">
                   <SortHeader label="Staff Member" sortId="initials" className="text-left w-56" sortKey={sortKey} sortAsc={sortAsc} onSort={handleSort} setTip={setTip} />
-                  {showDesirability && <SortHeader label="Desirability" sortId="desirability" className="text-right w-24" title={COLUMN_FORMULAS.desirability} sortKey={sortKey} sortAsc={sortAsc} onSort={handleSort} setTip={setTip} />}
-                  {showDesirability && <SortHeader label="Opp. Adj." sortId="oppAdj" className="text-right w-20" title={COLUMN_FORMULAS.oppAdj} sortKey={sortKey} sortAsc={sortAsc} onSort={handleSort} setTip={setTip} />}
-                  {showHoliday && <SortHeader label="Holidays" sortId="holiday" className="text-right w-20" title={COLUMN_FORMULAS.holiday} sortKey={sortKey} sortAsc={sortAsc} onSort={handleSort} setTip={setTip} />}
+                  {showDesirability && <SortHeader label="Desirability" sortId="desirability" className="text-right w-24" title={formulas.desirability} sortKey={sortKey} sortAsc={sortAsc} onSort={handleSort} setTip={setTip} />}
+                  {showDesirability && <SortHeader label="Opp. Adj." sortId="oppAdj" className="text-right w-20" title={formulas.oppAdj} sortKey={sortKey} sortAsc={sortAsc} onSort={handleSort} setTip={setTip} />}
+                  {showHoliday && <SortHeader label="Holidays" sortId="holiday" className="text-right w-20" title={formulas.holiday} sortKey={sortKey} sortAsc={sortAsc} onSort={handleSort} setTip={setTip} />}
                   {activeShiftCodes.map((code) => (
                     <SortHeader key={code} label={code} sortId={`shift:${code}`} className="text-right w-16" title={`Total ${code} shifts`} sortKey={sortKey} sortAsc={sortAsc} onSort={handleSort} setTip={setTip} />
                   ))}
-                  <SortHeader label="Hours" sortId="hours" className="text-right w-20" title={COLUMN_FORMULAS.hours} sortKey={sortKey} sortAsc={sortAsc} onSort={handleSort} setTip={setTip} />
-                  <SortHeader label="Work Days" sortId="workDays" className="text-right w-20" title={COLUMN_FORMULAS.workDays} sortKey={sortKey} sortAsc={sortAsc} onSort={handleSort} setTip={setTip} />
-                  <SortHeader label="Leave Days" sortId="leaveDays" className="text-right w-20" title={COLUMN_FORMULAS.leaveDays} sortKey={sortKey} sortAsc={sortAsc} onSort={handleSort} setTip={setTip} />
+                  <SortHeader label="Hours" sortId="hours" className="text-right w-20" title={formulas.hours} sortKey={sortKey} sortAsc={sortAsc} onSort={handleSort} setTip={setTip} />
+                  <SortHeader label="Work Days" sortId="workDays" className="text-right w-20" title={formulas.workDays} sortKey={sortKey} sortAsc={sortAsc} onSort={handleSort} setTip={setTip} />
+                  <SortHeader label="Leave Days" sortId="leaveDays" className="text-right w-20" title={formulas.leaveDays} sortKey={sortKey} sortAsc={sortAsc} onSort={handleSort} setTip={setTip} />
                   {showTallies && shiftCodes.map((code) => (
                     <th key={code} className="px-2 py-2.5 text-[11px] font-medium text-slate-600 text-right whitespace-nowrap">{code}</th>
                   ))}
@@ -758,6 +772,7 @@ export function EquityPage({ raw, equityThresholds, payPeriods, initialSpec, dat
       {selectedRow && (
         <StaffDetailPanel
           row={selectedRow}
+          zBy={zBy}
           globalMaxDev={globalMaxDev}
           onClose={() => setSelectedStaff(null)}
           setTip={setTip}

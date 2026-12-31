@@ -144,6 +144,12 @@ describe("coerceSpec (API trust boundary)", () => {
     expect(coerceSpec(spec)).toEqual(spec);
   });
 
+  it("card #1327: keeps counts per unallocated FTE, through a link too", () => {
+    const spec: GraphSpec = { ...DEFAULT_SPEC, normalize: "unallocated" };
+    expect(coerceSpec(spec).normalize).toBe("unallocated");
+    expect(decodeSpec(encodeSpec(spec))).toEqual(spec);
+  });
+
   it("drops a stored version other than 1 and pins it to 1", () => {
     expect(coerceSpec({ version: 7, metric: "hours" }).version).toBe(1);
   });

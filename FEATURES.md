@@ -101,6 +101,8 @@ shifts, coverage minimums, leave, and workload fairness. See
 - Staff directory with sortable columns and a mini availability grid; active/inactive and
   auto-schedule indicators; per-row login status with management link.
 - Profiles: initials, full name, employment type, FTE %, active and auto-schedule flags.
+- **Allocated time:** fixed parts of a person's FTE for work shifts; the rest is their
+  unallocated FTE. Shown next to what they actually worked in the last 12 months.
 - **Eligibility** per shift per weekday with recurrence patterns; hard vs. prefer
   strength.
 - **Availability:** quick day-of-week toggles plus advanced recurrence rules
@@ -118,6 +120,8 @@ shifts, coverage minimums, leave, and workload fairness. See
   leave/FTE/holiday-work flags, auto-schedulable, scheduling order, weekend & holiday
   pairing, day-off/fill-shift/off-shift flags, dedicated-column, max-per-day, follow
   rules, required follower, quick key, print styling, reordering.
+- **Distribute by** per shift: unallocated FTE, total FTE, equal per person or no monthly
+  share, with each person's share shown; **Distribution rules** for all of them at once.
 - **Employment types:** default FTE, auto-schedule, eligible shifts, and default
   availability for new staff.
 - **Staffing rules:** minimum staff per shift per weekday (and holidays).
@@ -143,8 +147,9 @@ shifts, coverage minimums, leave, and workload fairness. See
   per-shift counts, FTE hours, work days, leave days.
 - Sortable table with deviation color-coding and a tallies toggle (raw counts of every
   shift code).
-- Charts: stacked **bar** (shift distribution, optionally per-1.0-FTE), **pie/donut**
+- Charts: stacked **bar** (shift distribution), **pie/donut**
   (department share), and **heatmap** (staff × shift z-scores).
+- Counts raw, per 1.0 FTE or per 1.0 unallocated FTE.
 - **Radar** detail panel per staff vs. department average (z-scores, FTE-normalized).
 - Filters: date range (all / pay periods / years / custom), employment type, minimum
   FTE, and by-name selection.

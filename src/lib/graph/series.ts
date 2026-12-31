@@ -7,13 +7,16 @@
  * Later slices add pie/heatmap/line shapers and route them through GraphSpec.
  */
 
+/** What one person's counts are divided by: set by the model when it is not their FTE (card #1327). An FTE of 0 counts as 1.0. */
+type Divisor = { ftePercentage: number; divideBy?: number };
+const divisor = (r: Divisor): number => r.divideBy ?? (r.ftePercentage || 1);
+
 /** Minimum per-staff shape the bar series needs. */
 export type BarSeriesInput = {
   initials: string;
   holidayWorkCount: number;
   shiftCounts: Record<string, number>;
-  ftePercentage: number;
-};
+} & Divisor;
 
 /** A chart row: one staff, keyed by shift code (+ optional "Holidays"). */
 export type BarSeriesRow = { initials: string } & Record<string, string | number>;
@@ -28,8 +31,8 @@ export type BarSeriesRow = { initials: string } & Record<string, string | number
  * - returns [] when nothing is selected (no codes and no holidays), so the
  *   caller can skip rendering the chart.
  *
- * When `perFte` is set (the global `normalize: "fte"` transform), every count
- * is divided by the staff's FTE percentage, giving a per-1.0-FTE rate so a
+ * When `perFte` is set (`normalize` is not "raw"), every count
+ * is divided by the staff's FTE percentage (or by the model's `divideBy`), giving a per-1.0-FTE rate so a
  * part-time staff's load is comparable to a full-timer's. An FTE of 0 (or
  * missing) is treated as 1.0 to avoid divide-by-zero.
  */
@@ -40,13 +43,13 @@ export function shapeBarSeries(
   perFte = false,
 ): BarSeriesRow[] {
   if (codes.length === 0 && !includeHolidays) return [];
-  const norm = (count: number, fte: number) => (perFte ? count / (fte || 1) : count);
   return [...rows]
     .sort((a, b) => a.initials.localeCompare(b.initials))
     .map((d) => {
       const row: BarSeriesRow = { initials: d.initials };
-      if (includeHolidays) row["Holidays"] = norm(d.holidayWorkCount, d.ftePercentage);
-      for (const code of codes) row[code] = norm(d.shiftCounts[code] ?? 0, d.ftePercentage);
+      const by = perFte ? divisor(d) : 1;
+      if (includeHolidays) row["Holidays"] = d.holidayWorkCount / by;
+      for (const code of codes) row[code] = (d.shiftCounts[code] ?? 0) / by;
       return row;
     });
 }
@@ -65,8 +68,7 @@ export type PieInput = {
   totalHours: number;
   holidayWorkCount: number;
   shiftCounts: Record<string, number>;
-  ftePercentage: number;
-};
+} & Divisor;
 
 export type PieSlice = { initials: string; value: number };
 
@@ -87,7 +89,7 @@ export function shapePie(
     else if (metric === "hours") raw = r.totalHours;
     else if (metric === "holidays") raw = r.holidayWorkCount;
     else raw = 0;
-    return perFte ? raw / (r.ftePercentage || 1) : raw;
+    return perFte ? raw / divisor(r) : raw;
   };
   return rows
     .map((r) => ({ initials: r.initials, value: valueOf(r) }))
@@ -133,10 +135,9 @@ export type MetricRow = {
   shiftCounts: Record<string, number>;
   holidayWorkCount: number;
   totalHours: number;
-  ftePercentage: number;
   deviation: { desirability: number };
   displayDeviation: { desirability: number };
-};
+} & Divisor;
 
 export type MetricOpts = { perFte?: boolean; opportunityAdjusted?: boolean };
 
@@ -149,7 +150,7 @@ export function isCountMetric(metric: string): boolean {
 }
 
 export function scalarMetricValue(row: MetricRow, metric: string, opts: MetricOpts = {}): number {
-  const div = (n: number) => (opts.perFte ? n / (row.ftePercentage || 1) : n);
+  const div = (n: number) => (opts.perFte ? n / divisor(row) : n);
   if (metric.startsWith("shift:")) return div(row.shiftCounts[metric.slice(6)] ?? 0);
   switch (metric) {
     case "hours":

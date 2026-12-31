@@ -2,6 +2,7 @@ import { readTuning } from "@/lib/scheduler-tuning";
 import { prisma } from "@/lib/prisma";
 import { deriveEquityFactorCodes } from "@/lib/equity-factors";
 import { effectiveFte } from "@/lib/fte";
+import { allocatedPart } from "@/lib/allocation";
 import type { RawStatsData } from "@/lib/graph/model";
 
 /**
@@ -12,7 +13,7 @@ import type { RawStatsData } from "@/lib/graph/model";
 export async function loadRawStatsData() {
   const [staff, shiftTypes, assignments, holidays, desirabilityWeights, schedPrefs, equityFactors, eligibilities, overrides] =
     await Promise.all([
-      prisma.staff.findMany({ orderBy: { sortOrder: "asc" }, include: { employmentType: true } }),
+      prisma.staff.findMany({ orderBy: { sortOrder: "asc" }, include: { employmentType: true, allocations: true } }),
       prisma.shiftType.findMany({ orderBy: { sortOrder: "asc" } }),
       prisma.assignment.findMany(),
       prisma.holiday.findMany({ orderBy: { date: "asc" } }),
@@ -44,6 +45,7 @@ export async function loadRawStatsData() {
       employmentTypeId: p.employmentTypeId,
       employmentTypeName: p.employmentType.name,
       eligibleShiftTypeIds: eligMap.get(p.id) ?? [],
+      allocated: allocatedPart(p.allocations, effectiveFte(p, p.employmentType), shiftTypes), // card #1327
     })),
     // ONE shift snapshot for the whole page: the assignments' shift fields and the equity
     // factors' codes (below) both come from the shiftTypes list loaded above, never from a

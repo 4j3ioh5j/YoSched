@@ -13,7 +13,7 @@ const ST: Record<string, RawShiftTypeRef & { name: string }> = {
 };
 
 function person(id: string, initials: string, extra: Partial<RawStaff> = {}): RawStaff {
-  return { id, initials, name: `Name ${initials}`, ftePercentage: 1, isActive: true, isAutoScheduled: true, inFairness: true, employmentTypeId: "et", employmentTypeName: "Full time", eligibleShiftTypeIds: [], ...extra };
+  return { id, initials, name: `Name ${initials}`, ftePercentage: 1, isActive: true, isAutoScheduled: true, inFairness: true, employmentTypeId: "et", employmentTypeName: "Full time", eligibleShiftTypeIds: [], allocated: 0, ...extra };
 }
 
 const CELLS: Array<[string, string, keyof typeof ST]> = [

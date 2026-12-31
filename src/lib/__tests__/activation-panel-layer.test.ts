@@ -61,12 +61,12 @@ describe("activation panel retry after a partial save (card #78)", () => {
   it("saveShift skips the activation POST when it is already committed", () => {
     expect(save).toMatch(/const alreadyCommitted = activationAlreadyCommitted\(committed, shift\.id, activation\?\.version\);/);
     expect(save).toMatch(/if \(activation && !alreadyCommitted\) \{\s*const res = await fetch\("\/api\/settings\/shift-types\/activation"/);
-    expect(save).toMatch(/\} else if \(!activation\) \{\s*const res = await fetch\("\/api\/settings\/shift-types", \{\s*method: "PUT"/);
+    expect(save).toMatch(/\} else if \(!activation\) \{\s*const row = await putShift\(/);
   });
   it("right after the activation commits: recorded, made the saved row, Undo offered — before the later steps", () => {
     const post = save.indexOf('fetch("/api/settings/shift-types/activation"');
     const rec = save.indexOf("setCommitted({ shiftId: shift.id, version: activation.version });");
-    const undo = save.indexOf("if (prev) pushActivationUndo(prev, activationUndo, shift);");
+    const undo = save.indexOf("if (prev) pushActivationUndo(prev, activationUndo, saved, j.followed ?? []);");
     const follow = save.indexOf('fetch("/api/settings/shift-follow-rules"');
     expect(post).toBeGreaterThan(-1);
     expect(rec).toBeGreaterThan(post);
@@ -76,7 +76,9 @@ describe("activation panel retry after a partial save (card #78)", () => {
   });
   it("the activation Undo is pushed only at commit (not again at the end), and cleared state on success/cancel/open", () => {
     expect(save.match(/pushActivationUndo\(/g)).toHaveLength(1);
-    expect(save).toMatch(/if \(!activation && prev\) \{\s*pushUndo\(\{\s*label: `Updated \$\{shift\.code\}`/);
+    // Card #1327: a plain save records its own Undo where it is saved, never for an activation.
+    expect(save.match(/savedEdit\.current = before/g)).toHaveLength(1);
+    expect(save.indexOf("savedEdit.current = before")).toBeGreaterThan(save.indexOf("} else if (!activation) {"));
     expect(save).toMatch(/setStatus\("saved"\);\s*setCommitted\(null\);/);
     expect(save).toMatch(/setCommitted\(null\);\s*setActivating\(shift\);/);
     expect(src).toMatch(/onCancel=\{\(\) => \{ setCommitted\(null\); setActivating\(null\);/);
@@ -92,7 +94,7 @@ describe("activation panel retry after a partial save (card #78)", () => {
 // countdown) when the panel closes — after the save finishes, or on Cancel after a partial save.
 describe("turn-on Undo is offered when the panel closes (card #80)", () => {
   const src = readFileSync(join(__dirname, "../../app/settings/settings-page.tsx"), "utf8");
-  const helper = src.slice(src.indexOf("function pushActivationUndo("), src.indexOf("function offerHeldActivationUndo("));
+  const helper = src.slice(src.indexOf("function pushActivationUndo("), src.indexOf("async function finishUndo("));
   it("committing holds the Undo instead of showing it", () => {
     expect(helper).toMatch(/pendingActivationUndo\.current = \{/);
     expect(helper).not.toMatch(/pushUndo\(/);

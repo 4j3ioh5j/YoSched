@@ -253,13 +253,13 @@ describe("how a load is distributed (card #1327)", () => {
     const get = async (id: string) => { const res = await inSchedule(() => GET({ nextUrl: new URL(`http://test.invalid/?id=${id}`) } as unknown as NextRequest)); return { status: res.status, body: await res.json() }; };
     await q(`INSERT INTO public.staff_eligible_shifts (id, "staffId", "shiftTypeId") VALUES ('e1', 's1', 'a'), ('e2', 's2', 'a')`);
     await allocate("s1", "b", 50);
-    await allocate("s1", "a", 20); // on the shift itself: can't count when it is by unallocated FTE
+    await allocate("s1", "a", 25); // on the shift itself: counts as on the Staff page
     expect((await get("a")).status).toBe(403);
     auth.permissions = ["settings:view", "staff:view"];
     expect((await get("gone")).status).toBe(404);
     expect((await get("a")).body.people).toEqual([
-      { id: "s1", initials: "S1", fte: 1, unallocated: 0.5, share: { unallocated: 0.5, total: 1 / 1.5, head: 0.5 } },
-      { id: "s2", initials: "S2", fte: 0.5, unallocated: 0.5, share: { unallocated: 0.5, total: 0.5 / 1.5, head: 0.5 } },
+      { id: "s1", initials: "S1", fte: 1, unallocated: 0.25, share: { unallocated: 0.25 / 0.75, total: 1 / 1.5, head: 0.5 } },
+      { id: "s2", initials: "S2", fte: 0.5, unallocated: 0.5, share: { unallocated: 0.5 / 0.75, total: 0.5 / 1.5, head: 0.5 } },
     ]);
   });
 });

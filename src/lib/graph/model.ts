@@ -12,6 +12,8 @@
 import { isWeekendDow } from "../scheduler-tuning";
 import { computeFairness } from "../fairness";
 import type { FairnessSummary, EquityFactor } from "../fairness";
+import { distributionWeight } from "../allocation";
+import type { GraphNormalize } from "./spec";
 
 export type Deviation = {
   desirability: number;
@@ -31,6 +33,8 @@ export type EquityRow = {
   hasFte: boolean;
   employmentTypeId: string;
   employmentTypeName: string;
+  /** What this person's counts are divided by: their FTE, or (card #1327) their unallocated FTE in that view. Never 0. */
+  divideBy: number;
   desirabilityScore: number;
   undesirableShiftCount: number;
   desirableShiftCount: number;
@@ -61,7 +65,12 @@ export type AssembleStaff = {
   ftePercentage: number | null;
   employmentTypeId: string;
   employmentTypeName: string;
+  /** Card #1327: divides their counts instead of their FTE. */
+  weight?: number;
 };
+
+/** Someone the unallocated view leaves out: all of their FTE is allocated. Shaped for filterStaff. */
+export type LeftOutStaff = { staffId: string; initials: string; employmentTypeId: string; ftePercentage: number; hasFte: boolean };
 
 export type AssembleAssignment = {
   staffId: string;
@@ -190,6 +199,7 @@ export function assembleEquityModel(input: {
       hasFte: p.ftePercentage != null,
       employmentTypeId: p.employmentTypeId,
       employmentTypeName: p.employmentTypeName,
+      divideBy: p.weight ?? (p.ftePercentage || 1),
       totalHours: staffHours[m.staffId] || 0,
       shiftTally: shiftTallies[m.staffId] || {},
     };
@@ -202,9 +212,9 @@ export function assembleEquityModel(input: {
   const n = data.length || 1;
   const averages: EquityAverages = {
     ...fairness.averages,
-    totalHours: data.reduce((s, d) => s + d.totalHours / (d.ftePercentage || 1), 0) / n,
-    totalWorkDays: data.reduce((s, d) => s + d.totalWorkDays / (d.ftePercentage || 1), 0) / n,
-    totalLeaveDays: data.reduce((s, d) => s + d.totalLeaveDays / (d.ftePercentage || 1), 0) / n,
+    totalHours: data.reduce((s, d) => s + d.totalHours / d.divideBy, 0) / n,
+    totalWorkDays: data.reduce((s, d) => s + d.totalWorkDays / d.divideBy, 0) / n,
+    totalLeaveDays: data.reduce((s, d) => s + d.totalLeaveDays / d.divideBy, 0) / n,
   };
 
   return { data, averages, trackedShiftCodes: fairness.trackedShiftCodes, dateRange, shiftCodes };
@@ -242,6 +252,8 @@ export type RawStaff = {
   employmentTypeId: string;
   employmentTypeName: string;
   eligibleShiftTypeIds: string[];
+  /** Card #1327: the part of their FTE that is allocated to shifts, 0 to 1 (allocatedPart). */
+  allocated: number;
 };
 
 export type RawAssignment = {
@@ -266,7 +278,14 @@ export type RawStatsData = {
   weekendStartDow: number;
 };
 
-export function computeStatsModel(raw: RawStatsData): EquityModel {
+/**
+ * Card #1327: with "unallocated", counts, averages and z-scores all divide by unallocated FTE, and people who have none are
+ * left out (`leftOut`, to be named on the page). "raw" and "fte" compute the same model; they differ only in the charts.
+ */
+export function computeStatsModel(raw: RawStatsData, normalize: GraphNormalize = "raw"): EquityModel & { leftOut: LeftOutStaff[] } {
+  const weightOf = (p: RawStaff) => (normalize === "unallocated" ? distributionWeight("unallocated", p.ftePercentage ?? 0, p.allocated) : undefined);
+  const leftOut = raw.staff.filter((p) => p.isActive && p.isAutoScheduled && p.inFairness && weightOf(p) === 0)
+    .map((p) => ({ staffId: p.id, initials: p.initials, employmentTypeId: p.employmentTypeId, ftePercentage: p.ftePercentage ?? 1.0, hasFte: p.ftePercentage != null }));
   const fairness = computeFairness({
     assignments: raw.assignments.map((a) => ({
       staffId: a.staffId,
@@ -289,13 +308,14 @@ export function computeStatsModel(raw: RawStatsData): EquityModel {
       isAutoScheduled: p.isAutoScheduled,
       inFairness: p.inFairness,
       eligibleShiftTypeIds: p.eligibleShiftTypeIds,
+      weight: weightOf(p),
     })),
     desirabilityWeights: raw.desirabilityWeights,
     holidays: raw.holidays,
     equityFactors: raw.equityFactors,
   });
 
-  return assembleEquityModel({
+  const model = assembleEquityModel({
     fairness,
     staff: raw.staff.map((p) => ({
       id: p.id,
@@ -304,6 +324,7 @@ export function computeStatsModel(raw: RawStatsData): EquityModel {
       ftePercentage: p.ftePercentage,
       employmentTypeId: p.employmentTypeId,
       employmentTypeName: p.employmentTypeName,
+      weight: weightOf(p),
     })),
     assignments: raw.assignments.map((a) => ({
       staffId: a.staffId,
@@ -317,4 +338,5 @@ export function computeStatsModel(raw: RawStatsData): EquityModel {
     holidays: raw.holidays,
     weekendStartDow: raw.weekendStartDow,
   });
+  return { ...model, leftOut };
 }

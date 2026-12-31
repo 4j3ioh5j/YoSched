@@ -5,6 +5,7 @@ import {
   BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, ReferenceLine,
 } from "recharts";
 import { shapeMetricBar, isCountMetric, type MetricRow } from "@/lib/graph/series";
+import { PER_UNIT, type GraphNormalize } from "@/lib/graph/spec";
 
 function titleFor(metric: string): string {
   if (metric.startsWith("shift:")) return `${metric.slice(6)} Shifts`;
@@ -20,8 +21,8 @@ function colorFor(metric: string): string {
   return "#3b82f6";
 }
 
-function unitFor(metric: string, perFte: boolean): string {
-  if (perFte && isCountMetric(metric)) return "per 1.0 FTE";
+function unitFor(metric: string, per: GraphNormalize): string {
+  if (per !== "raw" && isCountMetric(metric)) return PER_UNIT[per];
   if (metric === "hours") return "hrs";
   return "";
 }
@@ -52,27 +53,28 @@ function BarTip({ active, payload, label, unit }: {
 export function MetricBarView({
   data,
   metric,
-  perFte,
+  per,
   opportunityAdjusted,
 }: {
   data: MetricRow[];
   metric: string;
-  perFte: boolean;
+  per: GraphNormalize;
   opportunityAdjusted: boolean;
 }) {
   const rows = useMemo(
-    () => shapeMetricBar(data, metric, { perFte, opportunityAdjusted }),
-    [data, metric, perFte, opportunityAdjusted],
+    () => shapeMetricBar(data, metric, { perFte: per !== "raw", opportunityAdjusted }),
+    [data, metric, per, opportunityAdjusted],
   );
   const signed = !isCountMetric(metric); // desirability can go negative
-  const unit = unitFor(metric, perFte);
-  const showFteSuffix = perFte && isCountMetric(metric);
+  const unit = unitFor(metric, per);
+  // A z-score is always by FTE; only the unallocated view changes what it is by.
+  const suffix = isCountMetric(metric) ? PER_UNIT[per] : per === "unallocated" ? "by unallocated FTE" : "";
 
   return (
     <div className="mb-6">
       <div className="bg-slate-800/40 border border-slate-700/50 rounded-lg p-4">
         <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-3">
-          {titleFor(metric)}{showFteSuffix ? " — per 1.0 FTE" : ""}
+          {titleFor(metric)}{suffix && ` — ${suffix}`}
         </h3>
         <ResponsiveContainer width="100%" height={320}>
           <BarChart data={rows} margin={{ left: -10, right: 10, top: 5, bottom: 5 }} barCategoryGap="20%">

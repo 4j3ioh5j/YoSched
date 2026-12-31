@@ -3,6 +3,7 @@
 import { useMemo } from "react";
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer } from "recharts";
 import { shapePie, type PieInput } from "@/lib/graph/series";
+import { PER_UNIT, type GraphNormalize } from "@/lib/graph/spec";
 
 const PIE_COLORS = [
   "#3b82f6", "#8b5cf6", "#ec4899", "#f97316", "#22c55e", "#06b6d4",
@@ -26,14 +27,14 @@ export function PieView({
   data,
   metric,
   codes,
-  perFte,
+  per,
 }: {
   data: PieInput[];
   metric: string;
   codes: string[];
-  perFte: boolean;
+  per: GraphNormalize;
 }) {
-  const slices = useMemo(() => shapePie(data, metric, codes, perFte), [data, metric, codes, perFte]);
+  const slices = useMemo(() => shapePie(data, metric, codes, per !== "raw"), [data, metric, codes, per]);
   const total = useMemo(() => slices.reduce((s, d) => s + d.value, 0), [slices]);
 
   if (slices.length === 0 || total === 0) return null;
@@ -42,7 +43,7 @@ export function PieView({
     <div className="mb-6">
       <div className="bg-slate-800/40 border border-slate-700/50 rounded-lg p-4">
         <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-3">
-          {titleFor(metric)}{perFte ? " — per 1.0 FTE" : ""}
+          {titleFor(metric)}{per !== "raw" ? ` — ${PER_UNIT[per]}` : ""}
         </h3>
         <ResponsiveContainer width="100%" height={340}>
           <PieChart>

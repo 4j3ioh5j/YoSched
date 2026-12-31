@@ -18,6 +18,11 @@ export type GraphMetric =
   /** a specific tracked shift code, e.g. "shift:CALL" */
   | `shift:${string}`;
 
+/** What counts are divided by. Card #1327: "unallocated" = the FTE left after a person's allocated time. */
+export type GraphNormalize = "raw" | "fte" | "unallocated";
+
+export const PER_UNIT: Record<GraphNormalize, string> = { raw: "", fte: "per 1.0 FTE", unallocated: "per 1.0 unallocated FTE" };
+
 export type GraphChart = "bar" | "pie" | "radar" | "heatmap";
 
 export type GraphDateRange =
@@ -42,7 +47,7 @@ export type GraphSpec = {
   /** stack bar/area series by shift code */
   groupByShiftCode?: boolean;
   chart: GraphChart;
-  normalize: "raw" | "fte";
+  normalize: GraphNormalize;
   weighting: "none" | "opportunity";
 };
 
@@ -135,7 +140,7 @@ export function coerceSpec(parsed: unknown): GraphSpec {
     staff: coerceStaff(o.staff),
     metric: isMetric(o.metric) ? o.metric : DEFAULT_SPEC.metric,
     chart: CHARTS.includes(o.chart as GraphChart) ? (o.chart as GraphChart) : DEFAULT_SPEC.chart,
-    normalize: o.normalize === "fte" ? "fte" : "raw",
+    normalize: o.normalize === "fte" || o.normalize === "unallocated" ? o.normalize : "raw",
     weighting: o.weighting === "opportunity" ? "opportunity" : "none",
   };
   spec.groupByShiftCode =

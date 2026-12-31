@@ -24,7 +24,7 @@ vi.mock("@/lib/prisma", () => {
     findMany: async () => [{
       id: "br", initials: "BR", isActive: true, isAutoScheduled: true, ftePercentage: 1, createdAt: new Date("2027-01-10T15:30:00Z"),
       tempStartDate: D("2027-01-15"), tempEndDate: null,
-      employmentType: { usesFtePercentage: true, includedInFairness: true, defaultFtePercentage: 1 },
+      allocations: [], employmentType: { usesFtePercentage: true, includedInFairness: true, defaultFtePercentage: 1 },
     }],
   };
   const staffEligibleShift = { findMany: async () => [
