@@ -30,6 +30,9 @@ import { holidayRulesVersion } from "@/lib/holiday-rules-db";
 import { buildHolidayGroups, RULE_OFFSET_MIN, RULE_OFFSET_MAX, RULE_NAME_MAX, type HolidayRuleSpec } from "@/lib/holiday-rules";
 import { createLatestWriter, type LatestWriter } from "@/lib/latest-writer";
 import { PairedWeekendCountField, ShareWithField, pairedWeekendText } from "./fte-share-fields";
+import { DistributeByField, DistributionRulesBox, EachPersonsShare } from "./distribution-fields";
+import { answerError, answerPatches, applyPatches, mergeFollowed, restoreFollowed, serverPart, shiftBody, type ShiftAnswer, type ShiftPatch } from "./distribution-form";
+import type { DistributeBy, FollowedShift } from "@/lib/shift-share-link";
 import { shiftGroupSize } from "@/lib/shift-share-link";
 import { SpacingGroupField } from "./spacing-group-field";
 import { TUNING_DEFAULTS, WEEKDAY_NAMES, isWeekendDow, readTuning, tuningError, tuningNeedsSave, weekendLabel, weekendSecondDow, type SchedulerTuning, type TuningKey } from "@/lib/scheduler-tuning";
@@ -119,6 +122,7 @@ type ShiftType = {
   evenAcrossMonths?: boolean;
   shareLimit?: boolean; // card #1261: sharing by FTE
   shareWithShiftId?: string | null;
+  distributeBy?: string | null; // card #1327: null = the department's setting
   shareRequestsOver?: boolean;
   pairedWeekendCount?: number;
   shareAllDays?: boolean; // card #1266
@@ -1029,11 +1033,15 @@ function ActivationPanel({ shift, committed, onCancel, onConfirm }: { shift: Shi
   );
 }
 
-function ShiftTypesSection({ shifts, onShiftsChange: setShifts, pushUndo, initialFollowRules, initialFollowAvoids, initialRequiredFollowers }: { shifts: ShiftType[]; onShiftsChange: React.Dispatch<React.SetStateAction<ShiftType[]>>; pushUndo: (a: UndoAction) => void; initialFollowRules: FollowRuleData[]; initialFollowAvoids: FollowAvoidData[]; initialRequiredFollowers: RequiredFollowerData[] }) {
+function ShiftTypesSection({ shifts, onShiftsChange: setShifts, lastSaved, onLastSavedChange: setLastSaved, department, pushUndo, initialFollowRules, initialFollowAvoids, initialRequiredFollowers }: { shifts: ShiftType[]; onShiftsChange: React.Dispatch<React.SetStateAction<ShiftType[]>>; lastSaved: ShiftType[]; onLastSavedChange: React.Dispatch<React.SetStateAction<ShiftType[]>>; department: DistributeBy; pushUndo: (a: UndoAction) => void; initialFollowRules: FollowRuleData[]; initialFollowAvoids: FollowAvoidData[]; initialRequiredFollowers: RequiredFollowerData[] }) {
   const tuning = useTuning(); // card #215: saved weekend / spacing values for the help text
   const canEdit = useCanEdit();
-  // Each shift as last SAVED (not page-load props): Cancel reverts to it and Undo restores it.
-  const [lastSaved, setLastSaved] = useState(shifts);
+  // `lastSaved`: each shift as last SAVED (not page-load props): Cancel reverts to it and Undo restores it.
+  // Card #1327: a save can change the shifts it is counted together with, so an answer goes to both lists.
+  const patchShifts = useCallback((patches: ShiftPatch[]) => {
+    setShifts((cur) => applyPatches(cur, patches));
+    setLastSaved((cur) => applyPatches(cur, patches));
+  }, [setShifts, setLastSaved]);
   const [status, setStatus] = useState<SaveStatus>("idle");
   const [error, setError] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -1089,7 +1097,7 @@ function ShiftTypesSection({ shifts, onShiftsChange: setShifts, pushUndo, initia
   // eligibility and the new-hire defaults (refused, 409, when anyone changed them since).
   // Card #80: HELD while the panel is open (its toast would be covered and its countdown would run
   // out during slow remaining steps or a Retry); offered when the panel closes.
-  function pushActivationUndo(prev: ShiftType, undo: ActivationUndo, shift: ShiftType) {
+  function pushActivationUndo(prev: ShiftType, undo: ActivationUndo, shift: ShiftType, followed: FollowedShift[]) {
       pendingActivationUndo.current = {
         label: `Turned on ${shift.code}`,
         execute: async () => {
@@ -1098,7 +1106,7 @@ function ShiftTypesSection({ shifts, onShiftsChange: setShifts, pushUndo, initia
           const res = await fetch("/api/settings/shift-types/activation", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ id: prev.id, version: undo.version, ...undo.inverse, shift: prev }),
+            body: JSON.stringify({ id: prev.id, version: undo.version, ...undo.inverse, shift: shiftBody(prev, shift) }),
           }).catch(() => null);
           if (!res?.ok) {
             const j = await res?.json().catch(() => null);
@@ -1107,10 +1115,56 @@ function ShiftTypesSection({ shifts, onShiftsChange: setShifts, pushUndo, initia
             return;
           }
           window.dispatchEvent(new CustomEvent(TYPE_DEFAULTS_EVENT, { detail: { shiftTypeId: prev.id, typeIds: undo.inverse.defaultEmploymentTypeIds } }));
-          setShifts((cur) => cur.map((s) => s.id === prev.id ? prev : s));
-          setLastSaved((cur) => cur.map((s) => s.id === prev.id ? prev : s));
+          const j = await res.json().catch(() => null) as { shift?: ShiftAnswer; followed?: FollowedShift[] } | null;
+          await finishUndo(prev, { ...j?.shift, followed: j?.followed }, followed);
         },
       };
+  }
+
+  // The edited shift is back on the server: show it, then put back the shifts that followed it (card #1327).
+  async function finishUndo(prev: ShiftType, answer: ShiftAnswer, followed: FollowedShift[]) {
+    setShifts((cur) => cur.map((s) => s.id === prev.id ? prev : s));
+    setLastSaved((cur) => cur.map((s) => s.id === prev.id ? prev : s));
+    patchShifts(answerPatches(prev.id, answer, answer.followed));
+    try {
+      await restoreFollowed(followed, answer.followed, lastSaved, putShift, patchShifts);
+      setStatus("idle");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Undo failed");
+      setStatus("error");
+    }
+  }
+
+  async function putShift(body: object): Promise<ShiftAnswer> {
+    const res = await fetch("/api/settings/shift-types", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }).catch(() => null);
+    if (!res) throw new Error("The server could not be reached.");
+    if (!res.ok) throw new Error(await answerError(res));
+    return res.json();
+  }
+
+  // A plain save whose shift is on the server already while a later step has not finished. A retry adds to it; its Undo
+  // is offered when the save finishes or the editor is closed.
+  const savedEdit = useRef<{ prev: ShiftType; saved: ShiftType; followed: FollowedShift[] } | null>(null);
+  function offerSavedEditUndo() {
+    const held = savedEdit.current;
+    savedEdit.current = null;
+    if (!held) return;
+    const { prev, saved, followed } = held;
+    pushUndo({
+      label: `Updated ${saved.code}`,
+      execute: async () => {
+        try {
+          await finishUndo(prev, await putShift(shiftBody(prev, saved)), followed);
+        } catch (e) {
+          setError(`Undo failed: ${e instanceof Error ? e.message : ""}`);
+          setStatus("error");
+        }
+      },
+    });
   }
 
   function offerHeldActivationUndo() {
@@ -1128,13 +1182,16 @@ function ShiftTypesSection({ shifts, onShiftsChange: setShifts, pushUndo, initia
       return null;
     }
     setStatus("saving");
+    // Card #1327: the shift as the server has it after this save (its load and its distribution rules).
+    let saved = shift;
     try {
       const alreadyCommitted = activationAlreadyCommitted(committed, shift.id, activation?.version);
+      if (activation && alreadyCommitted) saved = prev ?? shift;
       if (activation && !alreadyCommitted) {
         const res = await fetch("/api/settings/shift-types/activation", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id: shift.id, version: activation.version, autoSchedulable: true, eligibleStaffIds: activation.eligibleStaffIds, defaultEmploymentTypeIds: activation.defaultEmploymentTypeIds, shift }),
+          body: JSON.stringify({ id: shift.id, version: activation.version, autoSchedulable: true, eligibleStaffIds: activation.eligibleStaffIds, defaultEmploymentTypeIds: activation.defaultEmploymentTypeIds, shift: shiftBody(shift, prev) }),
         });
         const j = await res.json().catch(() => null);
         if (!res.ok) throw new Error(j?.error ?? `Save failed (${res.status})`);
@@ -1143,15 +1200,18 @@ function ShiftTypesSection({ shifts, onShiftsChange: setShifts, pushUndo, initia
         // Saved: from here on the shift IS on. Record it (a retry skips this step), make it the
         // saved row (Cancel returns to it) and offer its Undo now, whatever the later steps do.
         setCommitted({ shiftId: shift.id, version: activation.version });
-        setLastSaved((cur) => cur.some((s) => s.id === shift.id) ? cur.map((s) => s.id === shift.id ? shift : s) : [...cur, shift]);
-        if (prev) pushActivationUndo(prev, activationUndo, shift);
+        saved = { ...shift, ...serverPart(j.shift ?? {}) };
+        setLastSaved((cur) => cur.some((s) => s.id === shift.id) ? cur.map((s) => s.id === shift.id ? saved : s) : [...cur, saved]);
+        patchShifts(answerPatches(shift.id, j.shift ?? {}, j.followed));
+        if (prev) pushActivationUndo(prev, activationUndo, saved, j.followed ?? []);
       } else if (!activation) {
-        const res = await fetch("/api/settings/shift-types", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(shift),
-        });
-        if (!res.ok) throw new Error(await res.text());
+        const row = await putShift(shiftBody(shift, prev));
+        saved = { ...shift, ...serverPart(row) };
+        setLastSaved((cur) => cur.some((s) => s.id === shift.id) ? cur.map((s) => s.id === shift.id ? saved : s) : [...cur, saved]);
+        patchShifts(answerPatches(shift.id, row, row.followed));
+        const held = savedEdit.current?.prev.id === shift.id ? savedEdit.current : null;
+        const before = held?.prev ?? prev;
+        savedEdit.current = before ? { prev: before, saved, followed: mergeFollowed(held?.followed ?? [], row.followed ?? []) } : null;
       }
 
       const frRules: Array<{ allowedShiftId: string | null; allowOffShifts: boolean }> = [];
@@ -1220,23 +1280,9 @@ function ShiftTypesSection({ shifts, onShiftsChange: setShifts, pushUndo, initia
       setCommitted(null);
       offerHeldActivationUndo(); // the panel closes now (its parent awaits this save)
       setEditingId(null);
-      setLastSaved((cur) => cur.some((s) => s.id === shift.id) ? cur.map((s) => s.id === shift.id ? shift : s) : [...cur, shift]);
+      setLastSaved((cur) => cur.some((s) => s.id === shift.id) ? cur.map((s) => s.id === shift.id ? saved : s) : [...cur, saved]);
       setTimeout(() => setStatus("idle"), 2000);
-
-      if (!activation && prev) {
-        pushUndo({
-          label: `Updated ${shift.code}`,
-          execute: async () => {
-            await fetch("/api/settings/shift-types", {
-              method: "PUT",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(prev),
-            });
-            setShifts((cur) => cur.map((s) => s.id === prev.id ? prev : s));
-            setLastSaved((cur) => cur.map((s) => s.id === prev.id ? prev : s));
-          },
-        });
-      }
+      offerSavedEditUndo();
       return null;
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Failed";
@@ -1248,7 +1294,7 @@ function ShiftTypesSection({ shifts, onShiftsChange: setShifts, pushUndo, initia
 
   async function deleteShift(id: string) {
     if (!confirm("Delete this shift type?")) return;
-    const deleted = shifts.find((s) => s.id === id);
+    const deleted = lastSaved.find((s) => s.id === id); // not the editor's unsaved changes
     setStatus("saving");
     try {
       const res = await fetch("/api/settings/shift-types", {
@@ -1260,6 +1306,7 @@ function ShiftTypesSection({ shifts, onShiftsChange: setShifts, pushUndo, initia
         const data = await res.json();
         throw new Error(data.error || "Failed");
       }
+      savedEdit.current = null; // an Undo of its edit has nothing to go to
       setShifts((prev) => prev.filter((s) => s.id !== id));
       setLastSaved((prev) => prev.filter((s) => s.id !== id));
       setStatus("saved");
@@ -1273,15 +1320,20 @@ function ShiftTypesSection({ shifts, onShiftsChange: setShifts, pushUndo, initia
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify(deleted),
-            });
-            if (!res.ok) return;
+            }).catch(() => null);
+            if (!res?.ok) {
+              setError(`Undo failed: ${res ? await answerError(res) : "The server could not be reached."}`);
+              setStatus("error");
+              return;
+            }
             const created = await res.json();
             // Card #75: a re-created shift always comes back with Auto-schedule off (the server
             // forces it); turning it on again opens the panel that chooses who gets it.
             // Card #1261: the server drops "Count together with" when that shift is gone by now.
-            const back = { ...deleted, id: created.id, autoSchedulable: !!created.autoSchedulable, shareWithShiftId: created.shareWithShiftId ?? null };
+            const back = { ...deleted, id: created.id, autoSchedulable: !!created.autoSchedulable, ...serverPart(created) };
             setShifts((cur) => [...cur, back]);
             setLastSaved((cur) => [...cur, back]);
+            patchShifts(answerPatches(created.id, created, created.followed));
           },
         });
       }
@@ -1331,6 +1383,7 @@ function ShiftTypesSection({ shifts, onShiftsChange: setShifts, pushUndo, initia
         evenAcrossMonths: created.evenAcrossMonths ?? false,
         shareLimit: created.shareLimit ?? false,
         shareWithShiftId: created.shareWithShiftId ?? null,
+        distributeBy: created.distributeBy ?? null,
         shareRequestsOver: created.shareRequestsOver ?? true,
         pairedWeekendCount: created.pairedWeekendCount ?? 1,
         shareAllDays: created.shareAllDays ?? false,
@@ -1376,11 +1429,14 @@ function ShiftTypesSection({ shifts, onShiftsChange: setShifts, pushUndo, initia
     setShifts((prev) => prev.map((s) => s.id === id ? { ...s, [field]: value } : s));
   }
 
+  const offerHeldUndo = useRef(offerSavedEditUndo);
+  useEffect(() => { offerHeldUndo.current = offerSavedEditUndo; });
   const cancelEdit = useCallback(() => {
     if (!editingId) return;
     const orig = lastSaved.find((s) => s.id === editingId);
     if (orig) setShifts((prev) => prev.map((s) => s.id === editingId ? orig : s));
     setEditingId(null);
+    offerHeldUndo.current();
   }, [editingId, lastSaved, setShifts]);
   // While the activation panel is open, Escape closes only the panel (not the edit window too).
   useEscape(() => { if (!activating) cancelEdit(); });
@@ -1480,7 +1536,7 @@ function ShiftTypesSection({ shifts, onShiftsChange: setShifts, pushUndo, initia
                 onDrop={() => canEdit && handleDrop(i)}
                 onDragEnd={handleDragEnd}
                 className={`transition-colors ${canEdit ? "cursor-pointer" : ""} ${dragOverIdx === i ? "bg-blue-900/30 border-t border-blue-500" : "hover:bg-slate-700/30"}`}
-                onClick={() => canEdit && setEditingId(st.id)}
+                onClick={() => { if (canEdit) { setStatus("idle"); setEditingId(st.id); } }}
               >
                 <td className={`py-2 px-1 w-8 text-center ${canEdit ? "cursor-grab" : ""}`} onClick={(e) => e.stopPropagation()}>
                   <span className="text-slate-600 text-xs select-none">⠿</span>
@@ -1653,14 +1709,15 @@ function ShiftTypesSection({ shifts, onShiftsChange: setShifts, pushUndo, initia
                   </select>
                 </div>
               </FieldRow>
-              <FieldRow label="Keep counts even across months" description={`Each month this shift is shared out evenly first, as usual. Among people within ${tuning.evenBandCalls} shift${tuning.evenBandCalls === 1 ? "" : "s"} of each other this month (Settings › Scheduler tuning), whoever is owed most from earlier months (since the date under Settings › Scheduling › Scheduled shift share) goes first: a tie-break only. People are owed a share only of days they could have worked it, and new staff start level.`}>
+              <FieldRow label="Keep counts even across months" description={`Each month this shift is distributed evenly first, as usual. Among people within ${tuning.evenBandCalls} shift${tuning.evenBandCalls === 1 ? "" : "s"} of each other this month (Settings › Scheduler tuning), whoever is owed most from earlier months (since the date under Settings › Scheduling › Count shifts from) goes first: a tie-break only. People are owed a share only of days they could have worked it, and new staff start level.`}>
                 <input disabled={!canEdit} type="checkbox" checked={!!editingShift.evenAcrossMonths} onChange={(e) => updateField(editingShift.id, "evenAcrossMonths", e.target.checked)} className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" />
               </FieldRow>
-              <FieldRow label="Share by FTE" description={`A goal for each month: whoever is owed most this month goes first, and shares follow FTE, adjusted for leave. Someone goes over their share only to reach their hours, to finish a pair of long shifts, to cover a day nobody else can, or for a request. Earlier months are a tie-break only: they decide between people within ${tuning.evenBandCalls} shift${tuning.evenBandCalls === 1 ? "" : "s"} of each other this month (Settings › Scheduler tuning). Approved requests and hand-entered shifts always stand, and count.`}>
-                <input disabled={!canEdit} type="checkbox" checked={!!editingShift.shareLimit} onChange={(e) => updateField(editingShift.id, "shareLimit", e.target.checked)} className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" />
+              <FieldRow label="Distribute by" description={`How this shift is divided up each month. Unallocated FTE is what is left of a person’s FTE after their allocated time (Staff page). It is a goal: whoever is owed most this month goes first, adjusted for leave. Someone goes over their share only to reach their hours, to finish a pair of long shifts, to cover a day nobody else can, or for a request. Earlier months only decide between people within ${tuning.evenBandCalls} shift${tuning.evenBandCalls === 1 ? "" : "s"} of each other this month (Settings › Scheduler tuning). More rules: Settings › Scheduling › Distribution rules.`}>
+                <DistributeByField shiftId={editingShift.id} saved={lastSaved} form={shifts} department={department} disabled={!canEdit} onChange={(patch) => setShifts((cur) => cur.map((s) => s.id === editingShift.id ? { ...s, ...patch } : s))} />
               </FieldRow>
+              <EachPersonsShare key={editingShift.id} shiftId={editingShift.id} saved={lastSaved} form={shifts} department={department} />
               {(editingShift.shareLimit || editingShift.shareWithShiftId) && (
-                <FieldRow label="Count together with" description="The two shifts are shared out as one load: working one leaves less of the other. Set it on one of the two.">
+                <FieldRow label="Count together with" description="The two shifts are distributed as one load: working one leaves less of the other. Set it on one of the two.">
                   <ShareWithField shiftId={editingShift.id} shifts={shifts} disabled={!canEdit} onChange={(v) => updateField(editingShift.id, "shareWithShiftId", v)} />
                 </FieldRow>
               )}
@@ -1668,22 +1725,6 @@ function ShiftTypesSection({ shifts, onShiftsChange: setShifts, pushUndo, initia
                 <FieldRow label="Requests can go over the share" description="On: a pending request for this shift is placed even when it takes the person over their share. Off: it stays pending, with a note that says why. Requests count toward the share either way.">
                   <input disabled={!canEdit} type="checkbox" checked={editingShift.shareRequestsOver ?? true} onChange={(e) => updateField(editingShift.id, "shareRequestsOver", e.target.checked)} className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" />
                 </FieldRow>
-              )}
-              {editingShift.shareLimit && (
-                <>
-                  <FieldRow label="Share over the whole month" description="On: the share follows FTE over every day of the month, also for someone who can take this shift on only a few weekdays. With no possible day in a month they are owed nothing for it. Off: their share grows only on the days they can take it. Leave and days off count less either way.">
-                    <input disabled={!canEdit} type="checkbox" checked={!!editingShift.shareAllDays} onChange={(e) => updateField(editingShift.id, "shareAllDays", e.target.checked)} className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" />
-                  </FieldRow>
-                  <FieldRow label="Preferred numbers come before the share" description="On: a person’s own preferred minimum for this shift is met first, even over their share, and someone at their preferred maximum goes last. Off: the share comes first. Hard minimums and maximums always do.">
-                    <input disabled={!canEdit} type="checkbox" checked={!!editingShift.sharePreferredFirst} onChange={(e) => updateField(editingShift.id, "sharePreferredFirst", e.target.checked)} className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" />
-                  </FieldRow>
-                  <FieldRow label="People with few possible days go first" description="On: someone who is due this shift and has no more possible days left in the month than shifts due goes before people who are owed more.">
-                    <input disabled={!canEdit} type="checkbox" checked={!!editingShift.shareFewDaysFirst} onChange={(e) => updateField(editingShift.id, "shareFewDaysFirst", e.target.checked)} className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" />
-                  </FieldRow>
-                  <FieldRow label="Extra requested shifts don’t count later" description="Earlier months only break ties. On: approved requests above the number a person was due in a month are left out of that tie-break, and only decide when it is even too. Off: every extra shift counts in the tie-break.">
-                    <input disabled={!canEdit} type="checkbox" checked={!!editingShift.shareExtraRequestsTie} onChange={(e) => updateField(editingShift.id, "shareExtraRequestsTie", e.target.checked)} className="rounded border-slate-600 w-4 h-4 disabled:opacity-50" />
-                  </FieldRow>
-                </>
               )}
               {!editingShift.weekendPaired && shiftGroupSize(editingShift.defaultHours, shifts.find((s) => s.isFillShift)?.defaultHours ?? 0) > 1 && (
                 <FieldRow label="Allow a single one to fix hours" description="This shift is longer than the default shift for filling hours, so each person normally gets it in a group (usually a pair) within a pay period. On: someone whose hours come out exact with fewer may get just that many. It never takes a day from the group of someone who is ahead in line.">
@@ -1704,6 +1745,7 @@ function ShiftTypesSection({ shifts, onShiftsChange: setShifts, pushUndo, initia
               </FieldRow>
             </div>
 
+            {status === "error" && error && <div role="alert" className="px-6 pt-3 border-t border-slate-700 text-sm text-red-400">{error}</div>}
             <div className="flex items-center justify-between px-6 py-4 border-t border-slate-700">
               {canEdit && (
                 <button
@@ -3738,7 +3780,10 @@ function DateFormatSection({ selected, onChange }: { selected: string; onChange:
   );
 }
 
-function SchedulingPrefsSection({ initial, shiftTypes }: { initial: SchedulingPrefs; shiftTypes: ShiftType[] }) {
+function SchedulingPrefsSection({ initial, shiftTypes, savedShifts, onShiftsSaved, onShareBasisSaved, pushUndo }: {
+  initial: SchedulingPrefs; shiftTypes: ShiftType[]; savedShifts: ShiftType[]; onShiftsSaved: (patches: ShiftPatch[]) => void;
+  onShareBasisSaved: (basis: ShiftShareBasis) => void; pushUndo: (a: UndoAction) => void;
+}) {
   const canEdit = useCanEdit();
   const [prefs, setPrefs] = useState(initial);
   const [status, setStatus] = useState<SaveStatus>("idle");
@@ -3924,8 +3969,8 @@ function SchedulingPrefsSection({ initial, shiftTypes }: { initial: SchedulingPr
   };
 
   const [shareStatus, setShareStatus] = useState<SaveStatus>("idle");
-  async function saveShareBasis(value: ShiftShareBasis) {
-    const prev = prefs.shiftShareBasis;
+  async function saveShareBasis(value: ShiftShareBasis, undoOf?: ShiftShareBasis) {
+    const prev = undoOf ?? prefs.shiftShareBasis;
     setPrefs((p) => ({ ...p, shiftShareBasis: value }));
     setShareStatus("saving");
     try {
@@ -3936,6 +3981,9 @@ function SchedulingPrefsSection({ initial, shiftTypes }: { initial: SchedulingPr
       });
       if (!res.ok) throw new Error(await res.text());
       setShareStatus("saved");
+      onShareBasisSaved(value);
+      // Card #1327: this setting is shown only while it is "Equal per person", so turning it off takes it away.
+      if (undoOf === undefined && value !== prev) pushUndo({ label: "Changed: Scheduled shift share", execute: () => saveShareBasis(prev, value) });
       setTimeout(() => setShareStatus("idle"), 2000);
     } catch {
       setPrefs((p) => ({ ...p, shiftShareBasis: prev }));
@@ -4271,10 +4319,13 @@ function SchedulingPrefsSection({ initial, shiftTypes }: { initial: SchedulingPr
           </label>
         </div>
 
+        <DistributionRulesBox saved={savedShifts} canEdit={canEdit} onSaved={onShiftsSaved} pushUndo={pushUndo} />
+
+        {(prefs.shiftShareBasis === "head" || shareStatus !== "idle") && (
         <div className="pt-2 border-t border-slate-700/50">
           <div className="text-sm font-medium text-slate-200">Scheduled shift share</div>
           <div className="text-xs text-slate-400">
-            How the auto-scheduler splits a scheduled shift&apos;s slots (CALL, ORC, ORL…) across eligible staff within a run. Shifts a staffer already holds in the window (requests, manual entries) count toward their share. Hard per-staff limits and requests always rank above this.
+            How the auto-scheduler splits a shift that has no choice of its own under &quot;Distribute by&quot; (Settings › Shift Types). Shifts a staffer already holds in the window (requests, manual entries) count toward their share. Hard per-staff limits and requests always rank above this.
             {shareStatus === "saving" && <span className="ml-2 text-slate-500">Saving…</span>}
             {shareStatus === "saved" && <span className="ml-2 text-emerald-400">Saved</span>}
             {shareStatus === "error" && <span className="ml-2 text-rose-400">Failed</span>}
@@ -4299,8 +4350,12 @@ function SchedulingPrefsSection({ initial, shiftTypes }: { initial: SchedulingPr
               </button>
             ))}
           </div>
-          <div className="mt-3 flex flex-wrap items-center gap-2">
-            <label htmlFor="shift-balance-from" className="text-sm text-slate-300">Count shifts from</label>
+        </div>
+        )}
+
+        <div className="pt-2 border-t border-slate-700/50">
+          <div className="flex flex-wrap items-center gap-2">
+            <label htmlFor="shift-balance-from" className="text-sm font-medium text-slate-200">Count shifts from</label>
             <DateField
               id="shift-balance-from"
               calendarLabel="Count shifts from"
@@ -7398,6 +7453,13 @@ export function SettingsPage({ shiftTypes: initialShiftTypes, staffingReqs, payP
   const undo = useUndo();
   // One shift list for the whole page: Shift Types edits it, every other section reads it.
   const [shiftTypes, setShiftTypes] = useState(initialShiftTypes);
+  // The same shifts without the editor's unsaved changes (card #1327: the distribution rules read and write them too).
+  const [savedShifts, setSavedShifts] = useState(initialShiftTypes);
+  const patchShifts = useCallback((patches: ShiftPatch[]) => {
+    setShiftTypes((cur) => applyPatches(cur, patches));
+    setSavedShifts((cur) => applyPatches(cur, patches));
+  }, []);
+  const [shareBasis, setShareBasis] = useState(schedulingPrefs.shiftShareBasis);
   // Card #300: the saved Additional/Count columns (with ids), kept current by their sections' saves.
   const [savedAggColumns, setSavedAggColumns] = useState(() => initialPrintAggregateColumns.map((c) => ({ id: c.id, label: c.label })));
   const [savedCountColumns, setSavedCountColumns] = useState(() => initialCountColumns.map((c) => ({ id: c.id, label: c.label })));
@@ -7429,14 +7491,14 @@ export function SettingsPage({ shiftTypes: initialShiftTypes, staffingReqs, payP
 
         <SectionGroup label="Definitions" />
         <div className="space-y-4 mb-8 mt-3">
-          <ShiftTypesSection shifts={shiftTypes} onShiftsChange={setShiftTypes} pushUndo={undo.push} initialFollowRules={initialFollowRules} initialFollowAvoids={initialFollowAvoids} initialRequiredFollowers={initialRequiredFollowers} />
+          <ShiftTypesSection shifts={shiftTypes} onShiftsChange={setShiftTypes} lastSaved={savedShifts} onLastSavedChange={setSavedShifts} department={shareBasis === "head" ? "head" : "total"} pushUndo={undo.push} initialFollowRules={initialFollowRules} initialFollowAvoids={initialFollowAvoids} initialRequiredFollowers={initialRequiredFollowers} />
           <EmploymentTypesSection initial={employmentTypes} pushUndo={undo.push} shiftTypes={shiftTypes} />
         </div>
 
         <SectionGroup label="Scheduling Engine" />
         <div className="space-y-4 mb-8 mt-3">
           <StaffingSection initial={staffingReqs} shiftTypes={shiftTypes} pushUndo={undo.push} />
-          <SchedulingPrefsSection initial={schedulingPrefs} shiftTypes={shiftTypes} />
+          <SchedulingPrefsSection initial={schedulingPrefs} shiftTypes={shiftTypes} savedShifts={savedShifts} onShiftsSaved={patchShifts} onShareBasisSaved={setShareBasis} pushUndo={undo.push} />
           <SchedulerTuningSection initial={savedTuning} onSaved={setSavedTuning} />
           <PayPeriodPrefsSection initial={departmentTargets} shiftTypes={shiftTypes} />
           <DesirabilitySection initial={desirabilityWeights} shiftTypes={shiftTypes} pushUndo={undo.push} />

@@ -9,6 +9,7 @@ import { lockEligibility } from "@/lib/eligibility-write";
 import { SHIFT_TYPE_EDITABLE_FIELDS as EDITABLE_FIELDS, sanitizePrintBg, shiftFieldsError, normalizeShiftFields } from "@/lib/shift-type-fields";
 import { normalizeSpreadGroup } from "@/lib/spread-groups";
 import { shareLinkError, shareLinkedCode } from "@/lib/shift-share-link";
+import { DistributionRefused, lockShiftDistribution, openDistribution, settleDistribution } from "@/lib/shift-distribution";
 import { gated } from "@/lib/write-gate";
 
 async function handlePUT(req: NextRequest) {
@@ -38,15 +39,18 @@ async function handlePUT(req: NextRequest) {
 
   // Card #75: autoSchedulable is part of the activation version, so a plain save that changes it
   // takes the eligibility lock like every other writer the activation panel compares against.
-  const result = await prisma.$transaction(async (tx) => {
-    if ("autoSchedulable" in updateData) await lockEligibility(tx);
-    // Card #1261: "Count together with" names an existing shift, checked in the same transaction.
-    const linkErr = await shareLinkError(tx, id, data);
-    if (linkErr) return { linkErr };
-    return { updated: await tx.shiftType.update({ where: { id }, data: updateData }) };
-  });
-  if ("linkErr" in result) return NextResponse.json({ error: result.linkErr }, { status: 400 });
-  return NextResponse.json(result.updated);
+  try {
+    return NextResponse.json(await prisma.$transaction(async (tx) => {
+      if ("autoSchedulable" in updateData) await lockEligibility(tx);
+      const before = await openDistribution(tx, id, updateData as Record<string, unknown>); // cards #1261, #1327
+      await tx.shiftType.update({ where: { id }, data: updateData });
+      const followed = await settleDistribution(tx, id, before, updateData as Record<string, unknown>);
+      return { ...(await tx.shiftType.findUniqueOrThrow({ where: { id } })), followed };
+    }));
+  } catch (e) {
+    if (e instanceof DistributionRefused) return NextResponse.json({ error: e.message }, { status: e.status });
+    throw e;
+  }
 }
 
 async function handlePOST(req: NextRequest) {
@@ -61,10 +65,11 @@ async function handlePOST(req: NextRequest) {
 
   // Card #1261: undoing a delete re-creates the old row; a shift it was counted together with may be gone by now.
   // It is checked in the transaction that creates the row, which holds it, so a delete can't land in between.
-  const created = await prisma.$transaction(async (tx) => {
+  const create = () => prisma.$transaction(async (tx) => {
+    const before = await openDistribution(tx, null, data); // card #1327: its load, when it has one
     const shareWith = data.shareWithShiftId && !(await shareLinkError(tx, "", data)) ? data.shareWithShiftId : null;
     const maxSort = await tx.shiftType.aggregate({ _max: { sortOrder: true } });
-    return tx.shiftType.create({ data: {
+    const { id } = await tx.shiftType.create({ data: {
       name: data.name,
       code: data.code,
       defaultHours: data.defaultHours ?? 8,
@@ -89,6 +94,7 @@ async function handlePOST(req: NextRequest) {
       evenAcrossMonths: data.evenAcrossMonths ?? false,
       shareLimit: data.shareLimit ?? false, // card #1261
       shareWithShiftId: shareWith,
+      distributeBy: data.distributeBy ?? null, // card #1327: null = the department's setting
       shareRequestsOver: data.shareRequestsOver ?? true,
       pairedWeekendCount: data.pairedWeekendCount ?? 1,
       shareAllDays: data.shareAllDays ?? false, // card #1266
@@ -107,12 +113,19 @@ async function handlePOST(req: NextRequest) {
       dedicatedColumn: data.dedicatedColumn ?? false,
       boldOnSchedule: data.boldOnSchedule ?? false,
     } });
+    const followed = await settleDistribution(tx, id, before, data);
+    return { ...(await tx.shiftType.findUniqueOrThrow({ where: { id } })), followed };
   });
 
   // Card #75: a new shift is granted to nobody. Who may get it (and which employment types give
   // it to new hires) is chosen in the activation panel when its Auto-schedule is turned on.
 
-  return NextResponse.json(created);
+  try {
+    return NextResponse.json(await create());
+  } catch (e) {
+    if (e instanceof DistributionRefused) return NextResponse.json({ error: e.message }, { status: e.status });
+    throw e;
+  }
 }
 
 async function handleDELETE(req: NextRequest) {
@@ -173,6 +186,7 @@ async function handleDELETE(req: NextRequest) {
   // Card #1261: another shift counted together with this one. Checked in the
   // delete's own transaction.
   const linkedCode = await prisma.$transaction(async (tx) => {
+    await lockShiftDistribution(tx); // card #1327: before any row
     const code = await shareLinkedCode(tx, id);
     if (code === null) await tx.shiftType.delete({ where: { id } });
     return code;

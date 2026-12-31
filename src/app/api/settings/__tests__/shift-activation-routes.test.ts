@@ -8,6 +8,7 @@ const calls = { apply: [] as Record<string, unknown>[], upsert: [] as Record<str
 const fake = {
   shiftType: {
     findUnique: async ({ where }: { where: { id: string } }) => ({ id: where.id, autoSchedulable: true }),
+    findUniqueOrThrow: async ({ where }: { where: { id: string } }) => ({ id: where.id }),
     aggregate: async () => ({ _max: { sortOrder: 3 } }),
     create: async ({ data }: { data: Record<string, unknown> }) => { calls.created.push(data); return { id: "new", ...data }; },
     findMany: async () => [],
@@ -17,6 +18,7 @@ const fake = {
     findFirst: async () => ({ activationWorkedDefault: "bogus", activationNeverDefault: "eligible", activationNewHireDefault: "match" }),
     upsert: async (a: Record<string, unknown>) => { calls.upsert.push(a); return {}; },
   },
+  $executeRaw: async () => 1, // the locks
   async $transaction<T>(fn: (tx: unknown) => Promise<T>): Promise<T> { return fn(this); },
 };
 

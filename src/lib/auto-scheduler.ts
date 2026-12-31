@@ -13,7 +13,8 @@ import { couldWorkOn, excessLeaveDays, type LeavePolicy } from "./leave-policy";
 import { parseHoursPolicy, type HoursPolicy } from "./autogen-hours-policy";
 import { tallyBalances, sharesOf, spacingLoad, spacingChange, addDays, targetPayPeriods, type BalanceTally } from "./shift-balance";
 import { addsLoad, isOverShare, raisesExcess, ShareLedger, type CellChange } from "./fte-share";
-import { shareGroupIds, shiftGroupSize } from "./shift-share-link";
+import { loadBasis, shareGroupIds, shiftGroupSize, type DistributeBy } from "./shift-share-link";
+import { distributionWeight, usesUnallocated } from "./allocation";
 import { spreadGroupKey } from "./spread-groups";
 import { closingPairBlock, secondDayHolders, type ClosingCell, type ClosingInput, type ClosingWorld } from "./closing-weekend";
 import { gapBreaks, gapList, gapListShrank, gapTrialBeats, type GapTrialOutcome } from "./shift-gap";
@@ -28,6 +29,8 @@ export type ScheduleStaff = {
   initials: string;
   /** 0 when the person's employment type has no FTE % (card #71). */
   ftePercentage: number;
+  /** Card #1327: the part of that FTE set aside for work shifts, 0 to 1 (missing = none). See allocation.ts. */
+  allocated?: number;
   /** Card #71: fixed hours per pay period (types without an FTE %), else null. Replaces the FTE target. */
   fixedHoursPerPp: number | null;
   /** Card #71: counted in fairness (the employment type's includedInFairness setting). */
@@ -72,7 +75,8 @@ export type ScheduleShiftType = {
   // department's shiftBalanceFrom) shares this shift out; earlier months only break ties.
   evenAcrossMonths?: boolean;
   // Card #1261: sharing by FTE; the math is in fte-share.ts, the engine asks it through shareRefuses, exchangeOverShare and groupOverShare.
-  shareLimit?: boolean; // "Share by FTE"
+  shareLimit?: boolean; // has a monthly share
+  distributeBy?: string | null; // card #1327: read only through loadBasis (null/missing = shiftShareBasis)
   shareWithShiftId?: string | null; // "Count together with" (see shareGroupIds)
   shareRequestsOver?: boolean; // a request may go over the share (missing = yes)
   // Card #1266: how the share works, each a department setting of the shift (missing = off).
@@ -1233,6 +1237,10 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     dayMap.set(sr.dayKey, sr.minCount);
   }
 
+  // Card #1327: fairness divides by unallocated FTE as soon as one load is distributed by it.
+  const fairnessBasis: DistributeBy = usesUnallocated(shiftTypes) ? "unallocated" : "total";
+  const fairnessWeight = (p: ScheduleStaff): number => distributionWeight(fairnessBasis, p.ftePercentage, p.allocated ?? 0);
+
   const fairness = computeFairness({
     assignments: [...historicalAssignments, ...existingAssignments].map((a) => ({
       staffId: a.staffId,
@@ -1257,6 +1265,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       isAutoScheduled: p.isAutoScheduled,
       inFairness: p.inFairness,
       eligibleShiftTypeIds: p.eligibleShiftTypeIds,
+      weight: fairnessWeight(p),
     })),
     desirabilityWeights,
     holidays,
@@ -2173,10 +2182,14 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     }
   }
 
-  const shareBasis: ShiftShareBasis = schedulingPreferences.shiftShareBasis ?? "fte";
-  function shareWeight(p: ScheduleStaff): number {
-    return shareBasis === "fte" && p.ftePercentage > 0 ? p.ftePercentage : 1;
+  // Card #1327: one basis per load; without one, the department's shiftShareBasis.
+  const departmentBasis: DistributeBy = (schedulingPreferences.shiftShareBasis ?? "fte") === "head" ? "head" : "total";
+  const basisOf = new Map(shiftTypes.map((st) => [st.id, loadBasis(st.id, shiftTypes) ?? departmentBasis] as const));
+  function shareWeight(p: ScheduleStaff, st: ScheduleShiftType): number {
+    return distributionWeight(basisOf.get(st.id) ?? departmentBasis, p.ftePercentage, p.allocated ?? 0);
   }
+  /** Added to a count or balance that ranks people: someone with weight 0 is owed nothing, so they come after everyone else. */
+  const lastPlace = (p: ScheduleStaff, st: ScheduleShiftType): number => (shareWeight(p, st) > 0 ? 0 : 1e6);
 
   // ── Card #203: "Keep counts even across months" — the running balance ──
   // A pure function of the cells (shift-balance.ts): every cell of the shift is a slot, owed
@@ -2280,7 +2293,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     const key = `${st.id}|${d}`;
     let m = shareCache.get(key);
     if (!m) {
-      m = sharesOf(activeStaff.filter((p) => ableFor(p, st, d)).map((p) => ({ id: p.id, weight: shareWeight(p) })));
+      m = sharesOf(activeStaff.filter((p) => ableFor(p, st, d)).map((p) => ({ id: p.id, weight: shareWeight(p, st) })));
       shareCache.set(key, m);
     }
     return m;
@@ -2405,12 +2418,13 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     return open > 0;
   }
   /** What a shift may put before the share, lowest first, each only where the shift says so (card #1266):
-   *  [own preferred minimum, own preferred maximum, few days left]. */
+   *  [own preferred minimum, own preferred maximum, nothing owed (card #1327: all their FTE is allocated), few days left]. */
   function shareOwn(p: ScheduleStaff, st: ScheduleShiftType, date: string): number[] {
-    if (!limitedIds.has(st.id)) return [0, 0, 0];
+    if (!limitedIds.has(st.id)) return [0, 0, 0, 0];
     return [
       st.sharePreferredFirst ? -getMinimumDeficit(p, st, date, "preference") : 0,
       st.sharePreferredFirst && isOverSoftMaximum(p, st, date) ? 1 : 0,
+      shareWeight(p, st) > 0 ? 0 : 1,
       st.shareFewDaysFirst && lastChance(p, st, date) ? -1 : 0,
     ];
   }
@@ -2777,9 +2791,9 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
   // multiple staff have the same count — it never causes one person to absorb
   // all the burden just because they're historically underloaded.
   //
-  // "Evenly" is per the department's shiftShareBasis: "fte" divides each staff's
-  // run count by their FTE before comparing (a 0.5 FTE carries half the slots of a
-  // 1.0 FTE); "head" compares raw counts. The run count is SEEDED from cells of the
+  // "Evenly" is by shareWeight: by FTE each staff's run count is divided by it
+  // before comparing (a 0.5 FTE carries half the slots of a 1.0 FTE); per head
+  // raw counts are compared. The run count is SEEDED from cells of the
   // same shift already in the window (approved/pending requests, manual entries,
   // a prior run's spill) so a staffer who already holds one isn't handed a full
   // extra share as if they held none.
@@ -2993,7 +3007,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
         if (v.shiftTypeId !== st.id || v.noCount || !k.startsWith(`${p.id}:`)) continue;
         if (dateSet.has(k.slice(k.indexOf(":") + 1))) n++;
       }
-      return n / shareWeight(p);
+      return n / (shareWeight(p, st) || 1) + lastPlace(p, st);
     };
     const keyOf = (p: ScheduleStaff) => {
       let due = 1, hard = 0, soft = 0, over = 0, av = 0, bias = 0, pref = 0, share = 0, mix = 0, spread = 0, carried = 0, hist = 0;
@@ -3010,7 +3024,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
         if (st.evenAcrossMonths) {
           if (!bal.has(st.id)) bal.set(st.id, evenBalance(st));
           const b = bal.get(st.id)!;
-          share += b.run.get(p.id) ?? 0;
+          share += (b.run.get(p.id) ?? 0) + lastPlace(p, st);
           carried += b.carried.get(p.id) ?? 0;
         } else {
           share += shareOfShift(p, st);
@@ -3019,7 +3033,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       }
       // Card #1261: for limited shifts, who is owed most comes right after hard minimums and requests. The person's own
       // numbers and few days left count for every day of the group; the share once per load and calendar month.
-      const own = [0, 0, 0], parts = new Map<string, SharePart>();
+      const own = [0, 0, 0, 0], parts = new Map<string, SharePart>();
       for (const s of open) {
         if (!limitedIds.has(s.shiftTypeId)) continue;
         const st = stById.get(s.shiftTypeId)!, part = `${[...shareLoadOf(st.id)!.ids].sort().join()}|${monthOf(s.date)}`;
@@ -3099,7 +3113,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       if (!last || date > last) lastRunDate.set(staffId, date);
     }
     function shareCount(p: ScheduleStaff): number {
-      return (runCount.get(p.id) ?? 0) / shareWeight(p);
+      return (runCount.get(p.id) ?? 0) / (shareWeight(p, st) || 1) + lastPlace(p, st);
     }
 
     // `loadOf` (card #178): the spread load to rank by, when the caller knows the person's
@@ -3159,7 +3173,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
       // band; inside it, spacing, then the carried balance (earlier months: a tie-break only).
       const evenOn = !!st.evenAcrossMonths;
       const bal = evenOn ? evenBalance(st) : null;
-      const runBal = (p: ScheduleStaff): number => bal!.run.get(p.id) ?? 0;
+      const runBal = (p: ScheduleStaff): number => (bal!.run.get(p.id) ?? 0) + lastPlace(p, st);
       const minRun = evenOn ? Math.min(...pool.map(runBal)) : 0;
       const inBand = (p: ScheduleStaff): boolean => runBal(p) < minRun + tuning.evenBandCalls - EPS;
       // Card #854: [mixed, same group], summed over the person's dates, compared with cmpTuple.
@@ -5260,7 +5274,8 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
     for (const p of activeStaff) {
       // Card #71: staff whose employment type is not in fairness never sway the equity spread.
       if (!p.inFairness) continue;
-      const fte = p.ftePercentage > 0 ? p.ftePercentage : 1;
+      const weight = fairnessWeight(p);
+      if (weight === 0) continue; // card #1327: all of their FTE is allocated
       let des = 0;
       for (const date of dates) {
         const cell = grid.get(`${p.id}:${date}`);
@@ -5268,7 +5283,7 @@ function autoScheduleCore(input: AutoScheduleInput): AutoScheduleResult {
         if (id === null) continue;
         des += dwMap.get(`${id}:${getDow(date)}`) ?? 0;
       }
-      desScores.push(des / fte);
+      desScores.push(des / weight);
     }
     const desMean = desScores.reduce((s, v) => s + v, 0) / (desScores.length || 1);
     const desVar = desScores.reduce((s, v) => s + (v - desMean) ** 2, 0) / (desScores.length || 1);

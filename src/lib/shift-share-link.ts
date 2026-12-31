@@ -1,10 +1,11 @@
 // Card #1261: the settings that share a shift out by FTE, on the shift type:
-//   shareLimit          "Share by FTE" (a goal since card #1264; the column keeps its first name)
+//   shareLimit          has a monthly share: "Distribute by" is not "No monthly share" (the column keeps its first name)
+//   distributeBy        "Distribute by" (card #1327); null = the department's setting
 //   shareWithShiftId    "Count together with": the two shifts are one load. The group is every shift linked
 //                       to another in either direction, so the link is set on one of them only.
 //   shareRequestsOver   "Requests can go over the share"
 //   pairedWeekendCount  "Count a paired weekend as": 1 or 2
-//   Card #1266, all off by default:
+//   Card #1266, all off by default; the first four are the "Distribution rules", set for all shifts at once (card #1327):
 //   shareAllDays           "Share over the whole month"
 //   sharePreferredFirst    "Preferred numbers come before the share"
 //   shareFewDaysFirst      "People with few possible days go first"
@@ -16,12 +17,15 @@ import type { Prisma } from "@/generated/prisma/client";
 /** The error to answer 400 with, or null. Only checks the keys that are present. */
 export function shareFieldsError(data: Record<string, unknown>): string | null {
   for (const [key, label] of [
-    ["shareLimit", "Share by FTE"], ["shareRequestsOver", "Requests can go over the share"],
+    ["shareLimit", "A monthly share"], ["shareRequestsOver", "Requests can go over the share"],
     ["shareAllDays", "Share over the whole month"], ["sharePreferredFirst", "Preferred numbers come before the share"],
     ["shareFewDaysFirst", "People with few possible days go first"], ["shareExtraRequestsTie", "Extra requested shifts don't count later"],
     ["singleForHours", "Allow a single one to fix hours"],
   ] as const) {
     if (key in data && typeof data[key] !== "boolean") return `${label} must be on or off`;
+  }
+  if ("distributeBy" in data && data.distributeBy !== null && !isDistributeBy(data.distributeBy)) {
+    return "Distribute by must be Unallocated FTE, Total FTE or Equal per person";
   }
   if ("shareWithShiftId" in data && data.shareWithShiftId !== null && (typeof data.shareWithShiftId !== "string" || data.shareWithShiftId === "")) {
     return "Count together with must be a shift or nothing";
@@ -72,6 +76,11 @@ export const DISTRIBUTE_BY = ["unallocated", "total", "head"] as const;
 export type DistributeBy = (typeof DISTRIBUTE_BY)[number];
 export const isDistributeBy = (v: unknown): v is DistributeBy => DISTRIBUTE_BY.includes(v as DistributeBy);
 
+/** Card #1327: the switches that every distributed shift shares, set in one place. Each is stored on the shift. */
+export const DISTRIBUTION_RULES = ["shareAllDays", "sharePreferredFirst", "shareFewDaysFirst", "shareExtraRequestsTie"] as const;
+export type DistributionRule = (typeof DISTRIBUTION_RULES)[number];
+export const isDistributionRule = (v: unknown): v is DistributionRule => DISTRIBUTION_RULES.includes(v as DistributionRule);
+
 export type BasisShift = ShareShift & { shareLimit?: boolean; distributeBy?: string | null; sortOrder?: number };
 
 /**
@@ -86,6 +95,38 @@ export function loadBasis(shiftId: string, shifts: readonly BasisShift[]): Distr
     .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const by = limited[0]?.distributeBy;
   return isDistributeBy(by) ? by : null;
+}
+
+/** A linked shift whose basis followed the edited one, and what it was (for Undo). */
+export type FollowedShift = { id: string; distributeBy: string | null; was: string | null };
+
+/** The settings on a shift that decide its load. */
+export const LOAD_FIELDS = ["shareLimit", "distributeBy", "shareWithShiftId"] as const;
+const sameLoadFields = (a: BasisShift, b: BasisShift) =>
+  !!a.shareLimit === !!b.shareLimit && (a.distributeBy ?? null) === (b.distributeBy ?? null) && (a.shareWithShiftId ?? null) === (b.shareWithShiftId ?? null);
+
+/**
+ * Card #1327: what saving this shift does to its load: every shift of the load as it is linked afterwards, and the basis all
+ * of them then have (null = the department's setting). Null when nothing that decides a load changed. `before` is every
+ * shift as stored and `now` the same with this one's new values; `named`: the save itself says what to distribute by.
+ * Used by the save and by the form that shows what saving will do.
+ *
+ * In this order: what was chosen in this save; what this shift's load had, when it had a monthly share and this shift still
+ * has one; that of the load it joins; its own stored value.
+ */
+export function basisAfterSave<S extends BasisShift>(shiftId: string, before: readonly S[], now: readonly S[], named: boolean): { load: S[]; basis: string | null } | null {
+  const was = before.find((s) => s.id === shiftId), mine = now.find((s) => s.id === shiftId);
+  if (!mine || (was && sameLoadFields(was, mine))) return null;
+  const inLoad = new Set([shiftId, ...shareGroupIds(shiftId, now)]);
+  const load = now.filter((s) => inLoad.has(s.id)).sort((a, b) => (a.id < b.id ? -1 : 1));
+  const others = load.filter((s) => s.id !== shiftId && s.shareLimit).sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || (a.id < b.id ? -1 : 1));
+  const oldLoad = was ? new Set([shiftId, ...shareGroupIds(shiftId, before)]) : new Set<string>();
+  const hadShare = before.some((s) => oldLoad.has(s.id) && s.shareLimit);
+  // Turning the monthly share on with a basis is a choice, also when that basis was stored already.
+  const chosen = was !== undefined && ((was.distributeBy ?? null) !== (mine.distributeBy ?? null) || (named && mine.shareLimit && !was.shareLimit));
+  const keepsOwn = chosen || (hadShare && mine.shareLimit) || others.length === 0;
+  // The old load may have members that differ (a restore): the one that decided for all of them goes on doing so.
+  return { load, basis: (!keepsOwn ? others[0].distributeBy : chosen || !hadShare ? mine.distributeBy : loadBasis(shiftId, before)) ?? null };
 }
 
 /** The other shifts counted as one load with this one (links in either direction, followed through). */

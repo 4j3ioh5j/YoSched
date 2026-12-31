@@ -49,6 +49,19 @@ describe("computeFairness", () => {
     expect(result.metrics).toHaveLength(0);
   });
 
+  it("divides by a person's weight when one is given, and leaves out weight 0 (card #1327)", () => {
+    const go = (weights: (number | undefined)[]) => computeFairness({
+      assignments: ["01", "02"].map((d) => makeAssignment("p1", `2025-06-${d}`, "CALL", "c")).concat(makeAssignment("p2", "2025-06-03", "CALL", "c"), makeAssignment("p3", "2025-06-04", "CALL", "c")),
+      staff: ["p1", "p2", "p3"].map((id, i) => ({ ...makeStaff(id, id), weight: weights[i] })),
+      desirabilityWeights: [], holidays: [], equityFactors: [{ factorType: "shift", shiftTypeId: "c", shiftCode: "CALL", weight: 1, enabled: true }],
+    });
+    const half = go([1, 0.5, 0]); // 2 per 1.0, 1 per 0.5: level
+    expect(half.metrics.map((m) => m.staffId)).toEqual(["p1", "p2"]);
+    expect(half.averages.perShift.CALL).toBe(2);
+    expect(half.deviations.get("p1")!.overall).toBe(0);
+    expect(go([undefined, undefined, undefined])).toEqual(go([1, 1, 1]));
+  });
+
   it("skips non-auto-scheduled staff", () => {
     const result = computeFairness({
       assignments: [],

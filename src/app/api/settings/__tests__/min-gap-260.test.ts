@@ -11,6 +11,7 @@ vi.mock("@/lib/auth-guard", () => ({ getSession: async () => ({ error: null, ses
 vi.mock("@/lib/prisma", () => {
   const shiftType = {
     findUnique: async (a: { where: { id: string } }) => { const s = db.shifts.find((x) => x.id === a.where.id); return s ? { ...s } : null; },
+    findUniqueOrThrow: async (a: { where: { id: string } }) => ({ ...(db.shifts.find((x) => x.id === a.where.id) ?? { id: a.where.id, ...db.created }) }),
     findFirst: async () => null,
     update: async (a: { where: { id: string }; data: Record<string, unknown> }) => { const s = db.shifts.find((x) => x.id === a.where.id)!; Object.assign(s, a.data); return { ...s }; },
     aggregate: async () => ({ _max: { sortOrder: 3 } }),

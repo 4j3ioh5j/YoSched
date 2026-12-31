@@ -613,3 +613,85 @@ describe("a shift shared by FTE (cards #1261, #1264)", () => {
     expect([count("x", "one"), count("x", "two")]).toEqual([1, 4]); // 40 h
   });
 });
+
+// Card #1327: what each load is divided by. `b` has half of their FTE allocated to other work, `full` all of it.
+describe("distributed by unallocated FTE (card #1327)", () => {
+  const SIX = [...WEEK, "2025-06-09"];
+  const by = (distributeBy: string | null, o: Partial<TestShift> = {}) => [OFF, { ...ONE, distributeBy, ...o }];
+  const pair = () => [staff("a"), staff("b", { allocated: 0.5 })];
+  const counts = (x: ReturnType<typeof run>, ...ids: string[]) => ids.map((id) => x.count(id, "one", "two"));
+
+  it("gives twice the shifts to someone with twice the unallocated FTE; by total FTE or per person the same", () => {
+    expect(counts(run({ staff: pair(), shiftTypes: by("unallocated"), dates: SIX }), "a", "b")).toEqual([4, 2]);
+    expect(counts(run({ staff: pair(), shiftTypes: by("total"), dates: SIX }), "a", "b")).toEqual([3, 3]);
+    const half = () => [staff("a"), staff("b", { ftePercentage: 0.5, allocated: 0.5 })];
+    expect(counts(run({ staff: half(), shiftTypes: by("total"), dates: SIX }), "a", "b")).toEqual([4, 2]);
+    expect(counts(run({ staff: half(), shiftTypes: by("head"), dates: SIX }), "a", "b")).toEqual([3, 3]);
+  });
+
+  it("changes nothing by percentages alone, nor by saying what the department already says", () => {
+    const o = {
+      dates: SIX, desirabilityWeights: [{ shiftTypeId: "one", dayOfWeek: 5, weight: -2 }],
+      equityFactors: [{ factorType: "desirability", shiftTypeId: null, shiftCode: null, weight: 1, enabled: true }],
+      historicalAssignments: [cell("a", "2025-05-23"), cell("b", "2025-05-20"), cell("c", "2025-05-21", "off")],
+    };
+    const people = (allocated?: number) => ["a", "b", "c"].map((id) => staff(id, { ftePercentage: id === "c" ? 0.5 : 1, ...(id !== "a" && { allocated }) }));
+    const before = run({ staff: people(), ...o }).r;
+    expect(run({ staff: people(0.6), ...o }).r).toEqual(before);
+    expect(run({ staff: people(1), shiftTypes: by("total"), ...o }).r).toEqual(before);
+    expect(run({ staff: people(0.6), shiftTypes: by("unallocated"), ...o }).r).not.toEqual(before);
+  });
+
+  it("gives someone with everything allocated none while others can, whatever earlier months say", () => {
+    const people = (o: Partial<ScheduleStaff> = {}, a: Partial<ScheduleStaff> = {}) => [staff("full", { allocated: 1, ...o }), staff("a", a)];
+    const past = [...["19", "20", "22", "23"].map((d) => cell("a", `2025-05-${d}`)), cell("full", "2025-05-21", "off")]; // a is far ahead
+    const go = (staffList: ScheduleStaff[]) => run({ staff: staffList, shiftTypes: by("unallocated"), historicalAssignments: past });
+    expect(counts(go(people()), "a", "full")).toEqual([5, 0]);
+    // Still the one who covers a day nobody else can, and their own hard minimum still counts.
+    const notWednesday = { availabilityRules: [0, 1, 2, 4, 5, 6].map((d) => ({ type: "available" as const, strength: "rule" as const, ...every(d) })) };
+    expect(counts(go(people({}, notWednesday)), "a", "full")).toEqual([4, 1]);
+    expect(counts(go(people({ shiftMinimumTargets: target({ minCount: 2, maxCount: null }) })), "a", "full")).toEqual([3, 2]);
+  });
+
+  it("also when the only other person is over their share already", () => {
+    // Friday is left. b is at their maximum, and a holds three of the 2.5 they are owed: ahead of `full`, who is owed none and has none.
+    const held = [...WEEK.slice(0, 3).map((d) => cell("a", d)), cell("b", WEEK[3])].map((c) => ({ ...c, isLocked: true }));
+    const x = run({ staff: [staff("full", { allocated: 1 }), staff("a"), staff("b", { shiftMinimumTargets: target({ minCount: 0, maxCount: 1 }) })], shiftTypes: by("unallocated"), existingAssignments: held });
+    expect(counts(x, "a", "full")).toEqual([1, 0]);
+  });
+
+  it("gives everybody an equal part when nobody has unallocated time", () => {
+    const x = run({ staff: [staff("a", { allocated: 1 }), staff("b", { allocated: 1 })], shiftTypes: by("unallocated"), dates: SIX });
+    expect(counts(x, "a", "b")).toEqual([3, 3]);
+    expect(Number.isFinite(x.r.quality.breakdown.fairnessSpread)).toBe(true);
+  });
+
+  describe("a linked shift with no monthly share of its own", () => {
+    const linked = (distributeBy: string, o: Partial<TestShift> = {}) => [OFF, { ...ONE, distributeBy }, { ...TWO, shareLimit: false, distributeBy: "total", ...o }];
+    const onTwo = { dates: SIX, staffingRequirements: need("two", [1, 2, 3, 4, 5]) };
+
+    it("is divided the same way", () => {
+      expect(counts(run({ staff: pair(), shiftTypes: linked("unallocated"), ...onTwo }), "a", "b")).toEqual([4, 2]);
+      expect(counts(run({ staff: pair(), shiftTypes: linked("total"), ...onTwo }), "a", "b")).toEqual([3, 3]);
+    });
+
+    it("puts someone with everything allocated last, also when it keeps counts even across months", () => {
+      const past = [...["19", "20", "22"].map((d) => cell("a", `2025-05-${d}`, "two")), cell("full", "2025-05-21", "off")];
+      for (const evenAcrossMonths of [false, true]) {
+        const x = run({ staff: [staff("full", { allocated: 1 }), staff("a")], shiftTypes: linked("unallocated", { evenAcrossMonths }), historicalAssignments: past, ...onTwo });
+        expect(counts(x, "a", "full"), String(evenAcrossMonths)).toEqual([6, 0]);
+      }
+    });
+  });
+
+  it("puts someone with everything allocated last for days a holiday rule keeps together", () => {
+    const holders = (o: Partial<TestShift>, id = "one") => run({
+      staff: [staff("full", { allocated: 1 }), staff("a")], shiftTypes: [...by("unallocated"), { ...TWO, distributeBy: "unallocated", ...o }], dates: WEEK.slice(0, 3),
+      staffingRequirements: [...need(id, [3]), { ...need(id, [1])[0], dayKey: "holiday" }], holidays: [{ date: WEEK[0], holidayTypeId: "t" }],
+      holidayRules: [{ id: "h", name: "Long weekend", holidayTypeId: "t", sortOrder: 0, days: [{ offset: 0, shiftTypeId: id }, { offset: 2, shiftTypeId: id }] }],
+      historicalAssignments: [cell("a", "2025-05-19", id), cell("a", "2025-05-20", id), cell("full", "2025-05-21", "off")],
+    }).r.suggestions.filter((s) => s.step === "holiday-rule").map((s) => s.staffId);
+    expect(holders({})).toEqual(["a", "a"]);
+    for (const evenAcrossMonths of [false, true]) expect(holders({ shareLimit: false, evenAcrossMonths }, "two")).toEqual(["a", "a"]);
+  });
+});

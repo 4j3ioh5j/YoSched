@@ -3,6 +3,7 @@ import { readTuning } from "@/lib/scheduler-tuning";
 import { prisma } from "@/lib/prisma";
 import { getPayPeriods } from "@/lib/pay-periods-server";
 import { computeFairness } from "@/lib/fairness";
+import { allocatedPart, distributionWeight, usesUnallocated } from "@/lib/allocation";
 import { deriveEquityFactorCodes } from "@/lib/equity-factors";
 import { ScheduleGrid } from "./schedule-grid";
 import { NavHeader } from "./nav-header";
@@ -76,7 +77,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
         // by orderStaff(); sortOrder only feeds its "manual" criterion.
         where: { OR: [{ isActive: true }, { assignments: { some: {} } }] },
         orderBy: { sortOrder: "asc" },
-        include: { availabilityRules: true, eligibleShifts: true, employmentType: true },
+        include: { availabilityRules: true, eligibleShifts: true, employmentType: true, allocations: true },
       }),
       prisma.shiftType.findMany({ orderBy: { sortOrder: "asc" } }),
       prisma.assignment.findMany(),
@@ -132,6 +133,8 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
   // factors' codes are both derived from the shiftTypes list loaded above, never from a
   // per-row join — so a shift renamed between two queries cannot show two codes at once.
   const shiftById = new Map(shiftTypes.map((st) => [st.id, st] as const));
+  // Card #1327: as in the auto-scheduler, by unallocated FTE as soon as one shift is distributed by it.
+  const fairnessBasis = usesUnallocated(shiftTypes) ? "unallocated" : "total";
   const fairness = computeFairness({
     assignments: assignments.flatMap((a) => {
       const st = shiftById.get(a.shiftTypeId);
@@ -158,6 +161,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
       isAutoScheduled: p.isAutoScheduled,
       inFairness: p.employmentType.includedInFairness,
       eligibleShiftTypeIds: p.eligibleShifts.map((es) => es.shiftTypeId),
+      weight: distributionWeight(fairnessBasis, effectiveFte(p, p.employmentType) ?? 0, allocatedPart(p.allocations, effectiveFte(p, p.employmentType), shiftTypes)),
     })),
     desirabilityWeights: desirabilityWeights.map((dw) => ({
       shiftTypeId: dw.shiftTypeId,

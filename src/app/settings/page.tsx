@@ -138,6 +138,7 @@ export default async function Settings() {
           evenAcrossMonths: st.evenAcrossMonths,
           shareLimit: st.shareLimit, // card #1261
           shareWithShiftId: st.shareWithShiftId,
+          distributeBy: st.distributeBy, // card #1327
           shareRequestsOver: st.shareRequestsOver,
           pairedWeekendCount: st.pairedWeekendCount,
           shareAllDays: st.shareAllDays, // card #1266

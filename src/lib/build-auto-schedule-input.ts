@@ -14,6 +14,7 @@ import type { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { getPayPeriods } from "@/lib/pay-periods-server";
 import { type AutoScheduleInput } from "@/lib/auto-scheduler";
 import { effectiveFte, effectiveFixedHours } from "@/lib/fte";
+import { allocatedPart } from "@/lib/allocation";
 import { parsePendingRequestMode, parseRequestConflictPolicy, parseOffStrategyOrder, type ScheduleRequestData } from "@/lib/schedule-requests";
 import { effectiveTargetsForStaff, type DepartmentShiftTarget } from "@/lib/department-targets";
 import { parseHoursPolicy } from "@/lib/autogen-hours-policy";
@@ -170,7 +171,7 @@ export async function buildAutoScheduleInput(
     followAvoids,
     edgeRequestRows,
   ] = await Promise.all([
-    db.staff.findMany({ where: { isActive: true }, include: { employmentType: true } }),
+    db.staff.findMany({ where: { isActive: true }, include: { employmentType: true, allocations: true } }),
     db.shiftType.findMany(),
     db.assignment.findMany({
       where: {
@@ -427,6 +428,7 @@ export async function buildAutoScheduleInput(
       initials: p.initials,
       // Card #71: 0 for a type without an FTE % (no FTE-based target); fixed hours replace it.
       ftePercentage: effectiveFte(p, p.employmentType) ?? 0,
+      allocated: allocatedPart(p.allocations, effectiveFte(p, p.employmentType), shiftTypes), // card #1327
       fixedHoursPerPp: effectiveFixedHours(p, p.employmentType),
       inFairness: p.employmentType.includedInFairness,
       eligibleShiftTypeIds: eligibilityMap.get(p.id) ?? [],
@@ -517,6 +519,7 @@ export async function buildAutoScheduleInput(
       spreadGroup: st.spreadGroup ?? "", // card #854
       evenAcrossMonths: st.evenAcrossMonths,
       shareLimit: st.shareLimit, // card #1261
+      distributeBy: st.distributeBy, // card #1327
       shareWithShiftId: st.shareWithShiftId,
       shareRequestsOver: st.shareRequestsOver,
       pairedWeekendCount: st.pairedWeekendCount,

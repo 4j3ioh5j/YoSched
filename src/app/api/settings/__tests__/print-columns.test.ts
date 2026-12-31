@@ -38,11 +38,12 @@ vi.mock("@/lib/prisma", () => {
     findFirst: async () => null, // card #1261: no other shift is counted together with it
     findMany: async () => db.shifts.map((s) => ({ ...s })),
     findUnique: async (a: { where: { id: string } }) => { const s = db.shifts.find((x) => x.id === a.where.id); return s ? { ...s } : null; },
+    findUniqueOrThrow: async (a: { where: { id: string } }) => ({ ...db.shifts.find((x) => x.id === a.where.id)! }),
     update: async (a: { where: { id: string }; data: Partial<Shift> }) => { const s = db.shifts.find((x) => x.id === a.where.id)!; Object.assign(s, a.data); return { ...s }; },
     delete: async (a: { where: { id: string } }) => { db.shifts = db.shifts.filter((x) => x.id !== a.where.id); },
   };
   const zero = { count: async () => 0 };
-  const client = { $queryRaw: async () => [], printColumnRule, printAggregateColumn, shiftType, staffingRequirement: zero, equityFactor: zero, countColumn: zero, assignment: zero };
+  const client = { $queryRaw: async () => [], $executeRaw: async () => 1, printColumnRule, printAggregateColumn, shiftType, staffingRequirement: zero, equityFactor: zero, countColumn: zero, assignment: zero };
   return {
     prisma: {
       ...client,

@@ -23,6 +23,7 @@ vi.mock("@/lib/prisma", () => {
     findFirst: async () => null, // card #1261: no other shift is counted together with it
     findMany: async () => db.shifts.map((s) => ({ ...s })),
     findUnique: async (a: { where: { id: string } }) => { const s = db.shifts.find((x) => x.id === a.where.id); return s ? { ...s } : null; },
+    findUniqueOrThrow: async (a: { where: { id: string } }) => ({ ...db.shifts.find((x) => x.id === a.where.id)! }),
     update: async (a: { where: { id: string }; data: Partial<Shift> }) => {
       const s = db.shifts.find((x) => x.id === a.where.id)!;
       Object.assign(s, a.data);
@@ -35,7 +36,7 @@ vi.mock("@/lib/prisma", () => {
   const assignment = { count: async () => db.assignments };
   const countColumn = { count: async () => 0 }; // no count columns in these scenarios (slice 3 has its own test)
   const printColumnRule = { findMany: async () => [] }; const printAggregateColumn = { findMany: async () => [] };
-  const client = { $queryRaw: async () => [], equityFactor, shiftType, staffingRequirement, assignment, countColumn, printColumnRule, printAggregateColumn };
+  const client = { $queryRaw: async () => [], $executeRaw: async () => 1, equityFactor, shiftType, staffingRequirement, assignment, countColumn, printColumnRule, printAggregateColumn };
   return {
     prisma: {
       ...client,

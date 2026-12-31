@@ -22,6 +22,8 @@ type Staff = {
   /** Card #71: the employment type's includedInFairness setting. Required so every caller decides. */
   inFairness: boolean;
   eligibleShiftTypeIds?: string[];
+  /** Card #1327: what their counts are divided by instead of their FTE. 0 = left out of fairness, like inFairness off. */
+  weight?: number;
 };
 
 type DesirabilityWeight = {
@@ -132,8 +134,8 @@ export function computeFairness({
   const metrics: FairnessMetrics[] = [];
 
   for (const p of staff) {
-    if (!p.isActive || !p.isAutoScheduled || !p.inFairness) continue;
-    staffFte.set(p.id, p.ftePercentage || 1);
+    if (!p.isActive || !p.isAutoScheduled || !p.inFairness || p.weight === 0) continue;
+    staffFte.set(p.id, p.weight ?? (p.ftePercentage || 1));
 
     const pa = byStaff.get(p.id) || [];
     let desirabilityScore = 0;

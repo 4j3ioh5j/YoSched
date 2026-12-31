@@ -1,6 +1,7 @@
 // Card #1327: the part of a person's FTE that is set aside for work shifts, and what is left (their unallocated FTE).
 // Pure and browser-safe; the only place that decides which rows count. Percentages are of the person's own FTE.
-import { loadBasis, type BasisShift } from "./shift-share-link";
+import { sharesOf } from "./shift-balance";
+import { DISTRIBUTE_BY, loadBasis, type BasisShift, type DistributeBy } from "./shift-share-link";
 
 export type AllocationRow = { shiftTypeId: string; percent: number };
 export type AllocationShift = BasisShift & { code: string; category: string; isLeave: boolean; isOffShift: boolean };
@@ -33,6 +34,25 @@ export function allocatedPart(rows: readonly AllocationRow[], fte: number | null
   if (fte === null) return 0;
   const sum = rows.reduce((n, r) => n + (whyNotCounted(r.shiftTypeId, shifts) === null ? r.percent : 0), 0);
   return Math.min(1, Math.max(0, sum >= 100 - SLACK ? 1 : sum / 100));
+}
+
+/** Is any load distributed by unallocated FTE? Only then does fairness look at allocations. */
+export const usesUnallocated = (shifts: readonly BasisShift[]): boolean => shifts.some((s) => loadBasis(s.id, shifts) === "unallocated");
+
+/** What a person counts for in a load with this basis. 0 = all of their FTE is allocated, so they are owed nothing. No FTE counts as 1. */
+export function distributionWeight(basis: DistributeBy, fte: number, allocated: number): number {
+  if (basis === "head" || !(fte > 0)) return 1;
+  return basis === "unallocated" ? fte * (1 - allocated) : fte;
+}
+
+export type PersonShare = { id: string; initials: string; fte: number; unallocated: number; share: Record<DistributeBy, number> };
+/** Each person's part (0 to 1) of a shift these people can take, for every way to distribute it. */
+export function distributionShares(people: readonly { id: string; initials: string; fte: number; allocated: number }[]): PersonShare[] {
+  const by = Object.fromEntries(DISTRIBUTE_BY.map((b) => [b, sharesOf(people.map((p) => ({ id: p.id, weight: distributionWeight(b, p.fte, p.allocated) })))])) as Record<DistributeBy, Map<string, number>>;
+  return people.map((p) => ({
+    id: p.id, initials: p.initials, fte: p.fte, unallocated: p.fte * (1 - p.allocated),
+    share: Object.fromEntries(DISTRIBUTE_BY.map((b) => [b, by[b].get(p.id) ?? 0])) as Record<DistributeBy, number>,
+  }));
 }
 
 export type AllocationProblem = { status: 400 | 409; error: string };
