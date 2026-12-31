@@ -85,6 +85,7 @@ function client() {
     shiftEligibilityRule: { findMany: async () => [], createMany: async () => ({ count: 0 }), deleteMany: async () => ({ count: 0 }) },
     standingCommitment: { findMany: async () => [], createMany: async () => ({ count: 0 }), deleteMany: async () => ({ count: 0 }) },
     staffShiftOverride: { findMany: async () => [], createMany: async () => ({ count: 0 }), deleteMany: async () => ({ count: 0 }) },
+    staffAllocation: { findMany: async () => [], createMany: async () => ({ count: 0 }), deleteMany: async () => ({ count: 0 }) }, // card #1327
     async $executeRaw() { store.locks++; return 0; }, // card #75 eligibility lock, card #206 per-person rules lock
     async $transaction<T>(fn: (tx: unknown) => Promise<T>): Promise<T> {
       const snap = structuredClone({ types: store.types, staff: store.staff, elig: store.elig, typeDefaults: store.typeDefaults, targets: store.targets });

@@ -5,8 +5,8 @@ import type { NextRequest } from "next/server";
 // what is stored, so a staff card saved from an old page can no longer erase newer rules.
 
 type Row = Record<string, unknown>;
-const TABLES = vi.hoisted(() => ({ availabilityRule: "availabilityRules", shiftEligibilityRule: "shiftEligibilityRules", shiftMinimumTarget: "shiftMinimumTargets", standingCommitment: "standingCommitments", staffShiftOverride: "shiftOverrides" } as const));
-const db = vi.hoisted(() => ({ staff: { id: "s1", name: "Ann", employmentTypeId: "ft" } as Row, lists: {} as Record<string, Row[]>, writes: 0, locks: [] as string[] }));
+const TABLES = vi.hoisted(() => ({ availabilityRule: "availabilityRules", shiftEligibilityRule: "shiftEligibilityRules", shiftMinimumTarget: "shiftMinimumTargets", standingCommitment: "standingCommitments", staffShiftOverride: "shiftOverrides", staffAllocation: "allocations" } as const));
+const db = vi.hoisted(() => ({ staff: { id: "s1", name: "Ann", employmentTypeId: "ft" } as Row, lists: {} as Record<string, Row[]>, writes: 0, locks: [] as string[], usesFte: true, basis: null as string | null }));
 
 vi.mock("@/lib/auth-guard", () => ({ getSession: async () => ({ error: null, session: { user: { id: "u" } }, userId: "u", permissions: ["staff:edit"], staffId: null }) }));
 vi.mock("@/lib/user-lifecycle", () => ({ detachLoginForStaff: async () => undefined }));
@@ -25,7 +25,8 @@ vi.mock("@/lib/prisma", () => {
         : { employmentTypeId: db.staff.employmentTypeId },
       update: async (a: { data: Row }) => { db.writes++; for (const [k, v] of Object.entries(a.data)) if (v !== undefined) db.staff[k] = v; return db.staff; },
     },
-    employmentType: { findUnique: async () => ({ id: "ft" }) },
+    employmentType: { findUnique: async () => ({ id: "ft", usesFtePercentage: db.usesFte }) },
+    shiftType: { findMany: async () => { db.locks.push("read:shifts"); return ["icu", "call"].map((id) => ({ id, code: id.toUpperCase(), category: "work", isLeave: false, isOffShift: false, shareLimit: id === "call", shareWithShiftId: null, distributeBy: id === "call" ? db.basis : null, sortOrder: 0 })); } },
     $executeRaw: async (strings: TemplateStringsArray, ...vals: unknown[]) => { db.locks.push(`${strings.join("?")}|${vals.join(",")}`); return 0; },
   };
   for (const [t, k] of Object.entries(TABLES)) tx[t] = table(k);
@@ -48,7 +49,7 @@ const stored = (k: string) => (db.lists[k] ?? []).map((r) => { const o = { ...r 
 
 /** The page's copy of the person, as staff/page.tsx would load it now. */
 function load(): RuleHolder & { id: string; name: string } {
-  const lists = { availabilityRules: stored("availabilityRules"), shiftEligibilityRules: stored("shiftEligibilityRules"), shiftMinimumTargets: stored("shiftMinimumTargets"), standingCommitments: stored("standingCommitments"), shiftOverrides: stored("shiftOverrides") };
+  const lists = { availabilityRules: stored("availabilityRules"), shiftEligibilityRules: stored("shiftEligibilityRules"), shiftMinimumTargets: stored("shiftMinimumTargets"), standingCommitments: stored("standingCommitments"), shiftOverrides: stored("shiftOverrides"), allocations: stored("allocations") };
   const ruleVersions: RuleVersions = {};
   for (const [k, v] of Object.entries(lists)) ruleVersions[k as keyof RuleVersions] = ruleListVersion(k as keyof RuleVersions, v);
   return { id: "s1", name: String(db.staff.name), ...lists, ruleVersions };
@@ -67,6 +68,8 @@ beforeEach(() => {
   db.lists = { availabilityRules: [{ id: "a0", staffId: "s1", ...AV(1) }], shiftOverrides: [{ id: "o0", staffId: "s1", ...OV }] };
   db.writes = 0;
   db.locks = [];
+  db.usesFte = true;
+  db.basis = null;
 });
 
 describe("PUT /api/staff rule versions", () => {
@@ -162,6 +165,36 @@ describe("PUT /api/staff rule versions", () => {
     expect(db.writes).toBe(writes);
     expect(stored("availabilityRules")).toEqual([AV(5)]);
     expect(stored("shiftOverrides")).toEqual([OV]);
+  });
+
+  it("card #1327: allocated time is saved, versioned like the other lists, and left alone by a page that doesn't send it", async () => {
+    const page = load();
+    const other = load();
+    const r = await save({ ...page, allocations: [{ shiftTypeId: "icu", percent: 43 }] }, page);
+    expect(r.res.status).toBe(200);
+    expect(r.row.ruleVersions).toEqual(load().ruleVersions);
+    expect((await save({ ...other, allocations: [{ shiftTypeId: "icu", percent: 20 }] }, other)).res.status).toBe(409);
+    expect((await PUT(req({ id: "s1", name: "Anne", availabilityRules: [AV(1)], shiftEligibilityRules: [], shiftMinimumTargets: [], standingCommitments: [], shiftOverrides: [OV] }))).status).toBe(200);
+    expect(stored("allocations")).toEqual([{ shiftTypeId: "icu", percent: 43 }]);
+  });
+
+  it("card #1327: a refused allocation writes nothing, and the shifts are read after the distribution lock", async () => {
+    const page = load();
+    const cases: [() => void, unknown[], number][] = [
+      [() => {}, [{ shiftTypeId: "icu", percent: 60 }, { shiftTypeId: "call", percent: 60 }], 400],
+      [() => {}, [{ shiftTypeId: "icu", percent: "43" }], 400],
+      [() => {}, [{ shiftTypeId: "gone", percent: 10 }], 409],
+      [() => { db.basis = "unallocated"; }, [{ shiftTypeId: "call", percent: 10 }], 409],
+      [() => { db.usesFte = false; }, [{ shiftTypeId: "icu", percent: 10 }], 400],
+    ];
+    for (const [given, allocations, status] of cases) {
+      given();
+      db.locks = [];
+      const res = await PUT(req({ id: "s1", name: "Bea", allocations, ruleBases: page.ruleVersions }));
+      expect([res.status, typeof (await res.json()).error, db.writes, db.staff.name], JSON.stringify(allocations)).toEqual([status, "string", 0, "Ann"]);
+      const at = db.locks.indexOf("read:shifts");
+      if (at >= 0) expect(db.locks.slice(0, at).map((l) => l.slice(l.lastIndexOf("|") + 1))).toEqual(["staff-rules,s1", "shift-distribution,"]);
+    }
   });
 
   it("a malformed base is refused like a stale one", async () => {

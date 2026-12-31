@@ -9,8 +9,13 @@ import { RULE_KEYS, ruleListVersion, ruleSelect, ruleVersionsOf, lockStaffRules 
 import type { RuleKey, RuleVersions } from "@/lib/staff-rule-patch";
 import type { Prisma } from "@/generated/prisma/client";
 import { gated } from "@/lib/write-gate";
+import { allocationProblem, type AllocationProblem, type AllocationRow } from "@/lib/allocation";
+import { lockShiftDistribution } from "@/lib/shift-distribution";
 
 class HoursError extends Error {}
+class AllocationRefused extends Error {
+  constructor(readonly problem: AllocationProblem) { super(problem.error); }
+}
 
 // Derive the normalized WHEN columns for a rule on save, keeping them in sync
 // with the legacy columns. ruleToWhen prefers explicit when* fields (slice-4
@@ -68,6 +73,7 @@ const RULE_TABLE: Readonly<Record<RuleKey, string>> = {
   shiftMinimumTargets: "shiftMinimumTarget",
   standingCommitments: "standingCommitment",
   shiftOverrides: "staffShiftOverride",
+  allocations: "staffAllocation",
 };
 const ruleTable = (tx: Prisma.TransactionClient, k: RuleKey) => (tx as unknown as Record<string, RuleTable>)[RULE_TABLE[k]];
 
@@ -140,15 +146,20 @@ function ruleRows(k: RuleKey, list: Row[], stored: Row[]): Row[] {
           (r.durationHrsWeekend == null || Number.isFinite(r.durationHrsWeekend)) &&
           (r.durationHrsHoliday == null || Number.isFinite(r.durationHrsHoliday)),
         );
+    case "allocations": // card #1327
+      return list.map((a) => {
+        if (typeof a.shiftTypeId !== "string" || typeof a.percent !== "number" || !Number.isFinite(a.percent)) throw new TypeError("Allocated time needs a shift and a percentage");
+        return { shiftTypeId: a.shiftTypeId, percent: a.percent };
+      });
   }
 }
 
 async function handlePUT(req: NextRequest) {
   const { error } = await getSession("staff:edit");
   if (error) return error;
-  const { id, eligibleShiftTypeIds, eligibleShiftTypeIdsBase, ruleBases, availabilityRules, shiftEligibilityRules, shiftMinimumTargets, standingCommitments, shiftOverrides, ...data } = await req.json();
+  const { id, eligibleShiftTypeIds, eligibleShiftTypeIdsBase, ruleBases, availabilityRules, shiftEligibilityRules, shiftMinimumTargets, standingCommitments, shiftOverrides, allocations, ...data } = await req.json();
   if (!id) return NextResponse.json({ error: "Missing id" }, { status: 400 });
-  const sentLists: Record<RuleKey, unknown> = { availabilityRules, shiftEligibilityRules, shiftMinimumTargets, standingCommitments, shiftOverrides };
+  const sentLists: Record<RuleKey, unknown> = { availabilityRules, shiftEligibilityRules, shiftMinimumTargets, standingCommitments, shiftOverrides, allocations };
   const bases: Record<string, unknown> = ruleBases && typeof ruleBases === "object" ? ruleBases : {};
 
   // Card #75: what the eligibility diff actually changed, returned so the page's Undo reverses
@@ -163,6 +174,8 @@ async function handlePUT(req: NextRequest) {
     if (Array.isArray(eligibleShiftTypeIds)) await lockEligibility(tx);
     // Card #206: then this person's rules lock, before reading what is compared.
     await lockStaffRules(tx, id);
+    // Card #1327: then the distribution lock, so no shift starts being distributed by unallocated FTE meanwhile.
+    if (Array.isArray(allocations)) await lockShiftDistribution(tx);
     // Card #71: FTE % and fixed hours are decided by the (new) employment type's settings,
     // read in this transaction — a type change applies in the same write.
     const current = await tx.staff.findUnique({ where: { id }, select: { employmentTypeId: true } });
@@ -173,6 +186,7 @@ async function handlePUT(req: NextRequest) {
     // page that sends every list) the list must be exactly what is stored. Otherwise the save
     // would erase rules made elsewhere → 409, nothing written.
     const writes: Partial<Record<RuleKey, Row[]>> = {};
+    let storedAllocations: Row[] = [];
     for (const k of RULE_KEYS) {
       const list = sentLists[k];
       if (!Array.isArray(list)) continue;
@@ -185,11 +199,17 @@ async function handlePUT(req: NextRequest) {
         throw new RulesStale();
       }
       writes[k] = rows;
+      if (k === "allocations") storedAllocations = stored;
     }
 
     const typeId: string = data.employmentTypeId ?? current.employmentTypeId;
     const type = await tx.employmentType.findUnique({ where: { id: typeId } });
     if (!type) throw new HoursError("Unknown employment type");
+    if (writes.allocations) {
+      const shifts = await tx.shiftType.findMany({ select: { id: true, code: true, category: true, isLeave: true, isOffShift: true, shareLimit: true, shareWithShiftId: true, distributeBy: true, sortOrder: true } });
+      const problem = allocationProblem(writes.allocations as AllocationRow[], storedAllocations as AllocationRow[], type.usesFtePercentage, shifts);
+      if (problem) throw new AllocationRefused(problem);
+    }
     const hours = staffHoursWrite({
       type,
       sentFte: data.ftePercentage,
@@ -249,6 +269,7 @@ async function handlePUT(req: NextRequest) {
     }
   });
   } catch (e) {
+    if (e instanceof AllocationRefused) return NextResponse.json({ error: e.problem.error, reason: "allocation" }, { status: e.problem.status });
     if (e instanceof HoursError) return NextResponse.json({ error: e.message }, { status: 400 });
     if (e instanceof EligibilityStale || e instanceof RulesStale) return NextResponse.json({ error: e.message, reason: "stale" }, { status: 409 });
     if (e instanceof TypeError) return NextResponse.json({ error: e.message }, { status: 400 });
@@ -257,7 +278,7 @@ async function handlePUT(req: NextRequest) {
 
   const result = await prisma.staff.findUnique({
     where: { id },
-    include: { employmentType: true, eligibleShifts: true, availabilityRules: true, shiftEligibilityRules: true, shiftMinimumTargets: true, standingCommitments: true, shiftOverrides: true },
+    include: { employmentType: true, eligibleShifts: true, availabilityRules: true, shiftEligibilityRules: true, shiftMinimumTargets: true, standingCommitments: true, shiftOverrides: true, allocations: true },
   });
 
   return NextResponse.json({ ...result, ruleVersions, ...(applied ? { eligibleShiftTypeIdsApplied: applied } : {}), ...(deactivationId ? { deactivationId } : {}) });
@@ -340,7 +361,7 @@ async function handlePOST(req: NextRequest) {
 
   const result = await prisma.staff.findUnique({
     where: { id: created.id },
-    include: { employmentType: true, eligibleShifts: true, availabilityRules: true, shiftEligibilityRules: true, shiftMinimumTargets: true, standingCommitments: true, shiftOverrides: true },
+    include: { employmentType: true, eligibleShifts: true, availabilityRules: true, shiftEligibilityRules: true, shiftMinimumTargets: true, standingCommitments: true, shiftOverrides: true, allocations: true },
   });
 
   // Card #206: the new person's rule-list versions, so the page can edit their rules at once.

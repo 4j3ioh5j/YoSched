@@ -149,7 +149,7 @@ type StandingCommitment = {
   whenCycleOffset?: number | null;
 };
 
-type StaffOverride = {
+export type StaffOverride = {
   staffId: string;
   shiftTypeId: string;
   durationHrs: number;

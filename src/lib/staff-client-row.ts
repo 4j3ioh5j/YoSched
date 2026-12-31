@@ -7,7 +7,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import { getLogins, type Login } from "@/lib/directory/logins";
 
 export const STAFF_PAGE_INCLUDE = {
-  employmentType: true, eligibleShifts: true, availabilityRules: true, shiftEligibilityRules: true, shiftMinimumTargets: true, standingCommitments: true, shiftOverrides: true,
+  employmentType: true, eligibleShifts: true, availabilityRules: true, shiftEligibilityRules: true, shiftMinimumTargets: true, standingCommitments: true, shiftOverrides: true, allocations: true,
   loginUser: { select: { id: true, isActive: true, loginId: true } },
 } satisfies Prisma.StaffInclude;
 
@@ -85,6 +85,7 @@ export function toClientStaff(p: StaffPageRow, logins: Map<string, Login>) {
       durationHrsWeekend: o.durationHrsWeekend,
       durationHrsHoliday: o.durationHrsHoliday,
     })),
+    allocations: p.allocations.map((a) => ({ shiftTypeId: a.shiftTypeId, percent: a.percent })), // card #1327
     // Card #206: each rule list's version, from the same rows as the lists above.
     ruleVersions: ruleVersionsOf(p),
     specialQualifications: p.specialQualifications,

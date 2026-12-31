@@ -14,6 +14,7 @@ export const RULE_KEYS = [
   "shiftMinimumTargets",
   "standingCommitments",
   "shiftOverrides",
+  "allocations", // card #1327
 ] as const;
 
 export type RuleKey = (typeof RULE_KEYS)[number];

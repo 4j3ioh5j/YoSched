@@ -112,6 +112,9 @@ model ShiftType {
   // pairedWeekendCount = a paired weekend is 1 or 2 of the share.
   shareLimit         Boolean  @default(false)
   shareWithShiftId   String?
+  // Card #1327: what the monthly share is divided by: "unallocated" | "total" | "head"; null = the department's
+  // shiftShareBasis. One answer per load (linked shifts): read it through loadBasis in src/lib/shift-share-link.ts.
+  distributeBy       String?
   shareRequestsOver  Boolean  @default(true)
   pairedWeekendCount Int      @default(1)
   // Card #1266: how it is shared (see src/lib/shift-share-link.ts). The last one is about hours, and works without shareLimit.
@@ -140,6 +143,7 @@ model ShiftType {
   assignments         Assignment[]
   desirabilityWeights DesirabilityWeight[]
   staffOverrides   StaffShiftOverride[]
+  allocations      StaffAllocation[]
   eligibleRoles       ShiftTypeRole[]
   standingCommitments StandingCommitment[]
   eligibleStaff            StaffEligibleShift[]
@@ -221,6 +225,7 @@ model Staff {
   employmentType    EmploymentType         @relation(fields: [employmentTypeId], references: [id])
   assignments       Assignment[]
   shiftOverrides    StaffShiftOverride[]
+  allocations       StaffAllocation[]
   standingCommitments StandingCommitment[]
   dayPreferences    StaffDayPreference[]
   eligibleShifts          StaffEligibleShift[]
@@ -254,6 +259,20 @@ model StaffShiftOverride {
 
   @@unique([staffId, shiftTypeId])
   @@map("staff_shift_overrides")
+}
+
+// Card #1327: a fixed part of the person's FTE set aside for one work shift. Which rows count: src/lib/allocation.ts.
+model StaffAllocation {
+  id          String @id @default(cuid())
+  staffId     String
+  shiftTypeId String
+  percent     Float // of THEIR FTE, above 0 and at most 100 (a CHECK in the migration)
+
+  staff     Staff     @relation(fields: [staffId], references: [id], onDelete: Cascade)
+  shiftType ShiftType @relation(fields: [shiftTypeId], references: [id], onDelete: Cascade)
+
+  @@unique([staffId, shiftTypeId])
+  @@map("staff_allocations")
 }
 
 model StaffDayPreference {

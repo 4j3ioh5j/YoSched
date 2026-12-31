@@ -9,8 +9,8 @@ const A1 = { type: "unavailable", strength: "rule", whenKind: "every", whenDays:
 const A2 = { type: "unavailable", strength: "rule", whenKind: "every", whenDays: [2] };
 const held = {
   id: "s1", name: "Ann",
-  availabilityRules: [A1], shiftEligibilityRules: [], shiftMinimumTargets: [], standingCommitments: [], shiftOverrides: [],
-  ruleVersions: { availabilityRules: "vA", shiftEligibilityRules: "vE", shiftMinimumTargets: "vM", standingCommitments: "vS", shiftOverrides: "vO" },
+  availabilityRules: [A1], shiftEligibilityRules: [], shiftMinimumTargets: [], standingCommitments: [], shiftOverrides: [], allocations: [],
+  ruleVersions: { availabilityRules: "vA", shiftEligibilityRules: "vE", shiftMinimumTargets: "vM", standingCommitments: "vS", shiftOverrides: "vO", allocations: "vL" },
 };
 
 describe("rulesPatch", () => {

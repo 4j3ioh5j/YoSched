@@ -38,6 +38,7 @@ export default async function Staff() {
       <StaffPage
         canEdit={permissions!.includes("staff:edit")}
         canEditUsers={canEditUsers}
+        canSeeWorked={permissions!.includes("schedule:view")}
         logins={logins}
         staff={staff.map((p) => toClientStaff(p, staffLoginMap))}
         employmentTypes={employmentTypes.map((et) => ({
@@ -72,6 +73,10 @@ export default async function Staff() {
           defaultHours: st.defaultHours,
           defaultHoursWeekend: st.defaultHoursWeekend,
           defaultHoursHoliday: st.defaultHoursHoliday,
+          shareLimit: st.shareLimit, // card #1327: which shifts can be allocated
+          shareWithShiftId: st.shareWithShiftId,
+          distributeBy: st.distributeBy,
+          sortOrder: st.sortOrder,
         }))}
       />
     </main>

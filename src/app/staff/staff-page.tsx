@@ -16,6 +16,8 @@ import { describeFrequency, type ShiftMinTarget } from "@/lib/shift-eligibility"
 import { isValidFixedHours } from "@/lib/fte";
 import { DecimalField } from "@/components/decimal-field";
 import { rulesPatch, undoRulesPatch, afterRulesSave, withoutRules, type RuleKey, type RulesPatch, type RuleVersions } from "@/lib/staff-rule-patch";
+import { AllocatedTime, FteSplitBar, draftProblem, fteSplit, type AllocatedPerson } from "./allocated-time";
+import type { AllocationRow } from "@/lib/allocation";
 import { useSchedHref } from "../schedule-providers";
 import { buttonClass } from "@/components/ui/button";
 
@@ -201,6 +203,7 @@ type Staff = {
   shiftMinimumTargets: ShiftMinimumTargetData[];
   standingCommitments: StandingCommitmentData[];
   shiftOverrides: ShiftOverrideData[];
+  allocations: AllocationRow[]; // card #1327
   /** Card #206: the version of each rule list above, as the server computed it for exactly that copy. */
   ruleVersions: RuleVersions;
   specialQualifications: string[];
@@ -238,11 +241,16 @@ type ShiftTypeInfo = {
   defaultHours: number; // weekday hours
   defaultHoursWeekend: number; // 0 = does not accrue weekend hours
   defaultHoursHoliday: number; // 0 = does not accrue holiday hours
+  shareLimit: boolean;
+  shareWithShiftId: string | null;
+  distributeBy: string | null;
+  sortOrder: number;
 };
 
 type Props = {
   canEdit: boolean;
   canEditUsers: boolean;
+  canSeeWorked: boolean;
   logins: LoginRow[];
   staff: Staff[];
   employmentTypes: EmploymentType[];
@@ -992,6 +1000,7 @@ function staffFromCreated(created: CreatedStaff, typeName: string): Staff {
     shiftMinimumTargets: [],
     standingCommitments: [],
     shiftOverrides: [],
+    allocations: [],
     ruleVersions: created.ruleVersions ?? {},
     specialQualifications: created.specialQualifications ?? [],
     isActive: created.isActive,
@@ -1000,7 +1009,7 @@ function staffFromCreated(created: CreatedStaff, typeName: string): Staff {
   };
 }
 
-export function StaffPage({ canEdit, canEditUsers, logins: initialLogins, staff: initial, employmentTypes, allShiftTypes }: Props) {
+export function StaffPage({ canEdit, canEditUsers, canSeeWorked, logins: initialLogins, staff: initial, employmentTypes, allShiftTypes }: Props) {
   const [staff, setStaff] = useState(initial);
   // Card #25: the last SAVED version of each row (not the page-load props, not the draft).
   // Cancel and the failure/Undo paths restore from here, so a save earlier in the same visit
@@ -1066,6 +1075,13 @@ export function StaffPage({ canEdit, canEditUsers, logins: initialLogins, staff:
     if (t?.allowsFixedHours && p.fixedHoursPerPp != null) return `${p.fixedHoursPerPp} h`;
     return "—";
   }
+  // Card #1327: a person as "Allocated time" sees them (no FTE when their type has none).
+  function allocatedPerson(p: Staff): AllocatedPerson {
+    return { id: p.id, fte: typeOf(p)?.usesFtePercentage ? p.ftePercentage : null, allocations: p.allocations };
+  }
+  function allocationsOk(p: Staff): boolean {
+    return !typeOf(p)?.usesFtePercentage || draftProblem(p.allocations, allShiftTypes) === null;
+  }
   // Checked fixed hours must carry a valid number before Save (the API refuses it otherwise).
   function fixedHoursOk(p: Staff): boolean {
     return !typeOf(p)?.allowsFixedHours || p.fixedHoursPerPp == null || isValidFixedHours(p.fixedHoursPerPp);
@@ -1121,7 +1137,8 @@ export function StaffPage({ canEdit, canEditUsers, logins: initialLogins, staff:
       body: JSON.stringify({ ...withoutRules(body), ...patch.lists, ruleBases: patch.ruleBases, eligibleShiftTypeIdsBase: base }),
     }).catch(() => null);
     if (!res?.ok) {
-      if (res?.status === 409) alert((await res.json().catch(() => null))?.error ?? "This staff member was changed elsewhere. Reload the page and try again.");
+      const why = await res?.json().catch(() => null) as { error?: string; reason?: string } | null | undefined;
+      if (res?.status === 409 || why?.reason === "allocation") alert(why?.error ?? "This staff member was changed elsewhere. Reload the page and try again.");
       return null;
     }
     const saved = await res.json().catch(() => null) as { eligibleShifts?: { shiftTypeId: string }[]; eligibleShiftTypeIdsApplied?: unknown; ruleVersions?: RuleVersions; deactivationId?: unknown } | null;
@@ -1404,6 +1421,9 @@ export function StaffPage({ canEdit, canEditUsers, logins: initialLogins, staff:
                   <th className="text-center py-2.5 px-3 w-14 cursor-pointer hover:text-slate-200 transition-colors select-none" onClick={() => toggleSort("ftePercentage")}>
                     FTE{sortIndicator("ftePercentage")}
                   </th>
+                  <th className="text-center py-2.5 px-3 w-20">Allocated</th>
+                  <th className="text-center py-2.5 px-3 w-24">Unallocated</th>
+                  <th className="text-left py-2.5 px-3 w-40">Split of their FTE</th>
                   <th className="text-center py-2.5 px-3 w-40">Availability</th>
                   <th className="text-center py-2.5 px-3 w-14 cursor-pointer hover:text-slate-200 transition-colors select-none" onClick={() => toggleSort("isAutoScheduled")}>
                     Auto{sortIndicator("isAutoScheduled")}
@@ -1438,6 +1458,9 @@ export function StaffPage({ canEdit, canEditUsers, logins: initialLogins, staff:
                           {fteColumnLabel(p)}
                         </span>
                       </td>
+                      <td className="py-2 px-3 text-center text-xs text-slate-400 font-mono">{fteSplit(allocatedPerson(p), allShiftTypes)?.allocated.toFixed(2) ?? "—"}</td>
+                      <td className="py-2 px-3 text-center text-xs text-slate-200 font-mono">{fteSplit(allocatedPerson(p), allShiftTypes)?.unallocated.toFixed(2) ?? "—"}</td>
+                      <td className="py-2 px-3"><FteSplitBar person={allocatedPerson(p)} shifts={allShiftTypes} /></td>
                       <td className="py-2 px-3">
                         <div className="flex gap-0.5 justify-center items-center">
                           {DAY_INDICES.map((d) => {
@@ -1482,6 +1505,9 @@ export function StaffPage({ canEdit, canEditUsers, logins: initialLogins, staff:
                     <td className="py-2 px-3"><span className="text-sm text-slate-500">{p.name}</span></td>
                     <td className="py-2 px-3 text-center"><span className="text-xs text-slate-600">{p.employmentTypeName}</span></td>
                     <td className="py-2 px-3 text-center"><span className="text-xs text-slate-600">—</span></td>
+                    <td className="py-2 px-3 text-center text-xs text-slate-600">—</td>
+                    <td className="py-2 px-3 text-center text-xs text-slate-600">—</td>
+                    <td className="py-2 px-3 text-xs text-slate-600">—</td>
                     <td className="py-2 px-3"><div className="flex gap-0.5 justify-center">{DAY_INDICES.map((d) => (<span key={d} className="w-5 h-5 text-[10px] rounded font-medium flex items-center justify-center bg-slate-700/30 text-slate-700">{DAY_SHORT[d]}</span>))}</div></td>
                     <td className="py-2 px-3 text-center text-slate-600">—</td>
                     <td className="py-2 px-3 text-center"><LoginStatusBadge {...loginFor(p)} staffId={p.id} staffActive={p.isActive} canEditUsers={canEditUsers} /></td>
@@ -1559,6 +1585,16 @@ export function StaffPage({ canEdit, canEditUsers, logins: initialLogins, staff:
                   />
                 </FieldRow>
               )}
+              <AllocatedTime
+                key={ep.id}
+                person={allocatedPerson(ep)}
+                typeName={ep.employmentTypeName}
+                rows={ep.allocations}
+                onChange={(rows) => updateField(ep.id, "allocations", rows)}
+                shifts={allShiftTypes}
+                roster={staff.filter((p) => p.isActive && p.isAutoScheduled).map(allocatedPerson)}
+                canSeeWorked={canSeeWorked}
+              />
               {typeOf(ep)?.allowsFixedHours && (
                 <FieldRow label="Fixed hours per pay period" description="Unchecked: no hours target, no PP colors or hours alerts">
                   <div className="flex items-center gap-2">
@@ -1649,7 +1685,7 @@ export function StaffPage({ canEdit, canEditUsers, logins: initialLogins, staff:
                 {canEdit && (
                   <button
                     onClick={() => saveStaff(ep)}
-                    disabled={saving || !fixedHoursOk(ep)}
+                    disabled={saving || !fixedHoursOk(ep) || !allocationsOk(ep)}
                     className="px-4 py-1.5 text-sm bg-emerald-700 hover:bg-emerald-600 rounded transition-colors font-medium"
                   >
                     {saving ? "Saving..." : "Save"}

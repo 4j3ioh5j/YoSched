@@ -67,6 +67,27 @@ export function shiftGroupSize(hours: number, fillHours: number): number {
 
 type ShareShift = { id: string; shareWithShiftId?: string | null };
 
+/** Card #1327: what a load's monthly share is divided by. */
+export const DISTRIBUTE_BY = ["unallocated", "total", "head"] as const;
+export type DistributeBy = (typeof DISTRIBUTE_BY)[number];
+export const isDistributeBy = (v: unknown): v is DistributeBy => DISTRIBUTE_BY.includes(v as DistributeBy);
+
+export type BasisShift = ShareShift & { shareLimit?: boolean; distributeBy?: string | null; sortOrder?: number };
+
+/**
+ * Card #1327: the ONE basis of the load this shift belongs to, or null for the department's setting. Linked shifts are
+ * one load, so every one of them uses the answer, also one with no monthly share of its own. Saves keep the members
+ * equal; if a restore or an older build left them different, the first with a monthly share decides for the whole load.
+ * Null too when nothing in the load has a monthly share.
+ */
+export function loadBasis(shiftId: string, shifts: readonly BasisShift[]): DistributeBy | null {
+  const ids = new Set([shiftId, ...shareGroupIds(shiftId, shifts)]);
+  const limited = shifts.filter((s) => ids.has(s.id) && s.shareLimit)
+    .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const by = limited[0]?.distributeBy;
+  return isDistributeBy(by) ? by : null;
+}
+
 /** The other shifts counted as one load with this one (links in either direction, followed through). */
 export function shareGroupIds(shiftId: string, shifts: readonly ShareShift[]): string[] {
   const ids = new Set(shifts.map((s) => s.id));

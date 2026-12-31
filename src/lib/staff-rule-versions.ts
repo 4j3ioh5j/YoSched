@@ -14,6 +14,7 @@ export const RULE_COLUMNS: Readonly<Record<RuleKey, readonly string[]>> = Object
   shiftMinimumTargets: ["shiftTypeId", "minCount", "maxCount", "window", "windowDays", "windowCount", "strength"],
   standingCommitments: ["shiftTypeId", "notes", ...WHEN],
   shiftOverrides: ["shiftTypeId", "durationHrs", "durationHrsWeekday", "durationHrsWeekend", "durationHrsHoliday"],
+  allocations: ["shiftTypeId", "percent"],
 });
 
 /** A Prisma `select` of the written columns of a list. */

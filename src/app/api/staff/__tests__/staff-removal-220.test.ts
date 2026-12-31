@@ -16,6 +16,7 @@ const T = vi.hoisted(() => ({
   staff_day_preferences: "staffDayPreference",
   schedule_requests: "scheduleRequest",
   deleted_requests: "deletedRequest",
+  staff_allocations: "staffAllocation",
 } as Record<string, string>));
 const db = vi.hoisted(() => ({
   t: {} as Record<string, Row[]>,
@@ -62,7 +63,7 @@ vi.mock("@/lib/prisma", () => {
         return {
           ...s, employmentType: tbl("types").find((t) => t.id === s.employmentTypeId) ?? { id: s.employmentTypeId, name: "T", defaultFtePercentage: 1 },
           eligibleShifts: kids("staff_eligible_shifts"), availabilityRules: kids("availability_rules"), shiftEligibilityRules: kids("shift_eligibility_rules"),
-          shiftMinimumTargets: kids("shift_minimum_targets"), standingCommitments: kids("standing_commitments"), shiftOverrides: kids("staff_shift_overrides"),
+          shiftMinimumTargets: kids("shift_minimum_targets"), standingCommitments: kids("standing_commitments"), shiftOverrides: kids("staff_shift_overrides"), allocations: kids("staff_allocations"),
           loginUser: tbl("users").find((u) => u.staffId === s.id) ?? null,
         };
       },
@@ -150,6 +151,7 @@ function seed() {
     staff_day_preferences: [{ id: "d1", staffId: "s1", dayOfWeek: 2, preference: "ORC" }],
     schedule_requests: [{ id: "q1", staffId: "s1", startDate: "2026-12-01T00:00:00.000Z", endDate: "2026-12-01T00:00:00.000Z", kind: "OFF", status: "approved", approvalRipple: { a: 1 } }],
     deleted_requests: [{ id: "q9", deletionId: "d9", staffId: "s1", startDate: "2026-12-05T00:00:00.000Z", endDate: "2026-12-05T00:00:00.000Z", kind: "OFF", status: "pending", deletedBy: "u" }],
+    staff_allocations: [{ id: "l1", staffId: "s1", shiftTypeId: "icu", percent: 43 }],
     users: [{ id: "u1", staffId: "s1", shell: false }],
     staff_removals: [],
   };
@@ -353,12 +355,14 @@ describe("card #223: Undo of a deactivate re-links the real login", () => {
     expect((await RESTORE(req({ removalId: removalId() }))).status).toBe(200);
     expect(db.t.staff.some((s) => s.id === "s1")).toBe(true);
   });
-  it("card #1308: a snapshot from before deleted requests were kept still restores", async () => {
+  it("cards #1308, #1327: a snapshot from before deleted requests and allocated time were kept still restores", async () => {
     await DELETE(req({ id: "s1" }));
     delete (db.t.staff_removals[0].snapshot as Row).deletedRequests;
+    delete (db.t.staff_removals[0].snapshot as Row).allocations;
     expect((await RESTORE(req({ removalId: removalId() }))).status).toBe(200);
     expect(db.t.schedule_requests.map((r) => r.id)).toEqual(["q1"]);
     expect(db.t.deleted_requests).toEqual([]);
+    expect(db.t.staff_allocations).toEqual([]);
   });
   it("a remove snapshot is written with kind \"removed\"", async () => {
     await DELETE(req({ id: "s1" }));
