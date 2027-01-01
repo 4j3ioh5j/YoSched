@@ -328,10 +328,10 @@ export type FakeTx = FakeClient & { $executeRaw: (strings: TemplateStringsArray,
 /** The `prisma` export the routes import. */
 export const prisma = {
   ...makeClient("", null),
-  $transaction: async (fnOrOps: ((tx: FakeTx) => Promise<unknown>) | Promise<unknown>[], opts?: unknown) => {
+  $transaction: async (fn: (tx: FakeTx) => Promise<unknown>, opts?: unknown) => {
     db.txOpts.push(opts);
     if (db.failTxWith) throw db.failTxWith;
-    if (Array.isArray(fnOrOps)) return Promise.all(fnOrOps);
+    if (typeof fn !== "function") throw new Error("Only the callback form of $transaction is supported"); // as lib/prisma.ts (card #1331)
     const txId = ++db.txSeq;
     const undo: Undo[] = [];
     const held: (() => void)[] = [];
@@ -356,7 +356,7 @@ export const prisma = {
       return [];
     };
     try {
-      const out = await fnOrOps(tx);
+      const out = await fn(tx);
       db.log.push(`t${txId}:commit`);
       return out;
     } catch (e) {

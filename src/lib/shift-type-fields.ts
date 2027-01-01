@@ -6,10 +6,12 @@ import { normalizeSpreadGroup, spreadGroupError } from "./spread-groups";
 // request body are written, so omitting a field leaves it untouched (rather than
 // resetting it to a default). The Settings UI sends the full object; other
 // callers can safely PATCH a subset.
+// Not "sortOrder" (card #1331): only the reorder route writes it. A page keeps the places it loaded with, so a save after
+// a drag would put the shift back.
 export const SHIFT_TYPE_EDITABLE_FIELDS = [
   "name", "code", "defaultHours", "defaultHoursWeekend", "defaultHoursHoliday",
   "countsTowardFte", "countsAsHolidayWork",
-  "isLeave", "isPaid", "category", "color", "printBackgroundColor", "sortOrder",
+  "isLeave", "isPaid", "category", "color", "printBackgroundColor",
   "schedulePriority", "isOffShift", "isFillShift", "weekendPaired", "holidayWeekendPaired", "spreadOverMonth", "spreadGroup", "evenAcrossMonths",
   "distributeBy", // card #1327
   "shareLimit", "shareWithShiftId", "shareRequestsOver", "pairedWeekendCount", // card #1261

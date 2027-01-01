@@ -37,8 +37,7 @@ vi.mock("@/lib/prisma", () => {
     schedulingPreferences: { findFirst: async () => h.prefs },
     staff: { findUnique: async (a: { where: { id: string } }) => (h.staff.has(a.where.id) ? { id: a.where.id } : null) },
     requestDayNote,
-    $transaction: async (ops: unknown[] | ((tx: unknown) => Promise<unknown>)) =>
-      typeof ops === "function" ? ops(prisma) : Promise.all(ops as Promise<unknown>[]),
+    $transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn(prisma), // the callback form only, as lib/prisma.ts (card #1331)
   };
   return { prisma };
 });

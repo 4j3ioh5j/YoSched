@@ -27,11 +27,9 @@ async function handlePOST(req: NextRequest) {
   // Positions restart at 1 for the submitted list. Staff not in the list (e.g.
   // inactive) keep their old values; the display comparator's unconditional
   // initials/id tie-break keeps any resulting collisions deterministic.
-  await prisma.$transaction(
-    orderedIds.map((id: string, idx: number) =>
-      prisma.staff.update({ where: { id }, data: { sortOrder: idx + 1 } }),
-    ),
-  );
+  await prisma.$transaction(async (tx) => {
+    for (const [idx, id] of (orderedIds as string[]).entries()) await tx.staff.update({ where: { id }, data: { sortOrder: idx + 1 } });
+  }, { timeout: 15_000 });
 
   return NextResponse.json({ ok: true });
 }

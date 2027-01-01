@@ -47,15 +47,15 @@ async function handlePUT(req: NextRequest) {
   if (!text) {
     await prisma.requestDayNote.deleteMany({ where: { staffId, date: { in: asDates } } });
   } else {
-    await prisma.$transaction(
-      asDates.map((date) =>
-        prisma.requestDayNote.upsert({
+    await prisma.$transaction(async (tx) => {
+      for (const date of asDates) {
+        await tx.requestDayNote.upsert({
           where: { staffId_date: { staffId, date } },
           create: { staffId, date, note: text },
           update: { note: text },
-        }),
-      ),
-    );
+        });
+      }
+    }, { timeout: 15_000 });
   }
   return NextResponse.json({ staffId, dates: unique, note: text || null });
 }

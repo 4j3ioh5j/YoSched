@@ -46,17 +46,17 @@ async function handlePUT(req: NextRequest) {
   }
 
   const byKey = new Map(existing.map((f) => [f.key, f]));
-  await prisma.$transaction(
-    result.order.map((key, i) => {
+  await prisma.$transaction(async (tx) => {
+    for (const [i, key] of result.order.entries()) {
       const policy = (HOURS_POLICY_KEYS as readonly string[]).includes(key)
         ? policies.policies[key as (typeof HOURS_POLICY_KEYS)[number]]
         : undefined;
-      return prisma.autoGenFactor.update({
+      await tx.autoGenFactor.update({
         where: { id: byKey.get(key)!.id },
         data: policy !== undefined ? { sortOrder: i, hoursPolicy: policy } : { sortOrder: i },
       });
-    }),
-  );
+    }
+  });
 
   const updated = await prisma.autoGenFactor.findMany({ orderBy: { sortOrder: "asc" } });
   return NextResponse.json(updated);

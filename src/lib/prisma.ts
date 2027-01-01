@@ -1,6 +1,6 @@
 import pg from "pg";
 import { PrismaPg } from "@prisma/adapter-pg";
-import { PrismaClient } from "../generated/prisma/client";
+import { Prisma, PrismaClient } from "../generated/prisma/client";
 import { isWriteOperation } from "./prisma-write-guard";
 import { gateFor, assertScheduleWritable } from "./write-gate";
 import { poolConfigFor, assertSchemaName } from "./directory/db-url";
@@ -139,6 +139,11 @@ export async function disconnectAll(): Promise<void> {
   await Promise.all(all.map(async (e) => { await e.base.$disconnect().catch(() => {}); await e.pool.end().catch(() => {}); }));
 }
 
+/** Card #1331: the array form of $transaction throws at run time, so it must not compile either. Four saves broke unseen. */
+type CallbackTransaction = <R>(fn: (tx: Prisma.TransactionClient) => Promise<R>,
+  options?: { maxWait?: number; timeout?: number; isolationLevel?: Prisma.TransactionIsolationLevel }) => Promise<R>;
+export type SchedulePrisma = Omit<PrismaClient, "$transaction"> & { $transaction: CallbackTransaction };
+
 export const prisma = new Proxy({} as PrismaClient, {
   get(_t, prop) {
     if (typeof prop !== "string" || prop === "then") return undefined;
@@ -154,4 +159,4 @@ export const prisma = new Proxy({} as PrismaClient, {
     if (prop.startsWith("$") || prop.startsWith("_")) throw new Error(`prisma.${prop} is not available on the schedule-scoped client (card 612)`);
     return delegate(prop);
   },
-}) as PrismaClient;
+}) as SchedulePrisma;

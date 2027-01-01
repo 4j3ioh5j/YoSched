@@ -11,11 +11,9 @@ async function handlePOST(req: NextRequest) {
     return NextResponse.json({ error: "ids array required" }, { status: 400 });
   }
 
-  await prisma.$transaction(
-    ids.map((id, i) =>
-      prisma.shiftType.update({ where: { id }, data: { sortOrder: i } })
-    )
-  );
+  await prisma.$transaction(async (tx) => {
+    for (const [i, id] of ids.entries()) await tx.shiftType.update({ where: { id }, data: { sortOrder: i } });
+  });
 
   return NextResponse.json({ ok: true });
 }

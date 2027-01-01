@@ -31,6 +31,7 @@ import { buildHolidayGroups, RULE_OFFSET_MIN, RULE_OFFSET_MAX, RULE_NAME_MAX, ty
 import { createLatestWriter, type LatestWriter } from "@/lib/latest-writer";
 import { PairedWeekendCountField, ShareWithField, pairedWeekendText } from "./fte-share-fields";
 import { DistributeByField, DistributionRulesBox, EachPersonsShare } from "./distribution-fields";
+import { inOrder, moved, saveShiftOrder } from "./shift-order";
 import { answerError, answerPatches, applyPatches, mergeFollowed, restoreFollowed, serverPart, shiftBody, type ShiftAnswer, type ShiftPatch } from "./distribution-form";
 import type { DistributeBy, FollowedShift } from "@/lib/shift-share-link";
 import { shiftGroupSize } from "@/lib/shift-share-link";
@@ -1063,20 +1064,24 @@ function ShiftTypesSection({ shifts, onShiftsChange: setShifts, lastSaved, onLas
     }
   }
 
+  // Card #1331: one order is saved at a time, so an older one can't land last. A refused one goes back to what it was.
+  const savingOrder = useRef(false);
   async function handleDrop(idx: number) {
     const from = dragIdx.current;
-    if (from === null || from === idx) { dragIdx.current = null; setDragOverIdx(null); return; }
-    const reordered = [...shifts];
-    const [moved] = reordered.splice(from, 1);
-    reordered.splice(idx, 0, moved);
-    setShifts(reordered);
     dragIdx.current = null;
     setDragOverIdx(null);
-    await fetch("/api/settings/shift-types/reorder", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ids: reordered.map((s) => s.id) }),
-    });
+    if (from === null || from === idx || savingOrder.current) return;
+    const before = shifts.map((s) => s.id);
+    const after = moved(before, from, idx);
+    savingOrder.current = true;
+    setShifts((cur) => inOrder(cur, after));
+    setStatus((cur) => (cur === "error" ? "idle" : cur));
+    const failed = await saveShiftOrder(after);
+    savingOrder.current = false;
+    if (!failed) return;
+    setShifts((cur) => inOrder(cur, before));
+    setError(failed);
+    setStatus("error");
   }
 
   function handleDragEnd() {
